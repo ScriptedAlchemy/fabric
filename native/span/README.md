@@ -252,6 +252,28 @@ Start it as root, so the Span needs an image whose user is root. Span places the
 
 `test/job-proof.sh` checks all of this in a native guest that runs the CI image, including a second job that looks for the first one's secret.
 
+### A project's setup
+
+A job can start on the result of its project's setup instead of the bare image:
+
+```sh
+fabric-job --memory-mib 8192 --layers /layers --base sha256:IMAGE --project /path/to/checkout \
+  --setup ci/setup.sh --setup-file package-lock.json -- npm test </dev/null
+```
+
+`ci/setup.sh` runs once, as root, in a job of its own on the image. What it changed becomes a read-only layer between the image and the private files of every later job with the same key. The key is the SHA-256 of the image's ID, the architecture, and the name, executable bit and bytes of the script and each `--setup-file`.
+
+- The setup sees only the script and the named files, in `/fabric/setup`, and has the guest's network. It gets a clean environment, no input, and none of the files the calling job had open. The caller's memory and process limits apply to it.
+- Jobs cannot see the store. The launcher computes the key from the copies it hands to the setup, so a changed script or lockfile can only make a layer under its own key.
+- Files in `/tmp`, `/var/tmp`, `/run` and `/fabric` are not kept, nor are `/etc/hosts`, `/etc/resolv.conf` and `/etc/machine-id`. A setup leaves variables for later jobs in `/etc/environment`, one `NAME=value` per line. A variable that the caller sets stays, except `PATH`. `HOME` is always the user's.
+- Jobs that need the same missing layer wait for the one that makes it, on every guest that shares the store. If that setup fails, runs out of memory or finds the store full, they fail with it and show its log. On another guest a full store cannot pass that on, and the setup runs once more there. The next job tries again. A cancelled or killed setup keeps nothing, and a waiting job takes over.
+- `--layers` is a directory that outlives the guest, normally a Fabric export. `keys/KEY` leads to `blobs/DIGEST`, a tar with the image's owners, hard links, deleted files and replaced directories. `logs/KEY` is the output of the last setup. A guest checks the digest while it unpacks the tar on its work disk, once.
+- A store keeps up to 64 GiB and drops the layers unused for longest. A guest drops its unused copies when less than a quarter of its work disk is free.
+
+A setup must not depend on anything it does not name. The network is the exception: a download without a fixed version is whatever it was when the layer was made.
+
+`test/layer-proof.sh` checks this in one native guest, and `test/layer-attack.sh` checks setups that break things or run out of room. `test/layer-span-proof.sh` checks it on two members that share only an export.
+
 ### A job's network
 
 `job_network_linux.go` gives each job a veth pair and one address from 10.0.2.128/25, on QEMU's user network. The guest routes between the pair and `eth0` and answers QEMU's ARP requests for the job. No address is translated, so the connection gate on the host sees which job opens a connection and gives each its own turn. [Connection limit](../../docs/operators/providers.md#limit-what-a-provider-admits)

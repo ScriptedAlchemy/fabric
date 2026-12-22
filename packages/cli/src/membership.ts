@@ -26,7 +26,7 @@ import { hostIdentity } from "@fabric/provider/host-identity";
 import type { GuestExecutionContext, GuestExecutionJob, GuestExecutionResult } from "@fabric/provider/job-server";
 import { maxProviderLinks, membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { Enrollment, GrantScope, ProviderAddress, RoceProbe } from "@fabric/contract/membership";
-import { MembershipHttpError, PinnedRequestDispatched, readMembershipBody } from "@fabric/contract/membership-tls";
+import { MembershipHttpError, pinnedRequest, PinnedRequestDispatched, readMembershipBody } from "@fabric/contract/membership-tls";
 import { declaredLinks, hostLinks, interfaceSpeedMbps, selectTransports, sharesIpv4Subnet, transportProbeBudgetMs } from "@fabric/contract/transports";
 import type { LinkInterface, MeasuredTransport } from "@fabric/contract/transports";
 import { announceProvider } from "@fabric/client/discovery-announcement";
@@ -46,6 +46,7 @@ import { addHeld, nativeVmUnsupported, nothingHeld, wasmUnsupported } from "@fab
 import { defaultMemoryFloorMiB, hostMemorySampler } from "@fabric/provider/host-memory";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
+import { imagePeers } from "@fabric/provider/image-layer-store";
 import { detectRdma, listenRdmaProbes, probeTransports } from "@fabric/guest/rdma";
 import { limitGuestConnections } from "@fabric/guest/connection-gate";
 import { DiskBackingError } from "@fabric/guest/disk-backing";
@@ -381,6 +382,20 @@ async function launch({ command, args, home }: Launch) {
   async function liveMembers(signal?: AbortSignal): Promise<ReadonlySet<ProviderId>> {
     return new Set((await providers(signal)).map(provider => provider.id));
   }
+  /** The providers on this one's network, asked with the guest-jobs grant a job for them would need. */
+  async function neighbours(signal: AbortSignal) {
+    const grants = new Map<ProviderId, string>();
+    return imagePeers({ id, links: localLinks }, await providers(signal), async (target, path, signal) => {
+      let grant = grants.get(target.id);
+      if (grant === undefined) {
+        if (authority) grant = authority.issue(authority.self.credential, target.id, "guest-jobs");
+        else if (client) grant = await client.grant(target.id, "guest-jobs", signal);
+        else throw new MembershipError(503, "The provider is joining");
+        grants.set(target.id, grant);
+      }
+      return pinnedRequest(target, path, { signal, localLinks, headers: { authorization: `Bearer ${grant}` } }, identity);
+    });
+  }
   let fileOwner: FileExports | undefined;
   let artifacts: Awaited<ReturnType<typeof publishPeerReleases>> | undefined;
   let peers: PeerSessions | undefined;
@@ -537,7 +552,7 @@ async function launch({ command, args, home }: Launch) {
     // A native VM guest may take the whole guest-RAM budget. Without one, every guest is a Wasm guest.
     const maxMemoryMiB = native.available ? memoryBudgetMiB : Math.min(memoryBudgetMiB, wasmGuestMaximumMiB);
     if (native.available && workDisks?.supported && Math.min(maxJobCpus, cpus) >= guestRootBuilder.cpus && maxMemoryMiB >= guestRootBuilder.memoryMiB) {
-      roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { shared: machineImages(), log: message => process.stderr.write(`${message}\n`), workDisks: workDisks.disks,
+      roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { shared: machineImages(), imagePeers: neighbours, log: message => process.stderr.write(`${message}\n`), workDisks: workDisks.disks,
         inUseElsewhere: digest => service?.retired().some(build => build.roots.includes(digest)) ?? false,
         ...(rdma && { rdma: { helper: rdma.helper, nativeDigest: native.imageDigest } }) }).catch(error => {
         if (!(error instanceof DiskBackingError)) throw error;

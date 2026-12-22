@@ -206,7 +206,7 @@ Cleanup checks file identities, build locks and leases before removal. It can re
 
 `fabric clean` also removes `FABRIC_HOME/builds`, the copies of Fabric that a service ran from, once no service runs or starts in that home and no replaced build is still ending there. The preview counts only the space that this frees, because the copies share files with the installation. Directories that an interrupted setup, enrollment or speed benchmark left at the top of the home go after seven days.
 
-Providers keep Git objects for jobs in `~/.cache/unkernel-fabric/machine`, or in `FABRIC_MACHINE_DIR`. All Fabric homes of one user share it. `fabric clean` removes a repository there after seven days without a checkout, and the checkouts of providers that have ended. It skips a repository that a provider is reading. The same directory holds named caches. `fabric clean` removes a cache that no job opened for seven days, unless a job is reading it. A cache has no size limit of its own yet.
+Providers keep Git objects for jobs in `~/.cache/unkernel-fabric/machine`, or in `FABRIC_MACHINE_DIR`. All Fabric homes of one user share it. `fabric clean` removes a repository there after seven days without a checkout, and the checkouts of providers that have ended. It skips a repository that a provider is reading. The same directory holds named caches. `fabric clean` removes a cache that no job opened for seven days, unless a job is reading it. A cache that would grow past 16 GiB starts again from empty.
 
 Small records that only save reading an archive or a workspace again, in `root-digests` and `group-archives`, go seven days after they were written.
 

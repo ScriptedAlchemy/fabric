@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { link, lstat, mkdir, readdir, readFile, readlink, rename, symlink, utimes, writeFile } from "node:fs/promises";
+import { link, lstat, lutimes, mkdir, readdir, readFile, readlink, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { field } from "@fabric/contract/wire";
@@ -14,17 +14,21 @@ import { machineDirectory, privateWrite } from "./provider-identity.ts";
 export interface JobCache {
   /** The last kept version, or an empty directory. Other jobs read it too, so serve it read-only. */
   readonly directory: string;
-  /** Make the next version from this one and the archive of what a job's overlay over it holds. */
-  keep(changes: string, signal: AbortSignal): Promise<void>;
+  /**
+   * Make the next version from this one and the archive of what a job's overlay over it holds. Answers with a sentence
+   * for people when the cache starts again from empty instead.
+   */
+  keep(changes: string, signal: AbortSignal): Promise<string | undefined>;
   close(): Promise<void>;
 }
 
 /**
  * The named caches one machine keeps for each project and submitter. A version never changes. Keeping makes a new one,
  * with hard links to the files that stay, and publishes it by one rename: of two jobs that keep at once, the last wins,
- * whole. A job that reads a version holds its lock, and a replaced version goes when nobody does.
+ * whole. A job that reads a version holds its lock, and a replaced version goes when nobody does. A cache that would
+ * outgrow `maxBytes` starts again from empty, because nothing says which of its files the next job needs.
  */
-export function jobCaches(machine = machineDirectory(), { floorBytes = diskFloorBytes } = {}) {
+export function jobCaches(machine = machineDirectory(), { floorBytes = diskFloorBytes, maxBytes = 16 * 2 ** 30 } = {}) {
   const caches = join(machine, "caches");
   const { ready, work } = machineScratch(machine, floorBytes, "the cache", message => new Error(message), [caches]);
 
@@ -64,12 +68,16 @@ export function jobCaches(machine = machineDirectory(), { floorBytes = diskFloor
       return {
         directory,
         async keep(changes, signal) {
-          await work(signal, async (scratch, signal) => {
+          return work(signal, async (scratch, signal) => {
             const version = join(scratch, "version"), tree = join(version, "tree");
             await mkdir(version);
             if (base) await clone(base, tree, signal);
             else await mkdir(tree, { mode: 0o700 });
             await applyOverlayChanges(changes, tree, signal);
+            if (await treeBytes(tree) > maxBytes) {
+              await rm(join(cache, "current"), { force: true });
+              return `The ${name} cache was over its limit of ${Math.round(maxBytes / 2 ** 20)} MiB, so the next job starts with an empty one.`;
+            }
             await writeFile(join(version, "lock"), "");
             using _publishing = await lockVersion(version, "read");
             const id = randomUUID();
@@ -114,13 +122,30 @@ export async function lockCache(cache: string): Promise<Disposable | undefined> 
 /** A copy of a version that shares its files. Nothing writes into a file of a version, so sharing is safe. */
 async function clone(from: string, to: string, signal: AbortSignal) {
   signal.throwIfAborted();
-  await mkdir(to, { mode: (await lstat(from)).mode & 0o777 });
+  const info = await lstat(from);
+  await mkdir(to, { mode: info.mode & 0o777 });
   for (const entry of await readdir(from, { withFileTypes: true })) {
     const [source, target] = [join(from, entry.name), join(to, entry.name)];
     if (entry.isDirectory()) await clone(source, target, signal);
-    else if (entry.isSymbolicLink()) await symlink(await readlink(source), target);
-    else await link(source, target);
+    else if (entry.isSymbolicLink()) {
+      await symlink(await readlink(source), target);
+      const { atimeMs, mtimeMs } = await lstat(source);
+      await lutimes(target, atimeMs / 1000, mtimeMs / 1000);
+    } else await link(source, target);
   }
+  await utimes(to, info.atimeMs / 1000, info.mtimeMs / 1000);
+}
+
+/** The disk space a version takes, with a file of several names counted once. */
+async function treeBytes(tree: string, seen = new Set<number>()): Promise<number> {
+  let bytes = 0;
+  for (const entry of await readdir(tree, { withFileTypes: true })) {
+    const path = join(tree, entry.name), info = await lstat(path);
+    if (seen.has(info.ino)) continue;
+    seen.add(info.ino);
+    bytes += info.blocks * 512 + (entry.isDirectory() ? await treeBytes(path, seen) : 0);
+  }
+  return bytes;
 }
 
 function absent(error: unknown): undefined {

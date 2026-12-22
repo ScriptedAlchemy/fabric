@@ -99,7 +99,7 @@ test("a reset during TLS setup leaves a mount job queued at its original deadlin
   assert.equal(result.outcome.status, "queued", JSON.stringify(result));
   assert.deepEqual(turns, [false]);
   assert.deepEqual(result.refusals, [{ provider: ready.key.id, name: "runner", state: "pre-dispatch",
-    why: "Connection reset while requesting mount grants (ECONNRESET)" }]);
+    why: `Connection reset while requesting mount grants from ${self.url} (ECONNRESET)` }]);
 });
 
 test("cancelling a retry after a truncated grant reply closes the request without submitting a guest", async t => {
@@ -248,8 +248,8 @@ test("an export nobody published names the providers that did not answer", async
   const [refused] = await (await pool(t, everyReady(entries))).pool.schedule([mounted()], { deadlineMs: 120_000 });
   assert.equal(refused.outcome.reason.kind, "mount-denied");
   assert.match(refused.outcome.reason.why, /^unknown export fixtures\. These providers did not say what they publish: /);
-  assert.match(refused.outcome.reason.why, /silent \(The operation was aborted due to timeout\)/);
-  assert.match(refused.outcome.reason.why, /broken \(The exporter returned an unreadable export list\)/);
+  assert.match(refused.outcome.reason.why, /silent at https:\/\/\S+ \(The operation was aborted due to timeout\)/);
+  assert.match(refused.outcome.reason.why, /broken at https:\/\/\S+ \(The exporter returned an unreadable export list\)/);
   assert.doesNotMatch(refused.outcome.reason.why, /empty/);
 });
 
@@ -262,5 +262,6 @@ test("a publisher that stops answering before the grant leaves the job queued", 
   const admission = { select: (_job, _targets, _fits, place) => ({ placement: place(new Set()), async release() { now = 60_000; } }) };
   const [result] = await fleet.schedule([mounted()], { deadlineMs: 60_000, admission });
   assert.equal(result.outcome.status, "queued", JSON.stringify(result));
-  assert.match(result.refusals[0].why, /Connection reset while requesting a grant for fixtures/);
+  assert.match(result.refusals[0].why, /^Connection reset while requesting a grant for fixtures \(ECONNRESET\): unknown export fixtures\. /);
+  assert.ok(result.refusals[0].why.includes(`publisher at ${publisher.address.url}`), result.refusals[0].why);
 });
