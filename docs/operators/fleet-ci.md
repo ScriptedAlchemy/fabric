@@ -8,7 +8,16 @@ Keep the usual checkout and test steps. GitHub still owns logs, artifacts and ca
 
 ## Fabric pull requests
 
-The [workflow](../../.github/workflows/unkernel.yml) sends every job to a Fabric runner by its label, for pull requests and for `main` alike. When no machine has room, a job waits. It never moves to one of GitHub's runners.
+The [workflow](../../.github/workflows/unkernel.yml) sends every job to a Fabric runner by its label, for pull requests and for `main` alike. When no machine has room, a job waits.
+
+While the ARM64 machines are taken by other work, send their jobs to GitHub's runners instead. The variable applies to the jobs of every later run, for `main` as well. Delete it to return.
+
+```sh
+gh variable set ARM64_RUNNER --body ubuntu-24.04-arm
+gh variable delete ARM64_RUNNER
+```
+
+A GitHub runner has no KVM, so native guest tests are skipped there, as on Fabric's own runners. The [setup step](../../.github/actions/hosted-tools/action.yml) installs the tools that Fabric's runner image already holds.
 
 | Work | Runner |
 | --- | --- |

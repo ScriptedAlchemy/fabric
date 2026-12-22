@@ -23,6 +23,7 @@ const base = { GITHUB_REPOSITORY: repository, GITHUB_WORKFLOW_REF: `${repository
 const pullRequest = head => ({ pull_request: { head: { repo: { full_name: head } } } });
 
 const armLabel = "fabric-live-arm64";
+const armRunner = `\${{ vars.ARM64_RUNNER || '${armLabel}' }}`;
 const x64Label = "fabric-live-x64";
 
 test("both runner architectures use the same pinned Ubuntu 26.04 base", () => {
@@ -317,22 +318,29 @@ test("another Mac's hook admits pull requests and never main", t => {
   for (const name of ["push", "workflow_dispatch"]) run(name, {}, { ...helper, GITHUB_REF: "refs/heads/main" }, /only pull requests/);
 });
 
-test("every job names a Fabric runner, and a fork starts none", () => {
+test("every job names a Fabric runner, ARM64 yields to a chosen GitHub runner, and a fork starts none", () => {
   const jobs = Object.fromEntries(workflow.split("\njobs:\n")[1].split(/\n(?=  [a-z-]+:\n)/).map(job => [job.match(/^ *([a-z-]+):\n/m)[1], job]));
   const field = (job, name) => jobs[job].match(new RegExp(`^    ${name}: (.+)$`, "m"))?.[1];
   assert.deepEqual(Object.fromEntries(Object.keys(jobs).map(job => [job, field(job, "runs-on")])), {
-    checks: x64Label, "linux-helpers": armLabel, "mac-helper": "${{ github.event_name == 'pull_request' && 'fabric-macos-arm64' || 'fabric-macos-arm64-main' }}",
-    kernel: x64Label, "kernel-build": armLabel,
-    smoke: `\${{ matrix.arch == 'x64' && '${x64Label}' || '${armLabel}' }}`,
+    checks: x64Label, "linux-helpers": armRunner, "mac-helper": "${{ github.event_name == 'pull_request' && 'fabric-macos-arm64' || 'fabric-macos-arm64-main' }}",
+    kernel: x64Label, "kernel-build": armRunner,
+    smoke: `\${{ matrix.arch == 'x64' && '${x64Label}' || vars.ARM64_RUNNER || '${armLabel}' }}`,
     image: "${{ matrix.runner }}",
     preview: x64Label,
   });
   const trusted = "${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}";
   for (const job of ["checks", "kernel", "image", "linux-helpers", "mac-helper"]) assert.equal(field(job, "if"), trusted, job);
   // An image builds on its own architecture. Nothing here emulates another.
-  assert.deepEqual([...jobs.image.matchAll(/- variant: (\S+)\n(?: +also: (\S+)\n)? +runner: (\S+)/g)].map(match => match.slice(1)),
-    [["arm64", "arm64-64k", armLabel], ["x86_64", undefined, x64Label]]);
+  assert.deepEqual([...jobs.image.matchAll(/- variant: (\S+)\n(?: +also: (\S+)\n)? +runner: (.+)/g)].map(match => match.slice(1)),
+    [["arm64", "arm64-64k", armRunner], ["x86_64", undefined, x64Label]]);
   assert.match(jobs.image, /- if: matrix\.also\n +uses: \.\/\.github\/actions\/pr-image\n +with:\n +variant: \$\{\{ matrix\.also \}\}\n/);
+  // Every job that can leave Fabric's runners installs what their image holds, at the versions it holds.
+  for (const [job, text] of Object.entries(jobs)) assert.equal(text.includes("uses: ./.github/actions/hosted-tools\n"), text.includes("ARM64_RUNNER"), job);
+  const tools = readFileSync(new URL("../.github/actions/hosted-tools/action.yml", import.meta.url), "utf8");
+  const image = readFileSync(new URL("../scripts/fleet-ci/Dockerfile", import.meta.url), "utf8");
+  assert.equal(/node-version: (.+)/.exec(tools)[1], /FROM node:([\d.]+)-/.exec(image)[1]);
+  assert.equal(/go-version: (.+)/.exec(tools)[1], /FROM golang:([\d.]+)-/.exec(image)[1]);
+  assert.equal(tools.match(/^    - /gm).length, tools.match(/^    - if: runner\.environment == 'github-hosted'(?: && .+)?$/gm).length);
   const handoff = readFileSync(new URL("../.github/workflows/disk-handoff.yml", import.meta.url), "utf8");
   assert.deepEqual([...handoff.matchAll(/^    runs-on: (.+)$/gm)].map(match => match[1]), [x64Label, armLabel]);
   // These run only after one of the jobs above, or on main.
