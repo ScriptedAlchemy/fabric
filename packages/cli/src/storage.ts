@@ -5,7 +5,9 @@ import { parseArgs } from "node:util";
 import { cachedImages, removeCachedImage } from "@fabric/guest/root-image";
 import type { CachedImage } from "@fabric/guest/root-image";
 import { fabricHome } from "@fabric/provider/provider-identity";
+import { diskUsage, skippedPath } from "./disk-usage.ts";
 import { environmentName, readRecord } from "./environment-store.ts";
+import { cleanStores, type StoreAction } from "./host-store.ts";
 import { UsageError } from "./usage.ts";
 import { cleanSpanScratch, spanScratchPath } from "./span-scratch.ts";
 
@@ -82,38 +84,6 @@ export async function manageCache(home: string, policy: Policy, dryRun: boolean)
   const unreadablePaths = [...unreadable].sort();
   return { home: resolvedHome, policy, total, reclaimed, reclaimable, protectedBytes: bytesOf(entries.filter(protectedImage)),
     entries, actions, unreadablePaths, incomplete: unreadablePaths.length > 0 };
-}
-
-function skippedPath(error: unknown, path: string, unreadable: Set<string>) {
-  const code = field(error, "code");
-  if (code === "ENOENT" || code === "ENOTDIR") return;
-  if (code !== "EACCES" && code !== "EPERM") throw error;
-  unreadable.add(path);
-}
-
-async function diskUsage(
-  path: string,
-  seen: Set<string>,
-  unreadable: Set<string>,
-  onDirectChild?: (name: string, bytes: number) => void,
-): Promise<number> {
-  let bytes = 0;
-  try {
-    const info = await lstat(path, { bigint: true });
-    const key = `${info.dev}:${info.ino}`;
-    if (seen.has(key)) return 0;
-    seen.add(key);
-    bytes = Number(info.blocks) * 512;
-    if (info.isDirectory()) {
-      for (const name of await readdir(path)) {
-        const child = join(path, name);
-        const childBytes = await diskUsage(child, seen, unreadable);
-        onDirectChild?.(name, childBytes);
-        bytes += childBytes;
-      }
-    }
-  } catch (error) { skippedPath(error, path, unreadable); }
-  return bytes;
 }
 
 export interface StorageEnvironment {
@@ -223,6 +193,7 @@ export async function storageOverview(home = fabricHome()) {
   const resolvedHome = cache.home;
   const seen = new Set<string>();
   const unreadable = new Set(cache.unreadablePaths);
+  const stores = await cleanStores(resolvedHome, true, unreadable);
   const usage = [];
   let environments: StorageEnvironment[] = [];
   const names = await readdir(resolvedHome).catch(error => {
@@ -258,19 +229,21 @@ export async function storageOverview(home = fabricHome()) {
       name === "work-disks" ? "guest work disks" :
       name === "span-scratch" ? "Span scratch" :
       name === "fleet-roots" ? "provider" :
+      name === "staging" ? "staging" :
       /^jobs\.sqlite(?:-wal|-shm)?$/.test(name) ? "history" : "protected";
     // Everything outside verified idle entries stays protected, even when
     // the cache directories contain unknown files or unfinished builds.
     const idle = bytesOf(cache.entries.filter(entry => entry.kind === name && !protectedImage(entry)));
-    const reclaimable = bytesOf(cache.actions.filter(entry => entry.kind === name));
+    const unused = bytesOf(stores.filter(item => item.store === name));
+    const reclaimable = bytesOf(cache.actions.filter(entry => entry.kind === name)) + unused;
     usage.push({ name, path, bytes, owner, incomplete,
-      reclaimable, protectedBytes: Math.max(0, bytes - idle) });
+      reclaimable, protectedBytes: Math.max(0, bytes - idle - unused) });
   }
   usage.sort((a, b) => a.name.localeCompare(b.name));
   const unreadablePaths = [...unreadable].sort();
   return { home: resolvedHome, available: await available(resolvedHome), policy: cache.policy, usage, total: bytesOf(usage),
     environments,
-    images: cache.entries, cacheBytes: cache.total, reclaimable: cache.reclaimable,
+    images: cache.entries, cacheBytes: cache.total, reclaimable: cache.reclaimable + bytesOf(stores),
     protectedBytes: usage.reduce((sum, row) => sum + row.protectedBytes, 0),
     unreadablePaths, incomplete: unreadablePaths.length > 0 };
 }
@@ -340,10 +313,13 @@ function showStorage(overview: Awaited<ReturnType<typeof storageOverview>>) {
   }
 }
 
-type CleanResult = Awaited<ReturnType<typeof manageCache>> & { scratch: Awaited<ReturnType<typeof cleanSpanScratch>> };
+type CleanResult = Awaited<ReturnType<typeof manageCache>> & {
+  scratch: Awaited<ReturnType<typeof cleanSpanScratch>>;
+  stores: StoreAction[];
+};
 
 function showClean(result: CleanResult, dryRun: boolean) {
-  const { home, policy, entries, actions, reclaimed, protectedBytes, scratch, incomplete, unreadablePaths } = result;
+  const { home, policy, entries, actions, reclaimed, protectedBytes, scratch, stores, incomplete, unreadablePaths } = result;
   console.log(`${dryRun ? "Preview" : "Cleanup"} · ${display(home)} · ${size(result.total)} in verified images and builds${incomplete ? " · inventory incomplete" : ""}`);
   console.log(describe(policy));
   for (const item of actions) {
@@ -353,18 +329,24 @@ function showClean(result: CleanResult, dryRun: boolean) {
   for (const item of entries.filter(protectedImage)) {
     console.log(`protected · ${size(item.bytes)} · ${display(item.path)} · ${item.busy ? "build lock" : "leased or shared"}`);
   }
+  for (const item of stores) {
+    const reason = item.action === "skipped" ? "changed or in use" : item.reason;
+    console.log(`${item.action} · ${size(item.bytes)} · ${display(item.path)} · ${reason} · last used ${new Date(item.used).toISOString().slice(0, 10)}`);
+  }
   for (const item of scratch) {
     const reason = item.reason ? display(item.reason) : "owner exited";
     console.log(`span scratch · ${item.action} · ${display(item.path)} · ${reason}`);
   }
   const retained = result.total - protectedBytes - result.reclaimable;
   console.log(`${size(reclaimed)} ${dryRun ? "reclaimable" : "removed"} · ${size(retained)} kept by policy · ${size(protectedBytes)} in protected images`);
+  const cleaned = stores.filter(item => item.action !== "skipped");
+  if (cleaned.length) console.log(`${size(bytesOf(cleaned))} ${dryRun ? "reclaimable" : "removed"} in abandoned staging`);
   if (unreadablePaths.length) {
     console.log(`${unreadablePaths.length} unreadable path${unreadablePaths.length === 1 ? "" : "s"} preserved`);
     for (const path of unreadablePaths) console.log(`  unreadable · ${display(path)}`);
   }
   console.log("Provider data, environments, snapshots and unrecognized files stay untouched.");
-  if (dryRun && (actions.length || scratch.some(item => item.action === "would remove"))) console.log(`Apply with fabric clean --budget-mib ${policy.budgetMiB} --older-than-days ${policy.days}`);
+  if (dryRun && (actions.length || stores.length || scratch.some(item => item.action === "would remove"))) console.log(`Apply with fabric clean --budget-mib ${policy.budgetMiB} --older-than-days ${policy.days}`);
   else if (retained) console.log("Preview all idle images with fabric clean --budget-mib 0 --dry-run.");
   else console.log("Review all disk usage with fabric storage.");
 }
@@ -385,7 +367,9 @@ export async function storageCommand(command: string, args: string[]) {
   const result = await manageCache(home, policy, !!values["dry-run"]);
   // Automatic cache maintenance never contacts the provider or withdraws exports.
   const scratch = await cleanSpanScratch(result.home, !!values["dry-run"]);
-  const output = { ...result, scratch };
+  const unreadable = new Set(result.unreadablePaths);
+  const stores = await cleanStores(result.home, !!values["dry-run"], unreadable);
+  const output = { ...result, scratch, stores, unreadablePaths: [...unreadable].sort(), incomplete: unreadable.size > 0 };
   if (values.json) console.log(JSON.stringify(output));
   else showClean(output, !!values["dry-run"]);
   return 0;

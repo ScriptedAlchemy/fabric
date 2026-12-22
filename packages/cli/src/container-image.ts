@@ -10,7 +10,7 @@ import type { ContainerImageReceipt } from "@fabric/contract";
 import type { ContainerPlatform } from "@fabric/guest/root-image";
 import { field, isRecord } from "@fabric/contract/wire";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { stagingDirectory } from "./staging.ts";
+import { stagingScratch } from "./staging.ts";
 import type { Command } from "./local.ts";
 
 function docker(args: string[], signal?: AbortSignal, output?: FileHandle): Promise<string> {
@@ -363,7 +363,7 @@ export async function buildImage(recipe: ImageRecipe, options: BuildImageOptions
   const sources = Object.entries(declared).map(([name, path]) => [name, resolve(options.directory ?? ".", path)] as const);
   const image = await inspectContainerImage(recipe.from, platform, signal);
   const home = resolve(options.home ?? fabricHome());
-  const stage = await mkdtemp(join(await stagingDirectory(home, "image-build"), "build-"));
+  const stage = await stagingScratch(home, "image-build");
   const name = `fabric-image-build-${randomUUID()}`;
   const partial = join(dirname(out), `.${basename(out)}.${randomUUID().slice(0, 8)}.partial`);
   const exec = (argv: readonly string[], io: ExecOptions = {}): Promise<ExecResult> => {
