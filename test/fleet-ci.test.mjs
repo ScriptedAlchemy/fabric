@@ -4,6 +4,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -13,7 +14,7 @@ import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
 import slotLimits from "../scripts/fleet-ci/coordinator/slots.json" with { type: "json" };
 import { advertiser, serveSlots, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
-import { chooseRunners, kernelRunner } from "../scripts/fleet-ci/routing.mjs";
+import { chooseRunners, kernelRunner, placesTaken } from "../scripts/fleet-ci/routing.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
 const fleet = workflow.match(/^  fleet:\n((?:    .*\n|\n)*)/m)?.[1] ?? "";
@@ -313,17 +314,19 @@ test("each initial PR route consumes one slot from a fresh capacity snapshot", (
   assert.deepEqual(chooseRunners(snapshot(now, 0, 2), { main: true }, now), { ...hosted, fleet: x64Label });
 });
 
-test("with no free slot a job queues behind running CI jobs, only while that count is fresh and valid", () => {
+const none = { [armLabel]: 0, [x64Label]: 0 };
+
+test("with no free slot a job waits for a place, only while the count is fresh, valid and not taken", () => {
   const now = 1_000_000;
   const full = snapshot(now, 0, 0);
-  const route = (capacity, queue, policy = { internal: true }) => chooseRunners(capacity, { ...policy, queue }, now);
+  const route = (capacity, places, policy = { internal: true }, taken = none) => chooseRunners(capacity, { ...policy, places, taken }, now);
   const allFleet = { fleet: armLabel, helpers: armLabel, checks: x64Label, warmKernel: x64Label };
   assert.deepEqual(route(full, snapshot(now, 2, 2)), allFleet);
   assert.deepEqual(route(full, snapshot(now, 0, 1)), { ...hosted, checks: x64Label });
-  assert.deepEqual(route(snapshot(now, 1, 0), snapshot(now, 0, 2)), { ...hosted, checks: armLabel, fleet: x64Label, warmKernel: x64Label });
-  // An old coordinator publishes no queue, and an unusable capacity reading does not hide a good queue.
-  for (const missing of [undefined, "", "broken", "null", full]) assert.deepEqual(route(full, missing), hosted);
+  assert.deepEqual(route(snapshot(now, 1, 0), snapshot(now, 1, 2)), { ...hosted, checks: armLabel, fleet: x64Label, warmKernel: x64Label });
+  // An unusable free count does not hide good places.
   assert.deepEqual(route(undefined, snapshot(now, 2, 2)), allFleet);
+  for (const missing of [undefined, "", "broken", "null", full]) assert.deepEqual(route(full, missing), hosted);
   for (const unusable of [snapshot(now - 180_000, 2, 2), snapshot(now + 1, 2, 2), snapshot(now, slotLimits[armLabel] + 1, 1),
     snapshot(now, 1, slotLimits[x64Label] + 1), snapshot(now, -1, 2), snapshot(now, 1.5, 2)]) {
     assert.deepEqual(route(full, unusable), hosted);
@@ -331,6 +334,85 @@ test("with no free slot a job queues behind running CI jobs, only while that cou
   assert.deepEqual(route(full, snapshot(now, 2, 2), {}), hosted);
   assert.deepEqual(route(full, snapshot(now, 2, 2), { main: true }), { ...hosted, fleet: armLabel });
   assert.deepEqual(route(full, snapshot(now, 1, 0), { internal: true, smoke: true }), { arm: armLabel, x64: "ubuntu-24.04" });
+  // Jobs that already wait use up places, and free slots with them.
+  assert.deepEqual(route(full, snapshot(now, 3, 2), undefined, { [armLabel]: 2, [x64Label]: 5 }), { ...hosted, checks: armLabel });
+  assert.deepEqual(route(snapshot(now, 2, 0), snapshot(now, 4, 0), undefined, { [armLabel]: 4, [x64Label]: 0 }), hosted);
+  // Without the waiting count, or from a coordinator that publishes no places, only free slots are used.
+  assert.deepEqual(chooseRunners(full, { internal: true, places: snapshot(now, 8, 6) }, now), hosted);
+  assert.deepEqual(route(snapshot(now, 1, 0), undefined), { ...hosted, checks: armLabel });
+});
+
+test("runs that route from the same snapshot never send a pool more jobs than it has places", () => {
+  const now = 1_000_000;
+  const job = (name, status, label) => ({ name, status, labels: [label] });
+  for (const [arm, x64, freeArm, freeX64] of [[8, 6, 0, 0], [8, 6, 8, 6], [3, 1, 1, 0], [8, 0, 2, 0]]) {
+    for (const visible of [true, false]) {
+      const runs = Array.from({ length: 6 }, (_, i) => ({ id: 100 + i, jobs: [job("route", "in_progress", "fabric-macos-arm64")] }));
+      const sent = { [armLabel]: 0, [x64Label]: 0 };
+      for (const run of runs) {
+        const { checks, helpers, fleet, warmKernel } = chooseRunners(snapshot(now, freeArm, freeX64),
+          { internal: true, places: snapshot(now, arm, x64), taken: placesTaken(runs, run.id) }, now);
+        for (const label of [checks, helpers, fleet, warmKernel]) if (label in sent) sent[label]++;
+        // Its jobs appear at GitHub before the next run routes, or only after all six have.
+        if (visible) run.jobs.push(job("checks", "queued", checks), job("linux-helpers", "queued", helpers), job("fleet", "queued", fleet), job("kernel", "queued", warmKernel));
+      }
+      assert.ok(sent[armLabel] <= arm && sent[x64Label] <= x64, JSON.stringify({ arm, x64, visible, sent }));
+      assert.ok(sent[armLabel] > 0);
+    }
+  }
+  // Running jobs, hosted jobs and later runs take no place.
+  assert.deepEqual(placesTaken([{ id: 1, jobs: [job("checks", "in_progress", x64Label), job("fleet", "queued", "ubuntu-24.04-arm")] }, { id: 3, jobs: [] }], 2), none);
+});
+
+test("runs that recheck for their smoke tests at the same moment share a pool's places", () => {
+  const now = 1_000_000;
+  const step = workflow.match(/- name: (.*)\n        id: route\n        if: .*upload/)[1];
+  for (const visible of [true, false]) {
+    const runs = Array.from({ length: 5 }, (_, i) => ({ id: 100 + i, jobs: [
+      { name: "checks", status: "in_progress", labels: ["ubuntu-26.04"] },
+      { name: "kernel", status: "in_progress", labels: [armLabel], steps: [{ name: step, status: "in_progress", conclusion: null }] }] }));
+    const sent = { [armLabel]: 0, [x64Label]: 0 };
+    for (const run of runs) {
+      const routes = chooseRunners(snapshot(now, 0, 0), { internal: true, smoke: true, places: snapshot(now, 3, 1), taken: placesTaken(runs, run.id) }, now);
+      for (const label of Object.values(routes)) if (label in sent) sent[label]++;
+      if (visible) for (const [arch, label] of Object.entries(routes)) run.jobs.push({ name: `smoke (${arch})`, status: "queued", labels: [label] });
+    }
+    assert.deepEqual(sent, { [armLabel]: 3, [x64Label]: 1 }, `visible: ${visible}`);
+  }
+  // A kernel job that has not reached the recheck, or skipped it, takes no place.
+  for (const recheck of [{ status: "pending", conclusion: null }, { status: "completed", conclusion: "skipped" }]) {
+    const jobs = [{ name: "checks", status: "in_progress", labels: [] }, { name: "kernel", status: "in_progress", labels: [], steps: [{ name: step, ...recheck }] }];
+    assert.deepEqual(placesTaken([{ id: 1, jobs }], 2), { [armLabel]: 0, [x64Label]: 0 });
+  }
+});
+
+test("the router counts waiting jobs at GitHub, retries a failed read and otherwise uses free slots only", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "fabric-routing-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let failures = 0;
+  const server = createServer((request, response) => {
+    assert.equal(request.headers.authorization, "Bearer token");
+    if (failures-- > 0) { response.writeHead(502).end(); return; }
+    const jobs = [{ name: "checks", status: "queued", labels: [x64Label] }];
+    response.end(JSON.stringify(request.url.includes("/jobs?") ? { jobs } : { workflow_runs: request.url.includes("status=queued") ? [{ id: 5 }] : [] }));
+  }).listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  async function route() {
+    const output = join(dir, "output");
+    rmSync(output, { force: true });
+    const child = spawn(process.execPath, [fileURLToPath(new URL("../scripts/fleet-ci/routing.mjs", import.meta.url)), "--smoke"], { stdio: "ignore", env: {
+      INTERNAL_PR: "true", GITHUB_OUTPUT: output, GITHUB_RUN_ID: "9", GITHUB_TOKEN: "token", GITHUB_REPOSITORY: repository,
+      GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, FABRIC_RUNNERS: snapshot(Date.now(), 0, 0), FABRIC_PLACES: snapshot(Date.now(), 1, 1) } });
+    assert.deepEqual(await once(child, "exit"), [0, null]);
+    return readFileSync(output, "utf8").trim().split("\n");
+  }
+  // One job already waits for the only x64 place.
+  assert.deepEqual(await route(), [`arm=${armLabel}`, "x64=ubuntu-24.04"]);
+  failures = 1;
+  assert.deepEqual(await route(), [`arm=${armLabel}`, "x64=ubuntu-24.04"]);
+  failures = Infinity;
+  assert.deepEqual(await route(), ["arm=ubuntu-24.04-arm", "x64=ubuntu-24.04"]);
 });
 
 test("portable jobs can use either architecture without spending any slot twice", () => {
@@ -385,11 +467,11 @@ test("the router emits fresh smoke outputs and keeps fork and main smoke jobs ho
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const script = fileURLToPath(new URL("../scripts/fleet-ci/routing.mjs", import.meta.url));
   const output = join(dir, "output");
-  function run({ queue = "", ...policy }, capacity, ...args) {
+  function run(policy, capacity, ...args) {
     rmSync(output, { force: true });
     const result = spawnSync(process.execPath, [script, ...args], {
       cwd: dir, env: {
-        ...policy, FABRIC_RUNNERS: capacity, FABRIC_QUEUE: queue, GITHUB_OUTPUT: output,
+        ...policy, FABRIC_RUNNERS: capacity, GITHUB_OUTPUT: output,
         WASM_READY: "true", ARM_READY: "true", LARGE_PAGES_READY: "true", X64_READY: "true",
       }, encoding: "utf8",
     });
@@ -402,7 +484,6 @@ test("the router emits fresh smoke outputs and keeps fork and main smoke jobs ho
   const smoke = { arm: "ubuntu-24.04-arm", x64: "ubuntu-24.04" };
   assert.deepEqual(run(internal, fresh, "--smoke"), { ...smoke, x64: x64Label });
   assert.deepEqual(run(internal, snapshot(Date.now(), 1, 0), "--smoke"), { ...smoke, arm: armLabel });
-  assert.deepEqual(run({ ...internal, queue: fresh }, snapshot(Date.now(), 0, 0), "--smoke"), { ...smoke, x64: x64Label });
   assert.deepEqual(run({}, fresh, "--smoke"), smoke);
   assert.deepEqual(run(main, fresh, "--smoke"), smoke);
   assert.deepEqual(run(internal, snapshot(0, 4, 2), "--smoke"), smoke);
@@ -413,7 +494,7 @@ test("the router emits fresh smoke outputs and keeps fork and main smoke jobs ho
 
 test("PR checks keep independent failure results and recheck the smoke labels after the image builds", () => {
   assert.equal(workflow.match(/environment:\n +name: fabric-ci-routing\n +deployment: false/g)?.length, 2);
-  assert.equal(workflow.match(/FABRIC_RUNNERS: \$\{\{ vars\.FABRIC_RUNNER_CAPACITY \}\}\n +FABRIC_QUEUE: \$\{\{ vars\.FABRIC_RUNNER_QUEUE \}\}/g)?.length, 2);
+  assert.equal(workflow.match(/FABRIC_RUNNERS: \$\{\{ vars\.FABRIC_RUNNER_CAPACITY \}\}\n +FABRIC_PLACES: \$\{\{ vars\.FABRIC_RUNNER_PLACES \}\}\n +GITHUB_TOKEN: \$\{\{ github\.token \}\}/g)?.length, 2);
   const kernel = workflow.split("\n  kernel:\n")[1].split("\n  smoke:\n")[0];
   assert.match(kernel, /wasm: \$\{\{ steps\.upload\.outcome \}\}/);
   assert.match(kernel, /- id: upload\n +uses: actions\/upload-artifact@[^\n]+\n +with:\n +name: subtree-kernel/);
