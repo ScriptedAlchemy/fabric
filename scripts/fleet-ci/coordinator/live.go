@@ -562,8 +562,8 @@ func (d *dispatcher) loadOffers() error {
 
 // dueOffers picks the offers for one request: every new one, or else one from a request that failed, whose own pause is
 // over. Such an offer goes alone, so it never holds up another job.
-func (d *dispatcher) dueOffers() (ids []int64, again bool) {
-	var retry []int64
+func (d *dispatcher) dueOffers() []int64 {
+	var ids, retry []int64
 	for _, o := range d.offers {
 		if f, failed := d.refused[o.ID]; !failed {
 			ids = append(ids, o.ID)
@@ -572,9 +572,9 @@ func (d *dispatcher) dueOffers() (ids []int64, again bool) {
 		}
 	}
 	if ids == nil {
-		return retry, retry != nil
+		return retry
 	}
-	return ids, false
+	return ids
 }
 
 // take acquires up to so many of the offered jobs and returns how many runners they need beyond GitHub's last count.
@@ -584,7 +584,7 @@ func (d *dispatcher) take(ctx context.Context, most int) (int, error) {
 	}
 	needed := 0
 	for most > 0 {
-		ids, again := d.dueOffers()
+		ids := d.dueOffers()
 		ids = ids[:min(most, len(ids))]
 		if len(ids) == 0 {
 			break
@@ -604,7 +604,7 @@ func (d *dispatcher) take(ctx context.Context, most int) (int, error) {
 			break
 		}
 		most -= len(ids)
-		if again {
+		if _, again := d.refused[ids[0]]; again {
 			// The failed request may have taken it, and then GitHub's count already has it. The next count tells.
 			d.readAt = time.Time{}
 		} else {
@@ -658,8 +658,7 @@ func (d *dispatcher) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSet
 	}
 	// GitHub takes an assigned job back when no runner comes for it, so it assigns only what can start now.
 	defer func() { d.max(covered + places()) }()
-	due, _ := d.dueOffers()
-	if msg == nil && (d.waiting == 0 && len(due) == 0 || len(room) == 0) && d.now().Sub(d.readAt) < heartbeat {
+	if msg == nil && (d.waiting == 0 && len(d.dueOffers()) == 0 || len(room) == 0) && d.now().Sub(d.readAt) < heartbeat {
 		return true, ctx.Err()
 	}
 	set, err := readSet(ctx, d.client, d.pool)
