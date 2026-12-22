@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:https";
+import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -86,6 +87,46 @@ test("a pinned TLS session multiplexes frame exchanges and loses a dispatched ca
   await assert.rejects(session.frames.exchange({ operation: peerOperation.filesystem, stream, handle: 3 }, t.signal), PeerDispatchError);
   assert.equal(requests, 19);
   assert.equal(admissions, 1);
+});
+
+test("both ends of a peer session send small frames without waiting for an ACK", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-peer-nodelay-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const [exporter, requester] = await Promise.all([
+    providerIdentity(join(directory, "exporter")), providerIdentity(join(directory, "requester")),
+  ]);
+  const immediate = new Set();
+  const { setNoDelay } = Socket.prototype;
+  t.mock.method(Socket.prototype, "setNoDelay", function (enable = true) {
+    if (enable) immediate.add(this.localPort);
+    else immediate.delete(this.localPort);
+    return setNoDelay.call(this, enable);
+  });
+  const inbound = new PeerSessions({ key: exporter, localLinks: [], admit: async () => true,
+    handle: async (_session, _frame, body) => ({ body }) });
+  const outbound = new PeerSessions({ key: requester, localLinks: [], admit: async () => false,
+    async handle() { throw new Error("Unexpected peer request"); } });
+  // The server leaves the option off, so only the session can set it.
+  const server = createServer({ ...exporter, noDelay: false, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" });
+  let dialer;
+  server.on("upgrade", (request, socket, head) => {
+    dialer = socket.remotePort;
+    void inbound.accept(request, socket, head);
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(async () => {
+    outbound.close();
+    inbound.close();
+    await server[Symbol.asyncDispose]();
+  });
+  await once(server, "listening", { signal: t.signal });
+  const { port } = server.address();
+  const session = await outbound.connect({ id: exporter.id, url: `https://127.0.0.1:${port}` }, t.signal);
+  const body = Buffer.from("one line\n");
+  assert.deepEqual(await session.frames.exchange({ operation: peerOperation.filesystem,
+    stream: session.frames.newStream(), body }, t.signal), body);
+  assert.ok(immediate.has(dialer), "the dialing end");
+  assert.ok(immediate.has(port), "the accepting end");
 });
 
 test("simultaneous provider opens share one session and close it after the final stream", async t => {

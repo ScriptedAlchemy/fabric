@@ -50,6 +50,8 @@ var (
 type network struct {
 	dial   dialFunc
 	lookup func(context.Context, string) ([]netip.Addr, error)
+	// admit waits for Fabric's turn before a connection to the internet.
+	admit admitFunc
 }
 
 func (n network) start(ctx context.Context, wire net.Conn) error {
@@ -160,15 +162,21 @@ func (n network) forward(ctx context.Context, s *stack.Stack) {
 	release := func() { <-slots }
 	streams := tcp.NewForwarder(s, tcpWindow, 64, func(r *tcp.ForwarderRequest) {
 		dst, ok := destination(r.ID())
-		if !ok || !acquire() {
+		if !ok {
 			r.Complete(true)
+			return
+		}
+		if !acquire() {
+			// Some clients retry a reset at once, thousands of times a second.
+			// Say nothing and let the guest repeat its SYN.
+			r.Complete(false)
 			return
 		}
 		defer release()
 		var host net.Conn
 		if dst.Addr() != gateway {
 			var err error
-			host, err = dialHost(ctx, "tcp", dst, n.dial)
+			host, err = dialHost(ctx, "tcp", dst, n.dial, n.admit)
 			if err != nil {
 				r.Complete(true)
 				return
@@ -220,7 +228,7 @@ func (n network) forward(ctx context.Context, s *stack.Stack) {
 		}
 		go func() {
 			defer release()
-			relayUDP(ctx, gonet.NewUDPConn(&q, ep), dst, n.dial)
+			relayUDP(ctx, gonet.NewUDPConn(&q, ep), dst, n.dial, n.admit)
 		}()
 		return true
 	})

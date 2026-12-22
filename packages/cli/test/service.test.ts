@@ -365,7 +365,7 @@ test("invalid provider options cannot replace a working service configuration", 
   calls.length = 0;
   for (const args of [
     ["--max-runtime", "597h"], ["--max-runtime", "500ms"], ["--max-runtime", "0"],
-    ["--max-jobs", "0"], ["--memory-budget-mib", "0"], ["--memory-floor-mib", "-1"], ["--work-disk-mib", "8"],
+    ["--max-jobs", "0"], ["--memory-budget-mib", "0"], ["--memory-floor-mib", "-1"], ["--work-disk-mib", "8"], ["--guest-connection-rate", "0"],
     ["--listen", "127.0.0.1:70000"], ["--name", ""], ["--fabric-name", ""],
     ["--workspace", "missing-separator"], ["--workspace", "work=one", "--workspace", "work=two"],
   ]) {
