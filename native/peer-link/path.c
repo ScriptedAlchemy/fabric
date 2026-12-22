@@ -181,6 +181,7 @@ static unsigned walk(int root, const struct path_command *command, char *body, u
     unsigned count = 0;
     for (size_t at = size + 1; at-- > 0 && count < command->flags;) if (at == size || path[at] == '/') ends[count++] = at;
     unsigned length = snprintf(body, peer_path_page, "{\"result\":[");
+    struct timespec limit = { 0 };
     for (unsigned walked = 0; walked < count; walked++) {
         const size_t end = ends[count - 1 - walked];
         const char saved = path[end];
@@ -193,6 +194,7 @@ static unsigned walk(int root, const struct path_command *command, char *body, u
             if (!walked) *error = failure;
             break;
         }
+        peer_owners_settle(owners, info.st_dev, info.st_ino, birth, &limit);
         if (walked) body[length++] = ',';
         length += record(body + length, peer_path_page - length, &info, birth, false, owners);
         if (!S_ISDIR(info.st_mode)) break;
@@ -273,6 +275,7 @@ int path_execute(const struct path_command *command, int root, int handle, uint3
     bool writable, bool handle_writable, const char *root_path, dev_t device, ino_t inode, char *body, struct path_result *result)
 {
     struct stat info;
+    struct timespec limit = { 0 };
     if (command->operation == path_close) {
         if (handle >= 0) {
             close(handle);
@@ -282,7 +285,9 @@ int path_execute(const struct path_command *command, int root, int handle, uint3
     }
     if (command->operation == path_file_getattr) {
         if (fstat(handle, &info)) return errno;
-        result->length = attributes(body, &info, born(handle, result->owners), true, result->owners);
+        const uint64_t birth = born(handle, result->owners);
+        peer_owners_settle(result->owners, info.st_dev, info.st_ino, birth, &limit);
+        result->length = attributes(body, &info, birth, true, result->owners);
         return 0;
     }
     if (command->operation == path_lock || command->operation == path_get_lock) {
@@ -320,6 +325,7 @@ int path_execute(const struct path_command *command, int root, int handle, uint3
         uint64_t birth = 0;
         const int error = path_stat(root, command->path, &info, result->owners, &birth);
         if (error) return error;
+        peer_owners_settle(result->owners, info.st_dev, info.st_ino, birth, &limit);
         result->length = attributes(body, &info, birth, false, result->owners);
         return 0;
     }
@@ -339,6 +345,7 @@ int path_execute(const struct path_command *command, int root, int handle, uint3
     if (error) { close(fd); return error; }
     result->attributes = info;
     result->birth = born(fd, result->owners);
+    peer_owners_settle(result->owners, info.st_dev, info.st_ino, result->birth, &limit);
     result->opened = fd;
     result->writable = flags & 2;
     result->append = (flags & 8) != 0;

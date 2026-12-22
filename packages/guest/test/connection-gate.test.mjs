@@ -141,14 +141,57 @@ test("guests share the host's limit and take turns", { timeout: 30_000 }, async 
   await time.advance(900);
   assert.equal(started.length, 136);
   assert.deepEqual([count("b"), count("c"), count("d")], [48, 12, 12]);
-  await time.advance(10_000);
-  assert.equal(started.length, 140, "unanswered connections on the host");
-  // A guest that exits gives back what it held and starts nothing more.
+  await time.advance(3000);
+  assert.equal(started.length, 140, "recent unanswered connections on the host");
+  // After five seconds they only count for the guest that opened them.
+  await time.advance(20_000);
+  assert.deepEqual(["a", "b", "c", "d"].map(count), [64, 64, 64, 64]);
+  // A guest that exits starts nothing more.
   guests[0].close();
   await time.advance(5000);
-  assert.equal(started.length, 140 + 64);
   assert.equal(count("a"), 64);
   assert.equal(guests[0].request(() => {}), false);
+});
+
+test("guests whose connections nobody answers do not hold up another guest", { timeout: 60_000 }, async t => {
+  const time = clock(t), guestConnections = connectionScheduler(undefined, time.now);
+  // Each stuck guest asks for more than it may have pending, for longer than QEMU keeps trying.
+  const stuck = Array.from({ length: 4 }, () => guestConnections());
+  let opened = 0;
+  for (let second = 0; second < 90; second++) {
+    for (const guest of stuck) for (let i = 0; i < 50; i++) guest.request(() => { opened++; });
+    await time.advance(1000);
+  }
+  assert.ok(opened > 512, `${opened} unanswered connections`);
+  const asked = time.now(), started = [], healthy = guestConnections();
+  for (let i = 0; i < 20; i++) healthy.request(settled => { started.push(time.now() - asked); settled(); });
+  await time.advance(6000);
+  assert.equal(started.length, 20);
+});
+
+test("a connection cannot skip the limit as fragments or by an IPv4 address written as IPv6", { timeout: 10_000 }, async t => {
+  const time = clock(t), connections = connectionScheduler({ perSecond: 1, burst: 1, pending: 9, guestPending: 9 }, time.now)();
+  const guest = gated(connections, time.now);
+  connections.request(settled => settled());
+  const fragment = (bits, options) => {
+    const bytes = packet(options);
+    bytes.writeUInt16BE(bits, 4 + 14 + 6);
+    return bytes;
+  };
+  // TCP never needs fragments, so none passes. Datagrams and local peers keep theirs.
+  const local = fragment(0x2000, { to: "192.168.1.20" }), datagram = fragment(1, { protocol: 17 });
+  const loopback = packet({ to: "::1" });
+  guest.send(fragment(0x2000, {}), fragment(1, {}), fragment(0x2001, {}), local, datagram, loopback, packet({ to: "::ffff:c0a8:114" }));
+  await settle();
+  assert.deepEqual(guest.frames, [local, datagram, loopback, packet({ to: "::ffff:c0a8:114" })]);
+  const mapped = ["::ffff:c633:6401", "64:ff9b::c633:6401"].map(to => packet({ to }));
+  guest.send(...mapped);
+  await settle();
+  assert.equal(guest.frames.length, 4, "they wait like any other connection");
+  await time.advance(1000);
+  guest.send(...mapped.slice(1));
+  await time.advance(1000);
+  assert.deepEqual(guest.frames.slice(4), mapped);
 });
 
 test("local peers, DNS and open connections pass while new connections wait", { timeout: 10_000 }, async t => {

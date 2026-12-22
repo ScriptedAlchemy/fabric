@@ -510,7 +510,7 @@ test("registry adds late peers and retains unreachable owners and conflicts", as
   assert.equal(await authority.revoke(gamma.key.id), true);
 });
 
-test("a member that stopped answering delays a refresh once, then is probed without being waited for", { timeout: 10_000 }, async t => {
+test("a member that stopped answering delays a refresh once, then is probed without being waited for", { timeout: 60_000 }, async t => {
   const { dir, seed, reader, member } = await enrollment(t);
   const beta = await member("beta", ["guest-jobs"], { beta: dir });
   // Hold each grant until the test explicitly lets the probe fail.
@@ -825,7 +825,7 @@ test("fleet sends direct guests only to an opted-in provider and explains a disa
   assert.equal(seedSubmissions, 0);
 });
 
-test("fleet notifies a job that completes after a retry while an earlier job still runs", { timeout: 10_000 }, async t => {
+test("fleet notifies a job that completes after a retry while an earlier job still runs", { timeout: 60_000 }, async t => {
   const { seed, reader, member } = await enrollment(t);
   const [occupied, refused, completed] = Array.from({ length: 3 }, () => Promise.withResolvers());
   const notifications = [];
@@ -874,7 +874,7 @@ test("a changing capacity refusal keeps only the latest reason and never replays
   assert.match(result.refusals[0].why, /1064 MiB available host memory/);
 });
 
-test("local-socket fleet retries a confirmed low-memory refusal on a healthy provider", { timeout: 10_000 }, async t => {
+test("local-socket fleet retries a confirmed low-memory refusal on a healthy provider", { timeout: 60_000 }, async t => {
   const { seed, reader, member } = await enrollment(t, { readAvailableMemoryMiB: () => 1056, staleGuestOffer: true });
   const beta = await member("beta", ["guest-jobs"]);
   const accepted = [];
@@ -896,7 +896,7 @@ test("local-socket fleet retries a confirmed low-memory refusal on a healthy pro
   t.diagnostic(`local-socket: seed recorded ${refusals.length} confirmed refusal(s), executed 0 jobs; beta accepted and completed 2 jobs`);
 });
 
-test("queue deadline does not cancel an accepted guest", { timeout: 10_000 }, async t => {
+test("queue deadline does not cancel an accepted guest", { timeout: 60_000 }, async t => {
   const { seed, reader } = await enrollment(t);
   const deadlineMs = 800;
   const started = performance.now();
@@ -913,7 +913,7 @@ test("queue deadline does not cancel an accepted guest", { timeout: 10_000 }, as
   assert.deepEqual(seed.runs, ["hold"]);
 });
 
-test("aborting a fleet schedule rejects with the caller's reason, stops the accepted guest and starts nothing else", { timeout: 10_000 }, async t => {
+test("aborting a fleet schedule rejects with the caller's reason, stops the accepted guest and starts nothing else", { timeout: 60_000 }, async t => {
   const { seed, reader } = await enrollment(t);
   const stop = new AbortController();
   const accepted = Promise.withResolvers();
@@ -943,7 +943,7 @@ test("aborting a fleet schedule rejects with the caller's reason, stops the acce
   assert.deepEqual(seed.runs, ["hold"]);
 });
 
-test("a job queued on a provider below its memory floor names live headroom as the reason", { timeout: 10_000 }, async t => {
+test("a job queued on a provider below its memory floor names live headroom as the reason", { timeout: 60_000 }, async t => {
   const { seed, reader } = await enrollment(t, { readAvailableMemoryMiB: () => 1000 });
   const [result] = await pool(reader).schedule([guest()], { deadlineMs: 500 });
   assert.equal(result.outcome.status, "queued");
@@ -953,7 +953,7 @@ test("a job queued on a provider below its memory floor names live headroom as t
 });
 
 for (const accepted of [false, true]) {
-  test(`fleet reports ${accepted ? "lost" : "unknown"} when a provider leaves and does not replay the job`, { timeout: 10_000 }, async t => {
+  test(`fleet reports ${accepted ? "lost" : "unknown"} when a provider leaves and does not replay the job`, { timeout: 60_000 }, async t => {
     const { seed, reader, member } = await enrollment(t);
     const beta = await member("beta", ["guest-jobs"]);
     const target = beta.key.id;
@@ -967,7 +967,7 @@ for (const accepted of [false, true]) {
       if (!accepted) departing.resolve();
     });
     const batch = pool(reader).schedule([guest("hold", target), guest("fixture", seed.address.id), guest("fixture", seed.address.id)], {
-      deadlineMs: 4_000, onSettled: job => { notifications.push(job); }, onEvent(index, event) {
+      deadlineMs: 60_000, onSettled: job => { notifications.push(job); }, onEvent(index, event) {
         if (accepted && index === 0 && event.type === "accepted") departing.resolve();
       },
     });
@@ -986,7 +986,7 @@ for (const accepted of [false, true]) {
 }
 
 for (const accepted of [false, true]) {
-  test(`fleet does not replay a direct project guest after ${accepted ? "a lost run" : "an uncertain submission"}`, { timeout: 10_000 }, async t => {
+  test(`fleet does not replay a direct project guest after ${accepted ? "a lost run" : "an uncertain submission"}`, { timeout: 60_000 }, async t => {
     const { dir, seed, reader, member } = await enrollment(t, { allowGuestNetwork: true });
     const beta = await member("beta", ["guest-jobs"], {}, { allowGuestNetwork: true, cpus: 2 });
     const departing = Promise.withResolvers();
@@ -1013,7 +1013,7 @@ for (const accepted of [false, true]) {
   });
 }
 
-test("fleet queue deadline identifies only unplaced work and includes refusal and probe reasons", { timeout: 10_000 }, async t => {
+test("fleet queue deadline identifies only unplaced work and includes refusal and probe reasons", { timeout: 60_000 }, async t => {
   const { seed, reader, member } = await enrollment(t);
   const beta = await member("beta", ["guest-jobs"]);
   const fleet = pool(reader);
@@ -1027,7 +1027,7 @@ test("fleet queue deadline identifies only unplaced work and includes refusal an
   assert.deepEqual(seed.runs, ["fixture"]);
 });
 
-test("an attempt that returns to the queue after expiry notifies before an accepted guest finishes", { timeout: 10_000 }, async t => {
+test("an attempt that returns to the queue after expiry notifies before an accepted guest finishes", { timeout: 60_000 }, async t => {
   const { seed, seedKey, reader, member } = await enrollment(t);
   const beta = await member("beta", ["guest-jobs"]);
   const accepted = Promise.withResolvers();

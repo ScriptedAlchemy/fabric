@@ -23,6 +23,11 @@ export interface SessionImportOptions extends ApplicationCallOptions {
 export interface FabricSession extends Omit<OpenSpan, "workspace"> {
   /** Absolute guest path of the session's private writable workspace. */
   readonly workspace?: string;
+  /**
+   * Ends the session. Every call returns the same report. `error` is set if an application did not shut down in time
+   * and was stopped. A cleanup that fails rejects.
+   */
+  close(): ReturnType<OpenSpan["close"]>;
   import<C extends ApplicationContract>(contract: C, options: SessionImportOptions): Promise<TypedServiceHandle<C>>;
 }
 
@@ -111,12 +116,18 @@ export function sessionReleases(home: string, project: string, options?: FabricR
 
     return {
       import: importRelease,
-      async close() {
+      /** Stops the host. Resolves with why the application did not shut down, or rejects if its own cleanup failed. */
+      async close(): Promise<string | undefined> {
         lifetime.abort(new Error("Fabric session closed."));
         const connected = await resident?.catch(() => undefined);
         try {
           if (connected) {
             try { await connected.host.dispose(); }
+            catch (error) {
+              // Only the local deadline rejects with a DOMException. A failure the application reports is a plain Error.
+              if (!(error instanceof DOMException && error.name === "TimeoutError")) throw error;
+              return "The session application did not shut down within 30 seconds, so Fabric stopped its process. Its cleanup may not have run.";
+            }
             finally { await connected.host.terminate(); }
           }
         } finally {

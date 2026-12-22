@@ -43,7 +43,7 @@ test("the native build publishes a verified peer engine", {
   const frameTest = join(directory, "frames");
   const { stdout: verbs } = await run("pkg-config", ["--cflags", "--libs", "libibverbs", "librdmacm"]);
   const crypto = spawnSync("pkg-config", ["--cflags", "--libs", "libcrypto"], { encoding: "utf8" });
-  await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
+  await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-Wl,--wrap=pthread_cond_clockwait",
     fileURLToPath(new URL("./fixtures/peer-link-frames.c", import.meta.url)),
     fileURLToPath(new URL("../native/peer-link/path.c", import.meta.url)),
     fileURLToPath(new URL("../native/peer-link/locks.c", import.meta.url)),

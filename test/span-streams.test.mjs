@@ -23,6 +23,7 @@ const defer = () => Promise.withResolvers();
 function openAgent(name) {
   const exit = defer();
   const inbox = [];
+  const crash = () => exit.resolve({ exitCode: null, signal: 9 });
   let next = defer();
   let accept, diagnostic;
   return {
@@ -58,14 +59,16 @@ function openAgent(name) {
       }
     },
     inbox,
+    crash,
   };
 }
 
-async function topology(t, fault, { separate = true, beforeJob, beforeInput, diagnostic, limits } = {}) {
+async function topology(t, fault, { names = ["alpha", "beta"], separate = true, beforeJob, beforeInput, diagnostic, limits } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "span-stream-proof-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const keys = await Promise.all(["alpha", "beta", "caller"].map(name => providerIdentity(join(directory, name, "identity"))));
-  const [originKey, targetKey, callerKey] = keys;
+  const keys = await Promise.all([...names, "caller"].map(name => providerIdentity(join(directory, name, "identity"))));
+  const callerKey = keys.pop();
+  const [originKey] = keys;
   const key = separate ? callerKey : originKey;
   const capture = { submitter: [], caller: [], inbound: [], outbound: [], sessions: [] };
   const rosters = new Map();
@@ -74,7 +77,8 @@ async function topology(t, fault, { separate = true, beforeJob, beforeInput, dia
   const inputReaders = new Map();
   const fixtures = new Map();
   const agents = new Map();
-  for (const [name, identity] of [["alpha", originKey], ["beta", targetKey]]) {
+  for (const [at, name] of names.entries()) {
+    const identity = keys[at];
     const agent = openAgent(name);
     agents.set(name, agent);
     const fixture = await providerFixture(t, { directory: join(directory, name), owner: key.id, startGuest: agent.guest, limits,
@@ -83,10 +87,11 @@ async function topology(t, fault, { separate = true, beforeJob, beforeInput, dia
       },
       async observePeer(session, header, body, signal, handle) {
         if (header.operation === peerOperation.spanLink) {
-          assert.equal(session.peer, name === "alpha" ? targetKey.id : originKey.id);
+          assert.ok(name === "alpha" ? keys.slice(1).some(key => key.id === session.peer) : session.peer === originKey.id);
           if (header.handle === spanPeerControl.frames) {
-            let reader = pairReaders.get(name);
-            if (!reader) pairReaders.set(name, reader = new SpanFrameReader());
+            const link = name + session.peer;
+            let reader = pairReaders.get(link);
+            if (!reader) pairReaders.set(link, reader = new SpanFrameReader());
             reader.push(body, frame => capture[name === "alpha" ? "inbound" : "outbound"].push(frame));
           }
           capture.sessions.push({ name, session, header });
@@ -151,6 +156,82 @@ async function topology(t, fault, { separate = true, beforeJob, beforeInput, dia
 
 const is = (kind, id, fd) => frame => frame.t === kind && (id === undefined || frame.id === id) && (fd === undefined || frame.fd === fd);
 const take = (agent, kind, id, fd) => agent.until(is(kind, id, fd));
+const routeLimit = 256;
+
+async function finishRoot(span, run, alpha, root) {
+  await alpha.emit({ t: "stats", id: root.id, ...usage }, { t: "exit", id: root.id, status: 0 });
+  assert.deepEqual((await run).exit, { status: 0 });
+  const report = await span.close();
+  assert.equal(report.error, undefined);
+  return report;
+}
+
+// The origin's stub for a process on a lost member gets a kill, and the command that placed it runs on to its own end.
+async function outlivesBeta({ span, fixtures }, run, alpha, root, id, error) {
+  assert.deepEqual(await take(alpha, "exit", id), { t: "exit", id, signal: 9, lost: true });
+  await alpha.until(frame => frame.t === "capacity" && frame.remote === 0);
+  await alpha.emit({ t: "stub-done", id });
+  const report = await finishRoot(span, run, alpha, root);
+  assert.match(report.members[1].warning, error);
+  assert.deepEqual(report.records.find(record => record.id === id).exit, { error: report.members[1].warning });
+  for (const fixture of fixtures.values()) assert.equal(fixture.server.active.size, 0);
+}
+
+test("a dead guest releases its links and process slots while the other members work on", async t => {
+  const { span, agents, fixtures } = await topology(t, undefined, { names: ["alpha", "beta", "gamma"] });
+  const [alpha, beta, gamma] = agents.values();
+  const run = span.run(command);
+  const root = await take(alpha, "spawn");
+  const place = (target, extra) => ({ ...command, t: "spawn", root: root.id, id: randomUUID(), stdin: "null-device", target, ...extra });
+  const piped = place("beta", { stdin: "stream", sockets: 7 });
+  const kept = place("gamma", { stdin: "stream", sockets: 7 });
+  const crowd = Array.from({ length: 200 }, () => place("beta"));
+  await alpha.emit(piped, kept, ...crowd);
+  await take(gamma, "spawn", kept.id);
+  await take(beta, "spawn", crowd.at(-1).id);
+  // One process on beta has a full output window that nobody has read.
+  const data = Buffer.alloc(spanDataBytes, 7);
+  for (let i = 0; i < spanWindowBytes / data.length; i++) await beta.emit({ t: "out", id: piped.id, fd: 1, data });
+  await take(alpha, "out", piped.id, 1);
+  beta.crash();
+  for (const { id } of [piped, ...crowd]) assert.deepEqual(await take(alpha, "exit", id), { t: "exit", id, signal: 9, lost: true });
+  assert.deepEqual((await alpha.until(frame => frame.t === "capacity" && frame.remote === 2)).members, ["gamma"]);
+  while (fixtures.get("beta").server.active.size) await new Promise(setImmediate);
+  assert.equal(fixtures.get("gamma").server.active.size, 1);
+
+  // A stub may still write before it dies.
+  await alpha.emit({ t: "closed", id: piped.id, fd: 2 }, ...[piped, ...crowd].map(({ id }) => ({ t: "stub-done", id })));
+  const input = Buffer.from("still here");
+  await gamma.emit({ t: "credit", id: kept.id, fd: 0, bytes: spanWindowBytes });
+  await take(alpha, "credit", kept.id, 0);
+  await alpha.emit({ t: "in", id: kept.id, data: input });
+  assert.deepEqual(Buffer.from((await take(gamma, "in", kept.id)).data), input);
+  // The origin's provider has 256 slots for placed processes. The dead guest gave all of its own back.
+  const more = Array.from({ length: routeLimit - 1 }, () => place());
+  await alpha.emit(...more);
+  await take(gamma, "spawn", more.at(-1).id);
+  for (const { id } of [kept, ...more]) await gamma.emit({ t: "stats", id, ...usage }, { t: "exit", id, status: 0 });
+  for (const { id } of [kept, ...more]) assert.equal((await take(alpha, "exit", id)).status, 0);
+  const report = await finishRoot(span, run, alpha, root);
+  assert.deepEqual(report.members.map(member => member.warning === undefined), [true, false, true]);
+});
+
+test("two members lost at once leave a third to finish its work", async t => {
+  const { span, agents } = await topology(t, undefined, { names: ["alpha", "beta", "gamma", "delta"] });
+  const [alpha, beta, gamma, delta] = agents.values();
+  const run = span.run(command);
+  const root = await take(alpha, "spawn");
+  const [first, second, third] = ["beta", "gamma", "delta"].map(target => ({ ...command, t: "spawn", root: root.id, id: randomUUID(), stdin: "null-device", target }));
+  await alpha.emit(first, second, third);
+  await Promise.all([take(beta, "spawn"), take(gamma, "spawn"), take(delta, "spawn")]);
+  beta.crash();
+  gamma.crash();
+  for (const { id } of [first, second]) assert.equal((await take(alpha, "exit", id)).lost, true);
+  await delta.emit({ t: "stats", id: third.id, ...usage }, { t: "exit", id: third.id, status: 0 });
+  assert.equal((await take(alpha, "exit", third.id)).status, 0);
+  const report = await finishRoot(span, run, alpha, root);
+  assert.deepEqual(report.members.map(member => member.warning === undefined), [true, false, false, true]);
+});
 
 for (const separate of [false, true]) {
   test("placed Span streams and credits bypass the " + (separate ? "separate" : "colocated") + " caller", async t => {
@@ -256,7 +337,8 @@ for (const [name, sender, frames, error] of [
   ["output after EOF", 1, id => [{ t: "out-end", id, fd: 1 }, { t: "out", id, fd: 1, data: Buffer.of(1) }], /sent data after EOF/],
 ]) {
   test(`a placed socket stream refuses ${name}`, async t => {
-    const { span, agents } = await topology(t);
+    const built = await topology(t);
+    const { span, agents } = built;
     const [alpha, beta] = agents.values();
     const run = span.run(command);
     const root = await take(alpha, "spawn");
@@ -264,14 +346,16 @@ for (const [name, sender, frames, error] of [
     await alpha.emit({ ...command, t: "spawn", root: root.id, id, stdin: "stream", sockets: 7 });
     await take(beta, "spawn", id);
     await [alpha, beta][sender].emit(...frames(id));
+    if (sender === 1) return outlivesBeta(built, run, alpha, root, id, error);
     assert.match((await run).exit.error, error);
     await span.ended();
   });
 }
 
-test("an unanswered placed start cancels the admitted jobs with no replay", async t => {
+test("an unanswered placed start loses only its member, with no replay", async t => {
   const started = defer(), withheld = defer();
-  const { span, agents, capture, fixtures, actualOutcomes } = await topology(t, async call => {
+  const built = await topology(t, async call => {
+    const { capture } = call;
     const outcome = await call.handle();
     if (call.name === "beta" && call.header.handle === spanPeerControl.frames && capture.outbound.some(is("spawn"))) {
       await started.promise;
@@ -280,6 +364,7 @@ test("an unanswered placed start cancels the admitted jobs with no replay", asyn
     }
     return outcome;
   });
+  const { span, agents, capture, actualOutcomes } = built;
   const [alpha, beta] = agents.values();
   const run = span.run(command);
   const root = await take(alpha, "spawn");
@@ -287,15 +372,12 @@ test("an unanswered placed start cancels the admitted jobs with no replay", asyn
   await alpha.emit({ ...command, t: "spawn", root: root.id, id, stdin: "null-device" });
   await take(beta, "spawn", id);
   started.resolve();
-  await span.ended();
+  await outlivesBeta(built, run, alpha, root, id, /Span provider link/);
   withheld.resolve();
-  const failed = await run;
-  assert.match(failed.exit.error, /Span provider link/);
   assert.equal(capture.outbound.filter(is("spawn", id)).length, 1);
   assert.equal(beta.inbox.filter(is("spawn", id)).length, 0);
   assert.equal(alpha.inbox.filter(frame => frame.t === "exit" && frame.id === id && frame.neverStarted).length, 0);
   assert.equal(actualOutcomes.length, 2);
-  for (const fixture of fixtures.values()) assert.equal(fixture.server.active.size, 0);
 });
 
 test("an enrolled peer cannot bind a Span pair to another submitter or job", async t => {
@@ -327,7 +409,8 @@ for (const phase of ["before-bind", "after-bind", "stalled-output"]) {
   test("Span loses the pair during " + phase + " without replay", async t => {
     const reached = defer();
     let dropped = false;
-    const { span, agents, capture, fixtures } = await topology(t, async call => {
+    const built = await topology(t, async call => {
+      const { capture } = call;
       const opening = call.header.handle === spanPeerControl.open;
       if (!dropped && phase === "before-bind" && opening) {
         dropped = true;
@@ -342,6 +425,7 @@ for (const phase of ["before-bind", "after-bind", "stalled-output"]) {
       if (!dropped && phase === "stalled-output" && call.name === "alpha" && capture.inbound.some(is("out"))) reached.resolve(call.session);
       return reply;
     });
+    const { span, agents, capture, fixtures } = built;
     const run = span.run(command);
     if (phase === "stalled-output") {
       const [alpha, beta] = agents.values();
@@ -356,17 +440,19 @@ for (const phase of ["before-bind", "after-bind", "stalled-output"]) {
       assert.ok(!capture.outbound.some(is("credit", id)));
       pair.frames.close(new Error("direct link interrupted while output is stalled"));
       assert.equal(capture.outbound.filter(is("spawn", id)).length, 1);
+      return outlivesBeta(built, run, alpha, root, id, /Span provider link/);
     }
     const result = await run;
     assert.match(result.exit.error, /Span provider link/);
     await span.ended();
-    if (phase !== "stalled-output") assert.ok(!capture.submitter.some(({ frame }) => frame.t === "spawn"));
+    assert.ok(!capture.submitter.some(({ frame }) => frame.t === "spawn"));
     for (const fixture of fixtures.values()) assert.equal(fixture.server.active.size, 0);
   });
 }
 
 test("a placed descriptor cannot exceed its 1 MiB credit while the other descriptor can return credit", async t => {
-  const { span, agents, capture } = await topology(t);
+  const built = await topology(t);
+  const { span, agents, capture } = built;
   const [alpha, beta] = agents.values();
   const run = span.run(command);
   const root = await take(alpha, "spawn");
@@ -380,9 +466,8 @@ test("a placed descriptor cannot exceed its 1 MiB credit while the other descrip
   await alpha.emit({ t: "credit", id, fd: 2, bytes: data.length });
   assert.equal((await take(beta, "credit", id, 2)).bytes, data.length);
   await beta.emit({ t: "out", id, fd: 1, data: data.subarray(0, 1) });
-  assert.match((await run).exit.error, /output exceeded its Span credit|Span provider link/);
+  await outlivesBeta(built, run, alpha, root, id, /output exceeded its Span credit|Span provider link/);
   assert.ok(!capture.outbound.some(is("credit", id, 1)));
-  await span.ended();
 });
 
 for (const admit of [false, true]) {
@@ -616,14 +701,16 @@ test("a placed process loss reaches the stub with output still unacknowledged", 
   await close(0);
 });
 
-test("a failed direct link close is reported even after the root exits", async t => {
+test("a failed direct link close is reported against its member even after the root exits", async t => {
   const { span } = await topology(t, async call => {
     const result = await call.handle();
     if (call.header.handle === spanPeerControl.end && !call.header.requested) return { error: 5 };
     return result;
   });
   assert.equal((await span.ready()).length, 2);
-  assert.match((await span.close()).error, /Span .*link|Span .*stdin/);
+  const report = await span.close();
+  assert.equal(report.error, undefined);
+  assert.match(report.members[1].warning, /beta.*Span provider link/);
 });
 
 test("the provider refuses a partial final frame on the direct link", async t => {
@@ -643,7 +730,9 @@ test("the provider refuses a partial final frame on the direct link", async t =>
   await beta.emit({ t: "stats", id, ...usage }, { t: "exit", id, status: 0 });
   await alpha.emit({ t: "stats", id: root.id, ...usage }, { t: "exit", id: root.id, status: 0 });
   await run;
-  assert.match((await span.close()).error, /Span .*link|Span .*stdin|mid-frame/);
+  const report = await span.close();
+  assert.equal(report.error, undefined);
+  assert.match(report.members[1].warning, /beta.*Span provider link/);
 });
 
 test("a full provider refuses only the new exec before it starts", async t => {
@@ -667,10 +756,12 @@ test("a full provider refuses only the new exec before it starts", async t => {
   assert.equal((await span.close()).error, undefined);
 });
 
-test("an unconfirmed dispatch cancels once while the peer session still answers", async t => {
+test("an unconfirmed dispatch loses its member once while the peer session still answers", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const held = defer(), dispatched = defer();
   const { span, agents, capture, fixtures } = await topology(t, async call => {
+    // Beta never hears that the origin gave up on the link, so only the caller can end its guest.
+    if (call.name === "beta" && call.header.handle === spanPeerControl.end) return {};
     const result = await call.handle();
     if (call.name === "beta" && call.header.handle === spanPeerControl.frames && call.capture.outbound.some(is("spawn"))) {
       dispatched.resolve(call.session);
@@ -691,17 +782,21 @@ test("an unconfirmed dispatch cancels once while the peer session still answers"
   await take(alpha, "signal", root.id);
   await session.frames.exchange({ operation: peerOperation.echo, stream: session.frames.newStream() }, t.signal);
   t.mock.timers.tick(45_000);
+  assert.equal((await take(alpha, "exit", id)).lost, true);
+  while (fixtures.get("beta").server.active.size) await new Promise(setImmediate);
+  await alpha.emit({ t: "stub-done", id }, { t: "exit", id: root.id, signal: 9 });
   await cancelled;
-  await span.ended();
   assert.equal(session.frames.signal.aborted, false);
-  assert.match((await span.close()).error, /Span .*link/);
+  const report = await span.close();
+  assert.equal(report.error, undefined);
+  assert.match(report.members[1].warning, /Span provider link.*timed out/);
   assert.equal(capture.outbound.filter(is("spawn", id)).length, 1);
   assert.ok(!alpha.inbox.some(frame => frame.id === id && frame.neverStarted));
   for (const fixture of fixtures.values()) assert.equal(fixture.server.active.size, 0);
   held.resolve();
 });
 
-test("a missing final pair acknowledgement fails close on an otherwise live session", async t => {
+test("a missing final pair acknowledgement loses only that member on an otherwise live session", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const sent = defer(), release = defer();
   const { span, fixtures } = await topology(t, async call => {
@@ -717,7 +812,9 @@ test("a missing final pair acknowledgement fails close on an otherwise live sess
   const session = await sent.promise;
   await session.frames.exchange({ operation: peerOperation.echo, stream: session.frames.newStream() }, t.signal);
   t.mock.timers.tick(45_000);
-  assert.match((await close).error, /Span .*link/);
+  const report = await close;
+  assert.equal(report.error, undefined);
+  assert.match(report.members[1].warning, /Span provider link.*timed out/);
   assert.equal(session.frames.signal.aborted, false);
   release.resolve();
   for (const fixture of fixtures.values()) assert.equal(fixture.server.active.size, 0);

@@ -1155,6 +1155,34 @@ static napi_value remove_file_owner(napi_env env, napi_callback_info info)
     return NULL;
 }
 
+/* beginFileCreation(table, since) and endFileCreation(table, creation). */
+static bool two_numbers(napi_env env, napi_callback_info info, uint64_t *table, uint64_t *value)
+{
+    napi_value args[2];
+    size_t argc = 2;
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    return argc == 2 && uint64(env, args[0], table) && *table && uint64(env, args[1], value);
+}
+
+static napi_value begin_file_creation(napi_env env, napi_callback_info info)
+{
+    uint64_t table, since;
+    if (!two_numbers(env, info, &table, &since)) return throw_error(env, EINVAL);
+    const uint64_t creation = peer_owners_begin(table, since);
+    if (!creation) return throw_error(env, ENOMEM);
+    napi_value result;
+    napi_create_bigint_uint64(env, creation, &result);
+    return result;
+}
+
+static napi_value end_file_creation(napi_env env, napi_callback_info info)
+{
+    uint64_t table, creation;
+    if (!two_numbers(env, info, &table, &creation)) return throw_error(env, EINVAL);
+    peer_owners_end(table, creation);
+    return NULL;
+}
+
 static napi_value release_file_owners(napi_env env, napi_callback_info info)
 {
     uint64_t table;
@@ -1176,6 +1204,8 @@ NAPI_MODULE_INIT()
         { .utf8name = "setDefaultFileOwner", .method = set_default_file_owner },
         { .utf8name = "setFileOwner", .method = set_file_owner },
         { .utf8name = "removeFileOwner", .method = remove_file_owner },
+        { .utf8name = "beginFileCreation", .method = begin_file_creation },
+        { .utf8name = "endFileCreation", .method = end_file_creation },
         { .utf8name = "releaseFileOwners", .method = release_file_owners },
     };
     napi_define_properties(env, exports, sizeof(methods) / sizeof(methods[0]), methods);
