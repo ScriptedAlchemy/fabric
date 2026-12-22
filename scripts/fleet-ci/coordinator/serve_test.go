@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/actions/scaleset"
@@ -354,4 +355,24 @@ func TestPublishingDoesNotRefreshOldOffers(t *testing.T) {
 	check(now.Add(heartbeat), false, now, 0, 2)
 	check(now.Add(2*heartbeat), false, now.Add(2*heartbeat), 0, 0)
 	check(now.Add(-time.Second), false, now.Add(-heartbeat), 4, 0)
+}
+
+func TestFailedPublishRetriesOnceBeforeTheNextHeartbeat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*heartbeat+time.Second)
+		defer cancel()
+		started := time.Now()
+		var at []time.Duration
+		publishLoop(ctx, nil, func(force, stopping bool) error {
+			at = append(at, time.Since(started))
+			if time.Since(started) <= heartbeat {
+				return errors.New("HTTP 502")
+			}
+			return nil
+		})
+		want := []time.Duration{0, publishRetryAfter, heartbeat, heartbeat + publishRetryAfter, 2 * heartbeat, 2*heartbeat + time.Second}
+		if !reflect.DeepEqual(at, want) {
+			t.Fatalf("published at %v, want %v", at, want)
+		}
+	})
 }

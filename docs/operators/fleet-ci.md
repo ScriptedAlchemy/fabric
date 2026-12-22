@@ -29,7 +29,7 @@ The [Wasm kernel key](../../scripts/fleet-ci/kernel-inputs.mjs) covers the vendo
 
 Main pushes and dispatches can use either architecture for the fleet job. The other jobs keep their hosted routes, including image builds and preview signing. Test KVM, RDMA and two-machine paths on capable hardware separately.
 
-The coordinator publishes the two free counts and the time of the oldest positive capacity measurement in milliseconds to `FABRIC_RUNNER_CAPACITY` in the `fabric-ci-routing` environment. It refreshes once a minute and withdraws capacity when the coordinator stops or a pool loses health. Missing, invalid, future, and three-minute-old snapshots select hosted runners. Routing happens before GitHub queues the job. If capacity disappears after selection, check its GitHub and Fabric state before cancelling and starting a fresh workflow run. [Routing code](../../scripts/fleet-ci/routing.mjs)
+The coordinator publishes the two free counts and the time of the oldest positive capacity measurement in milliseconds to `FABRIC_RUNNER_CAPACITY` in the `fabric-ci-routing` environment. It refreshes once a minute and withdraws capacity when the coordinator stops or a pool loses health. It retries a failed update once after five seconds and logs the GitHub CLI error. Missing, invalid, future, and three-minute-old snapshots select hosted runners. Routing happens before GitHub queues the job. If capacity disappears after selection, check its GitHub and Fabric state before cancelling and starting a fresh workflow run. [Routing code](../../scripts/fleet-ci/routing.mjs)
 
 ## Prepare the submitter
 

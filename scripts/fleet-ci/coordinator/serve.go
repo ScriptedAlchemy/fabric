@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"maps"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,7 +18,10 @@ import (
 	"github.com/actions/scaleset/listener"
 )
 
-const heartbeat = time.Minute
+const (
+	heartbeat         = time.Minute
+	publishRetryAfter = 5 * time.Second
+)
 
 func unitName(slot string) string { return "fabric-jit@" + slot + ".service" }
 
@@ -446,8 +450,46 @@ func publish(ctx context.Context, repo string, snapshot capacitySnapshot) error 
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	_, err = output(ctx, "gh", "variable", "set", "FABRIC_RUNNER_CAPACITY", "--env", "fabric-ci-routing", "--repo", repo, "--body", string(body))
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		if reason := strings.TrimSpace(string(exit.Stderr)); reason != "" {
+			return errors.New(reason[:min(len(reason), 300)])
+		}
+	}
 	return err
+}
+
+// publishLoop retries a failed publish once, then leaves it to the next heartbeat or change.
+func publishLoop(ctx context.Context, wake <-chan struct{}, publish func(force, stopping bool) error) {
+	var retry <-chan time.Time
+	attempt := func(force, stopping bool) {
+		if err := publish(force, stopping); err != nil {
+			log.Printf("publish Fabric runner capacity failed: %q", err)
+			retry = time.After(publishRetryAfter)
+		}
+	}
+	ticker := time.NewTicker(heartbeat)
+	defer ticker.Stop()
+	attempt(true, true)
+	for {
+		select {
+		case <-ctx.Done():
+			attempt(true, true)
+			return
+		case <-ticker.C:
+			attempt(true, false)
+		case <-wake:
+			attempt(false, false)
+		case <-retry:
+			attempt(true, false)
+			retry = nil
+		}
+	}
 }
 
 func serve(ctx context.Context, c config, owner, dir string) {
@@ -467,34 +509,21 @@ func serve(ctx context.Context, c config, owner, dir string) {
 		pools = append(pools, s)
 		workers.Go(func() { s.follow(ctx, c.Repository, owner) })
 	}
-	ticker := time.NewTicker(heartbeat)
-	defer ticker.Stop()
 	var last map[string]int
-	publishNow := func(force, stopping bool) {
+	publishLoop(ctx, wake, func(force, stopping bool) error {
 		value := snapshotAt(pools, time.Now(), stopping)
-		if force || !maps.Equal(value.Free, last) {
-			publishCtx := ctx
-			if stopping {
-				publishCtx = context.WithoutCancel(ctx)
-			}
-			if publish(publishCtx, c.Repository, value) != nil {
-				log.Print("publish Fabric runner capacity failed")
-			} else {
-				last = value.Free
-			}
+		if !force && maps.Equal(value.Free, last) {
+			return nil
 		}
-	}
-	publishNow(true, true)
-	for {
-		select {
-		case <-ctx.Done():
-			publishNow(true, true)
-			workers.Wait()
-			return
-		case <-ticker.C:
-			publishNow(true, false)
-		case <-wake:
-			publishNow(false, false)
+		publishCtx := ctx
+		if stopping {
+			publishCtx = context.WithoutCancel(ctx)
 		}
-	}
+		if err := publish(publishCtx, c.Repository, value); err != nil {
+			return err
+		}
+		last = value.Free
+		return nil
+	})
+	workers.Wait()
 }

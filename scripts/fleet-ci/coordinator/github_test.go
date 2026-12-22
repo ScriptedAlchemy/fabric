@@ -144,3 +144,19 @@ func TestPublisherWritesOneRepositoryEnvironmentVariable(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedPublishReportsTheReasonFromGitHubCLI(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\necho 'failed to set variable: HTTP 502' >&2\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := publish(t.Context(), "owner/repo", capacitySnapshot{}); err == nil || err.Error() != "failed to set variable: HTTP 502" {
+		t.Fatalf("publish reported %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := publish(ctx, "owner/repo", capacitySnapshot{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled publish reported %v", err)
+	}
+}
