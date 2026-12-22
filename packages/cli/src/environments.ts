@@ -3,12 +3,13 @@ import { createHash } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { constants, writeSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { errorMessage, field } from "@fabric/contract/wire";
 import { mainModule } from "./build-dir.ts";
 import { active, EnvironmentOutcomeUnknown, EnvironmentRefused, guestSession, interruptedSession, recoverSession, requestEnvironment, runningProviders, serveEnvironment, stopSession } from "./environment-session.ts";
+import { holdStopped } from "./live-span.ts";
 import { catalogLock, createEntry, entries, entryPath, liveSource, operationLock, parseConfig, present, readRecord, reclaimStaging, registry, removeEntry, requireLock, workspaceDirectory, workspaceFile, writeWorkspaceFile } from "./environment-store.ts";
 import type { EnvironmentRecord } from "./environment-store.ts";
 import { shellTerminal } from "./environment-terminal.ts";
@@ -94,7 +95,7 @@ async function worker(path: string, id: string, signal: AbortSignal) {
 async function createEnvironment(args: string[], directory: string, signal: AbortSignal, dev?: "shell" | "command") {
   const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
     setup: { type: "boolean" }, prepare: { type: "boolean" },
-    from: { type: "string" }, image: { type: "string" }, backend: { type: "string" }, on: { type: "string" },
+    from: { type: "string" }, image: { type: "string" }, root: { type: "string" }, jobs: { type: "boolean" }, share: { type: "string", multiple: true }, backend: { type: "string" }, on: { type: "string" },
     base: { type: "string" }, placement: { type: "string" }, live: { type: "string" }, git: { type: "string", multiple: true }, fleet: { type: "boolean" },
     span: { type: "boolean" }, provider: { type: "string", multiple: true },
     requires: { type: "string", multiple: true }, "allow-dispatch": { type: "boolean" },
@@ -110,6 +111,7 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
   count(positionals, 1);
   if (!dev && (values.setup || values.prepare)) throw new UsageError("--setup and --prepare require fabric dev.");
   if (values.setup && (dev === "command" || values.prepare)) throw new UsageError("--setup cannot run a command or --prepare.");
+  if (dev && (values.root !== undefined || values.jobs || values.share)) throw new UsageError("--root, --jobs and --share require fabric env create.");
   const automatic = values.forward?.filter(item => item === "auto").length ?? 0;
   if (automatic > 1) throw new UsageError("Use --forward auto only once.");
   const forwards = values.forward?.filter(item => item !== "auto").map(parseForward);
@@ -121,7 +123,7 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
       throw new UsageError("Use --from-task NAME with one explicit --pin PUBLISHER@DIGEST.");
     }
     task = parseTaskSource({ name: values["from-task"][0], pin: values.pin[0] });
-    for (const key of ["image", "backend", "on", "placement", "fleet", "span", "provider", "requires", "cpus", "memory-mib",
+    for (const key of ["image", "root", "jobs", "share", "backend", "on", "placement", "fleet", "span", "provider", "requires", "cpus", "memory-mib",
       "network", "allow-dispatch", "allow-cuda", "cuda-image", "setup", "prepare"] as const) {
       if (values[key] !== undefined) throw new UsageError(`--from-task cannot be combined with --${key}.`);
     }
@@ -184,7 +186,9 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
     throw new UsageError("No unambiguous --prepare command. Choose a single lockfile or set prepare in fabric.ts.");
   }
   const infer = !previous && values.backend !== "wasm" && !requires?.some(term => term.split(",").includes("wasm"));
+  const shares = values.share && await Promise.all(values.share.map(path => projectDirectory(path)));
   const config = parseConfig({
+    ...(values.root !== undefined && { root: resolve(values.root) }), ...(values.jobs && { jobs: true }), ...(shares && { shares }),
     placement, members, requires, source, provider, worktree, backend: values.backend,
     image: image ?? (infer ? plan?.image : undefined),
     pythonPath: !previous && (plan?.tool === "python3" || plan?.tool === "python") || undefined,
@@ -241,7 +245,7 @@ async function manage(action: string, args: string[], directory: string, signal:
       return { ...record, state, runningOn };
     }));
     if (values.json) console.log(JSON.stringify(rows));
-    else for (const row of rows) console.log(row.name, row.state, row.runningOn?.join(", ") ?? row.provider ?? row.placement ?? "local provider", row.image ?? "stock guest",
+    else for (const row of rows) console.log(row.name, row.state, row.runningOn?.join(", ") ?? row.provider ?? row.placement ?? "local provider", row.image ?? row.root ?? "stock guest",
       row.source?.kind === "live" ? `live ${row.source.directory}` : row.source?.kind === "git" ? "private Git" : "private");
     return;
   }
@@ -262,8 +266,10 @@ async function manage(action: string, args: string[], directory: string, signal:
       return;
     case "start":
     case "resume":
+      if (record.jobs) await holdStopped(path, false);
       return startSession(path, record, signal);
     case "stop":
+      if (record.jobs) await holdStopped(path, true);
       return stopSession(fabricHome(), path, record, signal);
     case "snapshot":
     case "fork":
