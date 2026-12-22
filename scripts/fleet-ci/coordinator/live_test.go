@@ -540,24 +540,6 @@ func TestAMemberThatWaitsForItsDiskTakesNoRunner(t *testing.T) {
 	}
 }
 
-func TestMainAndShortJobsGoFirst(t *testing.T) {
-	f := opened(t, 20, 60000)
-	f.fake.measure("span-1", 0, 60000)
-	for i, job := range []struct{ event, name string }{{"pull_request", "smoke (arm)"}, {"push", "fleet"}, {"pull_request", "kernel"},
-		{"push", "image (arm64, fabric-live-arm64)"}, {"pull_request", "checks"}, {"pull_request", "linux-helpers"}} {
-		msg := jobAvailable(int64(i + 1))
-		msg.JobAvailableMessages[0].EventName, msg.JobAvailableMessages[0].JobDisplayName = job.event, job.name
-		f.step(0, msg)
-	}
-	var ids []int64
-	for _, o := range f.offers {
-		ids = append(ids, o.ID)
-	}
-	if want := []int64{4, 2, 3, 6, 1, 5}; !slices.Equal(ids, want) {
-		t.Fatalf("jobs wait in the order %v, want %v", ids, want)
-	}
-}
-
 func TestAShortJobGivesItsCoresBack(t *testing.T) {
 	f := opened(t, 20, 60000)
 	f.step(liveTick, jobAvailable(1, 2, 3, 4, 5, 6))

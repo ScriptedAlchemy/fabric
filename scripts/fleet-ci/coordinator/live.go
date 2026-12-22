@@ -124,9 +124,8 @@ type liveClient interface {
 }
 
 type offer struct {
-	ID   int64
-	At   time.Time
-	Rank int `json:",omitempty"` // The lowest goes first: main before pull requests, and short jobs first in each.
+	ID int64
+	At time.Time
 }
 
 // shortJobs run for seconds, mostly from a cache. No timing depends on their share of a member.
@@ -512,6 +511,7 @@ func (d *dispatcher) remember(msg *scaleset.RunnerScaleSetMessage) error {
 	}
 	for _, job := range msg.JobStartedMessages {
 		gone[job.RunnerRequestID] = true
+		log.Printf("runner %s runs %s", job.RunnerName, job.JobDisplayName)
 		if isShort(job.JobDisplayName) {
 			d.short[job.RunnerName] = true
 		}
@@ -524,20 +524,7 @@ func (d *dispatcher) remember(msg *scaleset.RunnerScaleSetMessage) error {
 		if job == nil || job.RunnerRequestID <= 0 || slices.ContainsFunc(offers, func(o offer) bool { return o.ID == job.RunnerRequestID }) {
 			continue
 		}
-		// The job hook refuses every other event unless it is on main.
-		rank := 0
-		if job.EventName == "" || job.EventName == "pull_request" {
-			rank += 2
-		}
-		if !isShort(job.JobDisplayName) {
-			rank++
-		}
-		o := offer{job.RunnerRequestID, d.now(), rank}
-		at := slices.IndexFunc(offers, func(o offer) bool { return o.Rank > rank })
-		if at < 0 {
-			at = len(offers)
-		}
-		offers = slices.Insert(offers, at, o)
+		offers = append(offers, offer{job.RunnerRequestID, d.now()})
 	}
 	return d.saveOffers(offers)
 }
