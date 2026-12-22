@@ -515,6 +515,45 @@ test("an abandoned directory reply frees its JavaScript owner slot without unmou
   await handle(peerOperation.unmount, 11);
 });
 
+test("a reply page released while its next fetch waits for a stalled lease keeps the owner's slot count", async t => {
+  let gate;
+  const fabric = await openFabric(t, () => gate?.promise);
+  const member = await fabric.enroll("paged-reader");
+  await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "ro", allow: [member.id], ttlMs: 60_000 });
+  const grant = await fabric.post(member, "/v1/files/grants", { export: "fixtures", audience: member.id, job, mode: "ro" });
+  assert.equal(grant.status, 200);
+  await mkdir(join(fabric.root, "many"));
+  await Promise.all(Array.from({ length: 650 }, (_, i) => writeFile(join(fabric.root, "many", `${i}-${"a".repeat(220)}`), "")));
+  const admissions = new LeaseAdmissions();
+  const session = { peer: member.id, frames: { signal: t.signal, retain: () => () => {} }, admissions };
+  const handle = (operation, handle = 0, body = Buffer.alloc(0), requested = 0) =>
+    fabric.files.handlePeer(session, { operation, stream: 11, handle, requested, offset: 0n }, body, t.signal);
+  const list = async () => decodePeerFilesystemPage((await handle(peerOperation.path, 0,
+    Buffer.from(encodePeerPath("readdir", ["/many"])), peerSmallBytes)).body);
+  assert.deepEqual(JSON.parse((await handle(peerOperation.mount, 0, Buffer.from(JSON.stringify(grant.body)))).body.toString()), { result: null });
+  const { ticket } = await list();
+  assert.ok(ticket);
+
+  gate = Promise.withResolvers();
+  const { lastAdmissionDeadlineNs } = admissions.stats();
+  while (process.hrtime.bigint() <= BigInt(lastAdmissionDeadlineNs) + 1_000_000_000n) await delay(20);
+  const held = handle(peerOperation.path, ticket, Buffer.alloc(0), peerSmallBytes);
+  assert.equal(await Promise.race([held, immediate("held")]), "held", "the fetch waits for a fresh view");
+  assert.deepEqual(await handle(peerOperation.filesystemPageRelease, ticket), {});
+  gate.resolve();
+  gate = undefined;
+  const refused = decodePeerFilesystemPage((await held).body);
+  assert.equal(refused.ticket, 0);
+  assert.match(Buffer.from(refused.body).toString(), /Unknown peer filesystem page/);
+  await handle(peerOperation.filesystemPageRelease, ticket);
+
+  for (let slot = 0; slot < 8; slot++) assert.ok((await list()).ticket, `slot ${slot}`);
+  const full = await list();
+  assert.equal(full.ticket, 0, "the owner holds eight pages");
+  assert.match(Buffer.from(full.body).toString(), /reply slots are full/);
+  await handle(peerOperation.unmount);
+});
+
 test("a mount cancelled before its handler starts does not retain its peer session", async t => {
   const fabric = await openFabric(t);
   const member = await fabric.enroll("cancelled-reader");

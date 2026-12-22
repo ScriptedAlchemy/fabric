@@ -446,13 +446,14 @@ export async function createFileExports(options: {
         }
         if (frame.handle) {
           signal.throwIfAborted();
-          const bytes = current.pages.get(frame.handle);
-          if (!bytes || body.length) throw filesystemAccessError(400, "Unknown peer filesystem page");
           try { await current.admit?.(); }
           catch (error) {
             if (current.pages.delete(frame.handle)) state.pageCount--;
             throw error;
           }
+          // The peer can release the page while a stalled lease holds this fetch.
+          const bytes = current.pages.get(frame.handle);
+          if (!bytes || body.length) throw filesystemAccessError(400, "Unknown peer filesystem page");
           return filesystemPage(current, bytes, frame.handle);
         }
       }
