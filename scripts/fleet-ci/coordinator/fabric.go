@@ -20,6 +20,9 @@ const (
 	guestTimeout = 59 * time.Minute
 	guestHold    = admission + guestTimeout
 	offerMaxAge  = time.Minute
+	// A silent peer session closes after 45 seconds, which stops its jobs, and a guest dies with its
+	// provider. A job Fabric recorded as lost therefore has no guest left after this.
+	lostGuestGone = 2 * time.Minute
 )
 
 func fabricArgs(p pool, dryRun bool) []string {
@@ -249,6 +252,10 @@ func inspectFabric(ctx context.Context, id string) fabricJob {
 
 func (j fabricJob) settled() bool {
 	return j.Finished > 0 && (settlement{j.State, j.ExitCode}).releasesSlot()
+}
+
+func (j fabricJob) lostGuest(now time.Time) bool {
+	return j.State == "lost" && j.Finished > 0 && now.Sub(time.UnixMilli(j.Finished)) >= lostGuestGone
 }
 
 func (j fabricJob) admitted() bool {

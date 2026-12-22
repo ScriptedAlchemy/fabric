@@ -1,10 +1,11 @@
 import { appendFileSync } from "node:fs";
+import poolLimits from "./coordinator/slots.json" with { type: "json" };
 
 const armLabel = "fabric-jit-arm64";
 const x64Label = "fabric-jit-x64";
-const poolLimits = { [armLabel]: 4, [x64Label]: 2 };
 
-export function chooseRunners(snapshot, { internal, main, smoke = false }, now) {
+/** The counts per pool in a fresh, well-formed snapshot from the coordinator, or none. */
+function counts(snapshot, now) {
   let capacity;
   try { capacity = JSON.parse(snapshot); } catch {}
   const { at, free } = capacity ?? {};
@@ -14,11 +15,17 @@ export function chooseRunners(snapshot, { internal, main, smoke = false }, now) 
       const count = free[label];
       return Number.isSafeInteger(count) && count >= 0 && count <= limit;
     });
-  const slots = valid ? { ...free } : {};
+  return valid ? { ...free } : {};
+}
+
+/** Takes a free slot first. With none, a job may queue behind the CI jobs the fleet runs now. */
+export function chooseRunners(snapshot, { internal, main, smoke = false, queue }, now) {
+  const places = [counts(snapshot, now), counts(queue, now)];
   function take(...labels) {
-    const label = labels.find(name => slots[name] > 0);
-    if (label) slots[label]--;
-    return label;
+    for (const left of places) {
+      const label = labels.find(name => left[name] > 0);
+      if (label) { left[label]--; return label; }
+    }
   }
   if (smoke) {
     return {
@@ -44,7 +51,7 @@ if (import.meta.main) {
   const env = process.env;
   const smoke = process.argv[2] === "--smoke";
   const { warmKernel, ...outputs } = chooseRunners(env.FABRIC_RUNNERS, {
-    internal: env.INTERNAL_PR === "true", main: env.MAIN_FLEET === "true", smoke,
+    internal: env.INTERNAL_PR === "true", main: env.MAIN_FLEET === "true", smoke, queue: env.FABRIC_QUEUE,
   }, Date.now());
   if (!smoke) outputs.kernel = kernelRunner({ warmKernel }, {
     wasm: env.WASM_READY === "true", arm: env.ARM_READY === "true",
