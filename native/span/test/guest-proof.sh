@@ -152,6 +152,15 @@ if [ -c /proc/self/fd/0 ]; then echo char; elif [ -p /proc/self/fd/0 ]; then ech
 FD_KIND
 hub stdin-kind -- /bin/sh -c "FABRIC_SPAN=remote /bin/sh $DIR/fd-kind.sh < /dev/null; true | { read -r line || FABRIC_SPAN=remote /bin/sh $DIR/fd-kind.sh; }"
 expect stdin-kind '[ "$(cat stdin-kind.rc)" = 0 ] && [ "$(tr "\n" " " < stdin-kind.out)" = "char pipe " ] && [ "$(tally stdin-kind b spawned)" = 2 ]' "$(tr '\n' ' ' < stdin-kind.out)"
+# A socket stdin carries input one way once its process is placed: a write to it fails and loses nothing.
+hub stdin-socket-local -- "$PROOF" socket-stdin local
+expect stdin-socket-local 'grep -q "^child wrote=[1-9].* read=8388608 end=<nil>" stdin-socket-local.out && [ "$(tally stdin-socket-local b spawned)" = 0 ] &&
+  [ "$(sed -n "s/^child wrote=\([0-9]*\).*/\1/p" stdin-socket-local.out)" = "$(sed -n "s/.*received=\([0-9]*\).*/\1/p" stdin-socket-local.out)" ]' \
+  "$(tr '\n' ' ' < stdin-socket-local.out)"
+hub stdin-socket -- "$PROOF" socket-stdin remote
+expect stdin-socket 'grep -q "^child wrote=0 error=broken pipe read=8388608 end=<nil>" stdin-socket.out &&
+  grep -q "^parent sent=8388608 received=0 exit=<nil>" stdin-socket.out && [ "$(tally stdin-socket b spawned)" = 1 ]' \
+  "$(tr '\n' ' ' < stdin-socket.out)"
 hub pipeline -- /bin/sh -c "FABRIC_SPAN=remote /bin/cat $DIR/in | /bin/sha256sum"
 expect pipeline '[ "$(cut -d" " -f1 pipeline.out)" = "$local_sum" ] && [ "$(tally pipeline b spawned)" = 1 ]' "remote-producer sha256=$(cut -d' ' -f1 pipeline.out)"
 

@@ -695,8 +695,8 @@ test("a missing final pair acknowledgement fails close on an otherwise live sess
   for (const fixture of fixtures.values()) assert.equal(fixture.server.active.size, 0);
 });
 
-for (const build of ["older", "updated"]) {
-  test(`a member meets a Span stream format from an ${build} build once and starts no guest`, async t => {
+for (const [build, sizing] of [["older", "fixed"], ["updated", "fixed"], ["older", "maximum"], ["updated", "maximum"]]) {
+  test(`a ${sizing}-size member meets a Span stream format from an ${build} build once and starts no guest`, async t => {
     let submissions = 0, started = 0;
     const fixture = await providerFixture(t, { startGuest() { started++; return {}; },
       observePeer(_session, header, _body, _signal, handle) {
@@ -707,11 +707,14 @@ for (const build of ["older", "updated"]) {
           message: "$.span.wire: Field is not valid here.", host: "beta" } }) };
       } });
     const { capabilities, offer } = await fixture.view();
+    if (sizing === "maximum") capabilities.backends.push({ kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "b".repeat(64) });
     const registry = { refresh: async () => {}, list: () => [{ state: "ready", capabilities, offer: { ...offer, at: Date.now() } }], target: () => fixture.address };
     const pool = new EnrolledProviderPool(registry, { grant: async () => fixture.token }, fixture.key);
     const id = randomUUID();
-    const [result] = await pool.schedule([{ isolation: "guest", where: { kind: "provider", id: fixture.key.id }, command: "agent", cpus: 1, memoryMiB: 256 }], {
+    const [result] = await pool.schedule([{ isolation: "guest", where: { kind: "provider", id: fixture.key.id }, command: "agent", cpus: 1, memoryMiB: 256,
+      ...(sizing === "maximum" && { backend: "native-vm" }) }], {
       deadlineMs: 5_000, signal: t.signal, onStdin() {},
+      ...(sizing === "maximum" && { maxSpanResources: async () => ({ cpus: 1, memoryMiB: 256 }) }),
       span: { jobs: [{ provider: fixture.key.id, job: id }, { provider: `SHA256:${"b".repeat(64)}`, job: randomUUID() }], agentBytes: 1,
         wire: build === "updated" ? spanWire + 1 : spanWire } });
     assert.equal(result.outcome.status, "refused");

@@ -11,7 +11,7 @@ export const spanBuildUnavailable = buildUnavailable();
 /** The proof cases every guest must report as ok. The spawn-caller cases run when a static C build is possible. */
 export const spanCases = ["fanout-one", "fanout-two", "drained-stdin", "burst", "exit-status", "signal", "enoent",
   "target", "target-origin", "target-output", "target-unknown", "target-alone", "target-stdin", "target-fd3", "target-found", "target-path",
-  "stdin", "stdin-ownership", "stdin-offset", "stdin-kind", "pipeline", "ps", "sigint", "abort", "flood-stdout", "epipe-ignored", "epipe-default", "split-output", "script", "etxtbsy", "stophang", "nested", "netns", "mountns", "target-mountns", "pidns", "pidns-children", "fd3", "spawn-loop"];
+  "stdin", "stdin-ownership", "stdin-offset", "stdin-kind", "stdin-socket-local", "stdin-socket", "pipeline", "ps", "sigint", "abort", "flood-stdout", "epipe-ignored", "epipe-default", "split-output", "script", "etxtbsy", "stophang", "nested", "netns", "mountns", "target-mountns", "pidns", "pidns-children", "fd3", "spawn-loop"];
 
 const spawnCallerCases = ["caller-posix", "caller-clone", "caller-literal"];
 const execCallerCases = ["creds", "bare", "exec-empty", "exec-badflag", "exec-execcheck", "exec-eagain", "exec-e2big", "exec-e2big2", "exec-reuse"];

@@ -39,7 +39,7 @@ A command that writes to the sealed image fails with `EROFS`. To make another pa
 
 Shared storage refuses FIFOs and Unix sockets. The provider passes `--work-disk` when it launches a native member. An unpinned job can still fall back to Wasm before boot. That member creates `/span-local` on its disk-backed overlay and bind-mounts it before sealing the root. The agent refuses an image entry or export that occupies the reserved path. A program such as Chromium can set `TMPDIR` to its own temporary directory under `/span-local` and keep its output on the export.
 
-The proof builds the agent a second time with the `spanproof` tag into `span-proof`, which adds four test-only roles. `listen-unix PATH` binds and closes a Unix socket. `span-proof hub-local --agent PATH [--members 1|2] [--cpus A,B] -- COMMAND` is a hub that starts members of the agent at PATH in the same guest connected by pipes, runs COMMAND on the first member, relays frames, prints the command's output and exits with its status. Each member prints one accounting line to stderr when it stops. `wait-status` and `spawn-loop` are callers the proof places processes from.
+The proof builds the agent a second time with the `spanproof` tag into `span-proof`, which adds five test-only roles. `listen-unix PATH` binds and closes a Unix socket. `span-proof hub-local --agent PATH [--members 1|2] [--cpus A,B] -- COMMAND` is a hub that starts members of the agent at PATH in the same guest connected by pipes, runs COMMAND on the first member, relays frames, prints the command's output and exits with its status. Each member prints one accounting line to stderr when it stops. `wait-status`, `spawn-loop` and `socket-stdin` are callers the proof places processes from.
 
 ## Protocol
 
@@ -54,7 +54,7 @@ Every `spawn` but the root command's names in `root` the id of the root command 
 
 A `spawn` that `FABRIC_SPAN_TARGET` pinned carries the member's name in `target`. The hub places it on the one other member that advertised that name and answers any other name with a `lost` kill. A member refuses a `spawn` whose `target` is not its own name.
 
-Each `spawn` names an input mode in `stdin`. A root command can take `stream` input from the caller. A placed process with a parent-owned stdio socketpair takes `stream` input from its origin stub. A root without input gets `null-device`. The other member opens `/dev/null` for a placed `null-device` exec or gives an `eof-pipe` exec the read end of a pipe with no writer.
+Each `spawn` names an input mode in `stdin`. A root command can take `stream` input from the caller. A placed process with a parent-owned stdio socketpair takes `stream` input from its origin stub. The relay is one-way, so the process gets `EPIPE` when it writes to that stdin. A root without input gets `null-device`. The other member opens `/dev/null` for a placed `null-device` exec or gives an `eof-pipe` exec the read end of a pipe with no writer.
 
 ## Ending a command
 

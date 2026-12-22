@@ -342,7 +342,14 @@ func newPipes(stdin StdinMode, sockets int) (*pipes, error) {
 				p.closeAll()
 				return nil, err
 			}
-			if err = syscall.SetNonblock(pair[0], true); err != nil {
+			if i == 0 {
+				// The relay carries stdin toward the child only. A write back fails with EPIPE, so its bytes are not lost.
+				err = syscall.Shutdown(pair[0], syscall.SHUT_RD)
+			}
+			if err == nil {
+				err = syscall.SetNonblock(pair[0], true)
+			}
+			if err != nil {
 				syscall.Close(pair[0])
 				syscall.Close(pair[1])
 				p.closeAll()
