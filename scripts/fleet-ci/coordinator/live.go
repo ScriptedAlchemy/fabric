@@ -30,7 +30,7 @@ const (
 	// A Span takes no job that its providers might end. The next one opens well before that.
 	stopAfter    = spanLifetime - finishWithin
 	replaceAfter = stopAfter - 2*spanStartup
-	// A member that came back joins with a new Span, at most this often.
+	// A member that came back or found room joins with a new Span, at most this often.
 	rejoinAfter  = 10 * time.Minute
 	reopenAfter  = 10 * time.Second
 	liveVariable = "FABRIC_LIVE_SPAN"
@@ -376,11 +376,8 @@ func (d *dispatcher) current(held []heldSpan) *heldSpan {
 	if len(members) == 0 {
 		return current
 	}
-	if !due {
-		loads := d.freshLoads(*current)
-		if !slices.ContainsFunc(members, func(name string) bool { return loads[name].Name == "" }) {
-			return current
-		}
+	if !due && len(members) <= len(d.freshLoads(*current)) {
+		return current
 	}
 	d.opened, d.openFailed = now, d.openFailed+1
 	log.Printf("%s opens a live Span on %s", d.pool.label, strings.Join(members, ", "))
