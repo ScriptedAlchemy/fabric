@@ -25,6 +25,35 @@ test("both runner architectures use the same pinned Ubuntu 26.04 base", () => {
   assert.match(dockerfile.match(/^FROM .+$/gm).at(-1), /^FROM ubuntu:26\.04@sha256:[a-f0-9]{64}$/);
 });
 
+test("runner images hold the guest images the locked unkernel package asks for", t => {
+  const { version } = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8")).packages["node_modules/unkernel"];
+  const dockerfile = readFileSync(new URL("../scripts/fleet-ci/Dockerfile", import.meta.url), "utf8");
+  assert.equal(dockerfile.match(/^ARG UNKERNEL_VERSION=(.+)$/m)[1], version);
+  assert.match(dockerfile, /^RUN node .*unkernel-cache\.mjs /m);
+
+  const directory = mkdtempSync(join(tmpdir(), "fabric-unkernel-cache-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const bytes = Buffer.from("guest image"), lock = join(directory, "package-lock.json");
+  const check = (locked, image = bytes) => {
+    const cache = mkdtempSync(join(directory, "cache-"));
+    mkdirSync(join(cache, "v1.0.0"));
+    writeFileSync(join(cache, "v1.0.0/distros.json"), JSON.stringify({ distros: [{ name: "alpine", file: "alpine.erofs", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }] }));
+    writeFileSync(join(cache, "v1.0.0/alpine.erofs"), image);
+    writeFileSync(lock, JSON.stringify({ packages: { "node_modules/unkernel": { version: locked } } }));
+    return spawnSync(process.execPath, [fileURLToPath(new URL("../scripts/fleet-ci/unkernel-cache.mjs", import.meta.url)), lock, cache], { encoding: "utf8" });
+  };
+  assert.equal(check("1.0.0").status, 0);
+  assert.match(check("1.0.1").stderr, /bakes the guest images of unkernel v1\.0\.0, but package-lock\.json locks v1\.0\.1/);
+  assert.match(check("1.0.0", Buffer.from("other image")).stderr, /alpine\.erofs does not match/);
+});
+
+test("hosted runners restore those guest images before every full test run", () => {
+  const steps = workflow.split(/^      - /m);
+  const runs = steps.flatMap((step, index) => step === "run: npm test\n" ? [index] : []);
+  assert.equal(runs.length, 3);
+  for (const index of runs) assert.match(steps[index - 1], /^uses: actions\/cache@.*\n +if: runner\.environment == 'github-hosted'\n +with:\n +path: ~\/\.cache\/unkernel\n/);
+});
+
 test("the Linux release checks the glibc requirements of each helper", () => {
   const versions = (...names) => names.map(name => "  0x0010:   Name: " + name + "  Flags: none  Version: 3").join("\n");
   for (const file of ["fabric-rdma", "fabric-peer-link.node"]) {

@@ -35,8 +35,10 @@ The coordinator publishes the two free counts and the time of the oldest positiv
 
 1. Build the runner image for each native architecture from a trusted checkout. Record each image's ID and architecture on the submitting machine. If needed, transfer the images with `docker save` and `docker load`. [Runner image](../../scripts/fleet-ci/Dockerfile)
 
+   The image holds the Alpine guest that the locked `unkernel` package would download, in `UNKERNEL_CACHE_DIR`. The build fails if `package-lock.json` locks another version. After such an update, change `UNKERNEL_VERSION` and both digests in the recipe, then rebuild and repin both images. Hosted runners keep the same files in an Actions cache.
+
    ```sh
-   docker build -t fabric-ci:arm64 scripts/fleet-ci
+   docker build --build-context repository=. -t fabric-ci:arm64 scripts/fleet-ci
    docker image inspect --format '{{.Id}} {{.Architecture}}' fabric-ci:arm64
    ```
 
@@ -125,7 +127,7 @@ This pilot uses dedicated registrations on the trusted submitter. A job with `ru
 
    ```sh
    policy='ScriptedAlchemy/tracedecay/.github/workflows/fabric-pilot.yml@refs/heads/master#benchmark-harness'
-   docker build --build-arg RUNNER_POLICY="$policy" -t "tracedecay-ci:$arch" scripts/fleet-ci
+   docker build --build-context repository=. --build-arg RUNNER_POLICY="$policy" -t "tracedecay-ci:$arch" scripts/fleet-ci
    docker image inspect --format '{{.Id}} {{.Architecture}}' "tracedecay-ci:$arch"
    ```
 
