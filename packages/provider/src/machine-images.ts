@@ -137,41 +137,43 @@ export function openMachineImages(directory: string) {
     });
   }
 
+  /** A hold on an image, or on `file`, which is about to become one. */
+  function pin(digest: Sha256, file?: string): ImagePin | undefined {
+    let held = holding(digest);
+    if (!held) {
+      if (file === undefined && !image(digest)) return;
+      held = { path: join(directory, `${digest}.${process.pid}.${startOf(process.pid)}.${randomUUID()}.pin`), users: 0 };
+      try { linkSync(file ?? path(digest), held.path); }
+      catch (error) {
+        if (file === undefined && field(error, "code") === "ENOENT") return;
+        throw error;
+      }
+      pins.set(digest, held);
+    }
+    const current = held;
+    const touch = () => {
+      const now = new Date();
+      utimesSync(current.path, now, now);
+    };
+    touch();
+    current.users++;
+    let released = false;
+    return { path: current.path, [Symbol.dispose]() {
+      if (released) return;
+      released = true;
+      if (--current.users) return;
+      if (pins.get(digest) === current) pins.delete(digest);
+      // A job can run for weeks. Its image was in use until now.
+      try { touch(); }
+      catch (error) { if (field(error, "code") !== "ENOENT") throw error; }
+      unlink(current.path);
+    } };
+  }
+
   return {
-    list,
+    list, pin: (digest: Sha256) => pin(digest),
     /** Whether a job can use an image. One that a job of this provider holds stays usable after its name went. */
     has: (digest: Sha256) => (holding(digest) ?? image(digest)) !== undefined,
-    pin(digest: Sha256): ImagePin | undefined {
-      let held = holding(digest);
-      if (!held) {
-        if (!image(digest)) return;
-        held = { path: join(directory, `${digest}.${process.pid}.${startOf(process.pid)}.${randomUUID()}.pin`), users: 0 };
-        try { linkSync(path(digest), held.path); }
-        catch (error) {
-          if (field(error, "code") === "ENOENT") return;
-          throw error;
-        }
-        pins.set(digest, held);
-      }
-      const pin = held;
-      const touch = () => {
-        const now = new Date();
-        utimesSync(pin.path, now, now);
-      };
-      touch();
-      pin.users++;
-      let released = false;
-      return { path: pin.path, [Symbol.dispose]() {
-        if (released) return;
-        released = true;
-        if (--pin.users) return;
-        if (pins.get(digest) === pin) pins.delete(digest);
-        // A job can run for weeks. Its image was in use until now.
-        try { touch(); }
-        catch (error) { if (field(error, "code") !== "ENOENT") throw error; }
-        unlink(pin.path);
-      } };
-    },
     /** The turn to prepare an image. Its file lock ends with the process that holds it. */
     async turn(digest: Sha256, signal: AbortSignal) {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -182,8 +184,15 @@ export function openMachineImages(directory: string) {
         await sleep(200, undefined, { signal });
       }
     },
-    /** Give a complete, synced file on this filesystem its name. The caller holds the image's turn. */
-    publish(digest: Sha256, file: string) { renameSync(file, path(digest)); },
+    /**
+     * Give a complete, synced file on this filesystem its name. The caller holds the image's turn. The hold comes first,
+     * so no other provider ever sees the image idle before its job has started.
+     */
+    publish(digest: Sha256, file: string): ImagePin {
+      const held = pin(digest, file)!;
+      renameSync(file, path(digest));
+      return held;
+    },
     /** Remove idle images, those unused for longest first, until `enough`. Returns the bytes they held. */
     reclaim(enough: () => boolean) {
       let reclaimed = 0;

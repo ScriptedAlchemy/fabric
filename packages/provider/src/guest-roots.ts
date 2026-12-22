@@ -135,14 +135,16 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     reserved.delete(key);
     return held;
   }
-  function reserveNamed(digest: Sha256, job: JobId, member: ProviderId, ms?: number) {
-    const pin = named.pin(digest);
-    if (!pin) return false;
+  function reserve(pin: ImagePin, digest: Sha256, job: JobId, member: ProviderId, ms?: number) {
     const key = reservationKey(digest, job, member);
     takeReservation(key)?.pin[Symbol.dispose]();
     const timer = setTimeout(() => takeReservation(key)?.pin[Symbol.dispose](), stagingOwnerMs).unref();
     reserved.set(key, { pin, timer, ...(ms !== undefined && { ms }) });
-    return true;
+  }
+  function reserveNamed(digest: Sha256, job: JobId, member: ProviderId) {
+    const pin = named.pin(digest);
+    if (pin) reserve(pin, digest, job, member);
+    return pin !== undefined;
   }
   /** What the cap covers: uploaded roots and the machine's named images. */
   const storedBytes = () => named.list().reduce((sum, image) => sum + image.bytes, stored);
@@ -380,8 +382,8 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     return { image, traffic: source.traffic, collected: image.layers.map((layer): CollectedLayer => ({ ...layer, path: join(work, layer.sha256) })) };
   }
 
-  /** Build an image's root from its layers, when the uploads before it are done. */
-  async function buildNamed(root: GuestImageRoot, workingDir: string | undefined, collected: readonly CollectedLayer[], signal: AbortSignal) {
+  /** Build an image's root from its layers, when the uploads before it are done, and hold it for the job. */
+  async function buildNamed(root: GuestImageRoot, job: JobId, member: ProviderId, workingDir: string | undefined, collected: readonly CollectedLayer[], signal: AbortSignal) {
     while (preparing) {
       const before = preparing;
       await abortable(() => before, signal);
@@ -400,9 +402,10 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       const { result } = await build(upload, archive, archived, workDisk, signal);
       if (ownedFile(result)?.size !== BigInt(archived.imageBytes)) throw new RootArchiveError("The built root image changed before publication.");
       signal.throwIfAborted();
-      named.publish(root.sha256, result.path);
+      const buildMs = Math.round(performance.now() - started);
+      reserve(named.publish(root.sha256, result.path), root.sha256, job, member, buildMs);
       uploadReservation = undefined;
-      return { buildMs: Math.round(performance.now() - started) };
+      return { buildMs };
     });
   }
 
@@ -419,7 +422,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
         const { image, traffic, collected } = await collectLayers(root, work, signal);
         const transferMs = Math.round(performance.now() - started);
         let built;
-        try { built = await buildNamed(root, image.cwd, collected, signal); }
+        try { built = await buildNamed(root, job, member, image.cwd, collected, signal); }
         catch (error) {
           // A layer kept from an earlier image may have changed on disk. Only then is a second download worth it.
           if (error instanceof RootArchiveError && !attempt && await layers.discardDamaged(collected)) continue;
@@ -427,7 +430,6 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
         }
         if (typeof built === "string") return built;
         const { buildMs } = built;
-        if (!reserveNamed(root.sha256, job, member, buildMs)) throw new Error("The fetched image was removed before its job started");
         log?.(`fabric: prepared ${root.image}@sha256:${root.sha256}: ${traffic.registry} bytes from its registry and ${traffic.peer} from other providers in ${transferMs} ms, built in ${buildMs} ms`);
         return { from: traffic.registry ? "registry" : traffic.peer ? "peer" : "machine", bytes: traffic.registry + traffic.peer, transferMs, buildMs };
       } catch (error) {

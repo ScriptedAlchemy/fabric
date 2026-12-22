@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import fs from "node:fs";
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -116,6 +118,42 @@ test("an image or layer that comes into use after the listing stays", async t =>
   await link(join(images, idle), join(images, "copy"));
   assert.deepEqual(idleImages(images), []);
   for (const name of [held, idle]) assert.equal((await lstat(join(images, name))).size, size);
+});
+
+test("an image is never idle between its build and its job, and one that goes just before the hold is fetched again", async t => {
+  const { home, images } = await setup(t);
+  const during = async (name, replacement, work) => {
+    const mock = t.mock.method(fs, name, replacement(fs[name]));
+    syncBuiltinESMExports();
+    try { return await work(); }
+    finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+  };
+  // Another provider short of space looks for idle images the moment this one gets its name.
+  await writeFile(join(home, "root.img"), Buffer.alloc(size, 1));
+  const other = openMachineImages(images);
+  const hold = await during("renameSync", rename => (from, to) => {
+    rename(from, to);
+    other.reclaim(() => false);
+  }, async () => openMachineImages(images).publish(held, join(home, "root.img")));
+  assert.equal((await readFile(hold.path)).length, size);
+  assert.equal((await readdir(images)).includes(held), true);
+  hold[Symbol.dispose]();
+
+  // The name goes after a provider has found the image and before it holds it.
+  await put(images, idle);
+  const asked = new Error("the registry was asked"), job = randomUUID();
+  const roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { floor: 0, shared: images, registryFetch: async () => { throw asked; } });
+  t.after(() => roots.close());
+  const vanish = link => (from, to) => {
+    if (from === join(images, idle)) fs.rmSync(from, { force: true });
+    return link(from, to);
+  };
+  assert.equal(await during("linkSync", vanish, async () => roots.hold(idle, job, member)), false);
+  await put(images, idle);
+  await assert.rejects(during("linkSync", vanish, () => roots.stageImage({ image: "registry.test/tool", sha256: idle }, job, member, t.signal)), /the registry was asked|Could not reach/);
 });
 
 test("layers go after a week without use, and unfinished downloads with their provider", async t => {

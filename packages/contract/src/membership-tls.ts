@@ -185,6 +185,11 @@ export function httpRequest({ body, ...options }: RequestOptions & { body?: Requ
   return new Promise((resolve, reject) => {
     const outgoing = request(options, resolve);
     outgoing.once("error", reject);
+    // Without a listener, Node drops the connection of an answer 101 and the request never settles, not even when aborted.
+    outgoing.once("upgrade", (_response, socket) => {
+      socket.destroy();
+      reject(new Error("The server switched protocols, which nobody asked for"));
+    });
     if (typeof body !== "function") {
       outgoing.end(body);
       return;

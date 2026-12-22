@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isImageRoot, parseJobRootJson, parseSha256 } from "@fabric/contract";
 import type { GuestImageRoot, ProviderId, Sha256 } from "@fabric/contract";
 import type { ProviderAddress } from "@fabric/contract/membership";
+import { abortable } from "@fabric/guest/abort";
 import { declaredLinks, sharesIpv4Subnet } from "@fabric/contract/transports";
 import type { LinkInterface } from "@fabric/contract/transports";
 import { errorMessage, field } from "@fabric/contract/wire";
@@ -31,13 +32,15 @@ export const layerCap = 16 * GiB;
  */
 const registryDownloads = { perRegistry: 3, total: 6, forOthers: { perRegistry: 2, total: 3 } };
 export const imageFilePath = "/v1/guest-images/";
+/** How much of a layer has arrived at the provider that fetches it, beside the 202 that asks its caller to wait. */
+const receivedHeader = "fabric-image-received";
 
 export interface LayerTiming {
-  /** How long to look for a provider that already has an image. */
+  /** How long to look for a provider that already has an image, without hearing of one. */
   readonly searchMs: number;
   /** How long a request waits for a download before its caller has to ask again, which shows both that the other is there. */
   readonly holdMs: number;
-  /** How long another provider may be silent. */
+  /** How long the other providers together may take for an image without a new byte of it arriving here or at one of them. */
   readonly silenceMs: number;
   /** How long another provider may take for one file: this, and a second for each `peerBytesPerSecond` in it. */
   readonly peerMs: number;
@@ -89,6 +92,36 @@ export function imagePeers(self: { id: ProviderId; links: readonly LinkInterface
   const usable = ({ peer }: { peer: ProviderAddress }): ImagePeer => ({ id: peer.id, request: (path, signal) => request(peer, path, signal) });
   return { before: first.map(usable), after: near.slice(first.length).map(usable) };
 }
+
+/**
+ * The time that an image's neighbours have together without a new byte of it. The clock stands while nobody waits for
+ * one, and any layer's bytes start it again, because a neighbour downloads only a few layers at a time.
+ */
+function quietTime(ms: number) {
+  const over = new AbortController();
+  let left = ms, waiting = 0, since = 0, timer: NodeJS.Timeout | undefined;
+  const start = () => {
+    since = performance.now();
+    timer = setTimeout(() => over.abort(new Error("The other providers sent nothing new for too long")), left);
+  };
+  const stop = () => {
+    clearTimeout(timer);
+    left -= performance.now() - since;
+  };
+  return {
+    signal: over.signal,
+    heard() {
+      stop();
+      left = ms;
+      if (waiting) start();
+    },
+    wait(): Disposable {
+      if (!waiting++) start();
+      return { [Symbol.dispose]() { if (!--waiting) stop(); } };
+    },
+  };
+}
+type QuietTime = ReturnType<typeof quietTime>;
 
 /** Where the bytes of an image came from. */
 export interface ImageTraffic { registry: number; peer: number }
@@ -157,7 +190,7 @@ export function idleLayers(directory: string): IdleFile[] {
 }
 
 /** Disk space promised to files that are still being written. */
-interface Claim { bytes: number; path?: string }
+interface Claim { bytes: number; path?: string; sha256?: Sha256 }
 
 /**
  * Manifests, configurations and compressed layers by digest, for this machine and the others on its network. Every
@@ -215,6 +248,7 @@ export async function openImageLayers(directory: string, { room, fetch, network,
   async function add({ sha256, bytes }: ImageFile, from: Claim | "own" | "peer", write: (file: FileHandle) => Promise<number>) {
     const drawn = typeof from === "object" && from.bytes >= bytes ? from : undefined;
     const claimed: Claim = drawn ? { bytes } : claim(bytes, from !== "peer");
+    claimed.sha256 = sha256;
     if (drawn) {
       drawn.bytes -= bytes;
       claims.add(claimed);
@@ -258,6 +292,10 @@ export async function openImageLayers(directory: string, { room, fetch, network,
     unlink(pathOf(digest));
   }
 
+  /** How much of a file that is on its way has been written. */
+  const receivedBytes = (digest: Sha256) => Math.max(0, ...[...claims].filter(({ sha256 }) => sha256 === digest)
+    .map(({ path }) => path === undefined ? 0 : lstatSync(path, { throwIfNoEntry: false })?.size ?? 0));
+
   /** Download one file from its registry into the store. Returns its size. */
   const fromRegistry = (image: GuestImageRoot, wanted: ImageFile, from: Claim | "own" | "peer", signal: AbortSignal) =>
     downloading(image.image.split("/")[0]!, from === "peer", signal, async () => {
@@ -274,30 +312,40 @@ export async function openImageLayers(directory: string, { room, fetch, network,
    * Copy one file from another provider, which may take only so long for it. Returns its size, or nothing when the other
    * does not have it and will not fetch it.
    */
-  async function copy(peer: ImagePeer, image: GuestImageRoot, manifest: Sha256, wanted: ImageFile, mayFetch: boolean, from: Claim | "own", signal: AbortSignal) {
+  async function copy(peer: ImagePeer, image: GuestImageRoot, manifest: Sha256, wanted: ImageFile, mayFetch: boolean, from: Claim | "own", quiet: QuietTime, signal: AbortSignal) {
     const query = new URLSearchParams({ image: image.image, root: image.sha256, manifest, ...(mayFetch && { fetch: "1" }) });
     const late = new AbortController();
-    const giveUp = (why: string, ms: number) => setTimeout(() => late.abort(new Error(why)), ms);
-    const patience = giveUp("The provider took too long", timing.peerMs + wanted.bytes / timing.peerBytesPerSecond * 1000);
-    const silence = giveUp("The provider stopped answering", timing.silenceMs);
-    async function* heard(response: AsyncIterable<Buffer>) {
+    const patience = setTimeout(() => late.abort(new Error("The provider took too long")), timing.peerMs + wanted.bytes / timing.peerBytesPerSecond * 1000);
+    let received = 0;
+    async function* listened(response: AsyncIterable<Buffer>) {
       for await (const chunk of response) {
-        silence.refresh();
+        quiet.heard();
         yield chunk;
       }
     }
-    const limit = AbortSignal.any([signal, late.signal]);
+    using _waiting = quiet.wait();
+    const limit = AbortSignal.any([signal, late.signal, quiet.signal]);
     try {
       for (;;) {
         limit.throwIfAborted();
         const asked = performance.now();
-        const response = await peer.request(`${imageFilePath}${wanted.sha256}?${query}`, limit);
+        // The wait ends with the signal whatever the request does about it. An answer after that is dropped.
+        const reply = peer.request(`${imageFilePath}${wanted.sha256}?${query}`, limit);
+        const response = await abortable(() => reply, limit).catch((error: unknown) => {
+          reply.then(late => late.destroy(), () => {});
+          throw error;
+        });
         const abort = () => response.destroy(limit.reason);
         limit.addEventListener("abort", abort, { once: true });
         try {
-          silence.refresh();
-          if (response.statusCode === 200) return await add(wanted, from, file => writeVerified(heard(response), wanted, file, `Provider ${peer.id}`, limit));
+          if (response.statusCode === 200) return await add(wanted, from, file => writeVerified(listened(response), wanted, file, `Provider ${peer.id}`, limit));
           if (response.statusCode !== 202) return undefined;
+          // Only bytes of a layer count, and only new ones. A provider can promise for ever.
+          const arrived = Number(response.headers[receivedHeader]);
+          if (arrived > received && arrived <= wanted.bytes) {
+            received = arrived;
+            quiet.heard();
+          }
         } finally {
           limit.removeEventListener("abort", abort);
           response.destroy();
@@ -308,11 +356,10 @@ export async function openImageLayers(directory: string, { room, fetch, network,
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof ImageSpaceError) throw error;
-      log?.(`fabric: could not copy an image layer from ${peer.id}: ${errorMessage(late.signal.aborted ? late.signal.reason : error)}`);
+      log?.(`fabric: could not copy an image layer from ${peer.id}: ${errorMessage(limit.aborted ? limit.reason : error)}`);
       return undefined;
     } finally {
       clearTimeout(patience);
-      clearTimeout(silence);
     }
   }
 
@@ -326,7 +373,7 @@ export async function openImageLayers(directory: string, { room, fetch, network,
     let holder: ImagePeer | undefined, searched = false;
     /** The manifest that names the files asked for next. Another provider serves only what it names. */
     let manifest = image.sha256;
-    const refused = new Set<ImagePeer>();
+    const refused = new Set<ImagePeer>(), quiet = quietTime(timing.silenceMs);
 
     async function obtain(wanted: ImageFile, from: Claim | "own" = "own"): Promise<void> {
       if (lstatSync(pathOf(wanted.sha256), { throwIfNoEntry: false })?.isFile()) {
@@ -334,8 +381,8 @@ export async function openImageLayers(directory: string, { room, fetch, network,
         return;
       }
       const copied = async (peer: ImagePeer, mayFetch: boolean) => {
-        if (refused.has(peer)) return false;
-        const size = await copy(peer, image, manifest, wanted, mayFetch, from, signal);
+        if (refused.has(peer) || quiet.signal.aborted) return false;
+        const size = await copy(peer, image, manifest, wanted, mayFetch, from, quiet, signal);
         if (size !== undefined) traffic.peer += size;
         // Whoever fails once is not waited for again.
         else if (mayFetch) refused.add(peer);
@@ -345,10 +392,10 @@ export async function openImageLayers(directory: string, { room, fetch, network,
         // The first file is the manifest. Whoever has it has, or recently had, the rest. Ask all at once, so one
         // machine that is off delays nothing.
         searched = true;
-        const found = new AbortController();
-        const asking = AbortSignal.any([signal, found.signal, AbortSignal.timeout(timing.searchMs)]);
+        const found = new AbortController(), search = quietTime(timing.searchMs);
+        const asking = AbortSignal.any([signal, found.signal]);
         const first = await Promise.any([...before, ...after].map(async peer => {
-          const size = await copy(peer, image, manifest, wanted, false, from, asking);
+          const size = await copy(peer, image, manifest, wanted, false, from, search, asking);
           if (size === undefined) throw new Error("The provider does not have the image");
           return { peer, size };
         })).catch(() => undefined);
@@ -467,7 +514,9 @@ export async function openImageLayers(directory: string, { room, fetch, network,
           if (!waiting.aborted) await Promise.race([current.done, new Promise<void>(resolve => waiting.addEventListener("abort", () => resolve(), { once: true }))]);
         } finally { leave(); }
         if (held()) return true;
-        return current.failure === undefined ? refuse(202, {}) : refuse(502, { error: current.failure });
+        if (current.failure !== undefined) return refuse(502, { error: current.failure });
+        response.setHeader(receivedHeader, receivedBytes(wanted.sha256));
+        return refuse(202, {});
       }
       const refuse = (status: number, body: object) => {
         membershipResponse(response, status, body);
