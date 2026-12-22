@@ -119,6 +119,11 @@ export async function createHttpApplicationHost(options: HttpApplicationHostOpti
           if (!socket.connecting) mayHaveDispatched = true;
           else socket.once("connect", () => { mayHaveDispatched = true; });
         });
+        // Without a listener, Node drops the connection of an answer 101 and the call never settles, not even at its deadline.
+        request.on("upgrade", (_response, socket) => {
+          socket.destroy();
+          reject(new Error("The application host switched protocols; the operation may have run and was not retried"));
+        });
         request.on("error", error => {
           const failure = signal.aborted ? signal.reason :
             new Error("Application connection failed; the operation may have run and was not retried", { cause: error });
