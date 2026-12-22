@@ -270,13 +270,12 @@ test("a dedicated listener admits only its baked manual workflow, repository, br
   runnerHook(t, "")("workflow_dispatch", event, env, refused);
 });
 
-test("the Mac runner hook admits only the route and helper jobs of main and same-repository pull requests", t => {
+test("the Mac runner hook admits only the helper job of main and same-repository pull requests", t => {
   const run = runnerHook(t, "fabric-mac-main");
   const helper = { GITHUB_JOB: "mac-helper" };
   run("pull_request", pullRequest(repository), helper);
-  run("pull_request", pullRequest(repository), { GITHUB_JOB: "route" });
   run("pull_request", pullRequest("fork/fabric"), helper, /never reach the fleet/);
-  run("pull_request", pullRequest(repository), { GITHUB_JOB: "checks" }, /only the route and mac-helper jobs/);
+  run("pull_request", pullRequest(repository), { GITHUB_JOB: "route" }, /only the mac-helper job/);
   for (const name of ["push", "workflow_dispatch"]) {
     run(name, {}, { ...helper, GITHUB_REF: "refs/heads/main" });
     run(name, {}, { ...helper, GITHUB_REF: "refs/heads/topic" }, /only on main/);
