@@ -266,7 +266,7 @@ export function startSpan(options: SpanOptions): Span {
   const pending = new Set<Root>();
   const ready = Promise.withResolvers<void>();
   const failing = Promise.withResolvers<SpanStatus>();
-  let failure: Promise<SpanStatus> | undefined;
+  let failure: { error: string } | undefined;
   let draining: Promise<void> | undefined;
   let closing = false;
   const active = new Map<string, Root>();
@@ -356,7 +356,6 @@ export function startSpan(options: SpanOptions): Span {
   }
 
   function relay(member: Member, frame: SpanFrame) {
-    if (member.lost) return Promise.resolve();
     return send(member, frame).catch(error => {
       if (phase !== "draining") fail(member, errorMessage(error));
     });
@@ -457,7 +456,11 @@ export function startSpan(options: SpanOptions): Span {
   function drain() {
     if (phase !== "running") return;
     phase = "draining";
-    drainTimer = setTimeout(() => fail(undefined, "Span members did not stop after the span closed"), 60_000);
+    drainTimer = setTimeout(() => {
+      const error = "Span members did not stop after the span closed";
+      if (!origin.ended) return fail(undefined, error);
+      for (const member of members.values()) if (!member.ended) fail(member, error);
+    }, 60_000);
     const end = (peer: Member) => write(peer, writer => writer.end()).catch(error => {
       fail(peer, "Span link shutdown failed: " + errorMessage(error));
     });
@@ -468,11 +471,14 @@ export function startSpan(options: SpanOptions): Span {
   }
 
   function endRunning(error: string, member?: Member) {
+    const ended: string[] = [];
     for (const [id, process] of [...processes]) {
       if (process.state !== "running" || (member && process.target !== member)) continue;
       end(id, process, { error });
       retireProcess(id, process);
+      ended.push(id);
     }
+    return ended;
   }
 
   /** Go on without a member. Its processes end as lost, and new ones go to the members that are left. */
@@ -480,21 +486,22 @@ export function startSpan(options: SpanOptions): Span {
     const error = `Span ${label(member)}: ${detail}`;
     member.lost = true;
     member.warning = error;
-    for (const [id, process] of [...processes]) {
-      if (process.state !== "running" || process.target !== member) continue;
-      end(id, process, { error });
+    const lost = endRunning(error, member);
+    if (phase === "running") {
       // A dispatch without an exit may already have run. Only a member can confirm it could not start.
-      relay(origin, { t: "exit", id, signal: 9, lost: true });
-      retireProcess(id, process);
+      for (const id of lost) relay(origin, { t: "exit", id, signal: 9, lost: true });
+      relay(origin, { t: "member-lost", provider: member.provider.id });
+      relay(origin, capacity());
     }
     member.cancelled.abort(new Error(error));
-    relay(origin, capacity());
+    // Said now, because a standing span may not report for hours.
+    void (async () => diagnostic?.(member.provider, Buffer.from(`fabric-span: this member was lost with ${lost.length} running processes: ${detail}\n`)))().catch(() => {});
   }
 
+  /** Ends the span, or only this member when the span is up and it is not the origin. Root commands run in the origin. */
   function fail(member: Member | undefined, detail: string) {
     if (phase === "failed" || signal.aborted || member?.lost) return;
-    // The root commands run in the origin, so the span can go on without any other member.
-    if (phase === "running" && member && member !== origin) return lose(member, detail);
+    if (phase !== "starting" && member && member !== origin) return lose(member, detail);
     const tail = phase === "starting" && member ? startupStderr.get(member) : undefined;
     let error = member ? `Span ${label(member)}: ${detail}` : detail;
     if (tail) {
@@ -503,30 +510,14 @@ export function startSpan(options: SpanOptions): Span {
     }
     phase = "failed";
     for (const root of pending) root.input.abort();
-    const notices: Promise<void>[] = [];
-    for (const [id, process] of [...processes]) {
-      if (process.state !== "running" || process.target !== member) continue;
-      const exit = { error };
-      end(id, process, exit);
-      retireProcess(id, process);
-      if (!process.supervised && !origin.ended) {
-        // A dispatch without an exit may already have run. Only a member can confirm it could not start.
-        notices.push(send(origin, { t: "exit", id, signal: 9, lost: true }));
-      }
-    }
-    // Give the origin a chance to unblock its stubs before cancelling their guest.
-    failure = (async () => {
-      if (notices.length) {
-        await untilAbort(() => Promise.all(notices), AbortSignal.any([signal, AbortSignal.timeout(1000)])).catch(() => {});
-      }
-      cancelled.abort(new Error(error));
-      endRunning(error);
-      return { error };
-    })();
+    failure = { error };
+    cancelled.abort(new Error(error));
+    endRunning(error);
     failing.resolve(failure);
   }
 
   function memberEndedWithError(member: Member, detail: string, lost = false) {
+    if (member.lost) return;
     if (phase !== "draining" || lost) return fail(member, detail);
     const error = `Span ${label(member)}: ${detail}`;
     member.warning = error;
@@ -552,6 +543,11 @@ export function startSpan(options: SpanOptions): Span {
 
   function deliver(member: Member, frame: SpanFrame) {
     if (phase === "failed" || member.lost) return;
+    if (frame.t === "member-lost") {
+      const lost = members.get(frame.provider);
+      if (member !== origin || !lost || lost === origin) throw new Error("unexpected member loss");
+      return fail(lost, frame.error ?? "provider link lost");
+    }
     if (frame.t === "links-ready") {
       if (member.linksReady) throw new Error("duplicate provider link readiness");
       member.linksReady = true;
@@ -621,7 +617,7 @@ export function startSpan(options: SpanOptions): Span {
         relay(origin, { t: "exit", id: frame.id, signal: 9, lost: true });
         return;
       }
-      void start(frame, target, owner).catch(error => { if (phase !== "draining") fail(target, errorMessage(error)); });
+      void start(frame, target, owner).catch(error => { if (phase !== "draining") fail(origin, errorMessage(error)); });
       return;
     }
 
@@ -725,12 +721,11 @@ export function startSpan(options: SpanOptions): Span {
           }
           if (!diagnostic) return;
           try { await untilAbort(() => diagnostic(member.provider, bytes), signal); }
-          catch (error) { if (!signal.aborted) fail(member, errorMessage(error)); }
+          catch (error) { if (!signal.aborted) fail(undefined, `Span ${label(member)}: ${errorMessage(error)}`); }
         },
       });
       member.ended = true;
       if ("receipt" in result && result.receipt) member.receipt = result.receipt;
-      if (member.lost) return;
       if ("error" in result) memberEndedWithError(member, result.error, result.outcome === "lost" || result.outcome === "unknown");
       else {
         try { member.frames.finish(); }
@@ -783,7 +778,7 @@ export function startSpan(options: SpanOptions): Span {
       const waiting = io.signal ? AbortSignal.any([options.signal, io.signal]) : options.signal;
       await untilAbort(() => previous, waiting);
       await startup(waiting);
-      if (phase !== "running") return { exit: await failure!, records: [] };
+      if (phase !== "running") return { exit: failure!, records: [] };
       io.onDispatch?.();
       active.set(root.id, root);
       const started = start(spawn, origin, root);
@@ -836,7 +831,7 @@ export function startSpan(options: SpanOptions): Span {
         await untilAbort(() => root.quiet.promise, options.signal);
         throw root.killed.reason;
       }
-      return { exit: failure ? await failure : await root.exit.promise, records: root.records };
+      return { exit: failure ?? await root.exit.promise, records: root.records };
     } finally {
       try {
         io.signal?.removeEventListener("abort", abort);
@@ -871,8 +866,7 @@ export function startSpan(options: SpanOptions): Span {
         if (!failure) throw error;
         await Promise.all(jobs);
       }
-      const failed = failure && await failure;
-      return { ...(failed && "error" in failed && { error: failed.error }), records, members: [...members.values()].map(member => {
+      return { ...failure, records, members: [...members.values()].map(member => {
         const used = records.filter(record => record.provider.id === member.provider.id);
         const receipt = member.receipt;
         const backend = member.receipt?.backend ?? member.backend;
@@ -897,10 +891,7 @@ export function startSpan(options: SpanOptions): Span {
 
   async function started() {
     await startup();
-    if (failure) {
-      const failed = await failure;
-      return { error: "error" in failed ? failed.error : "The span failed" };
-    }
+    if (failure) return failure;
     return [...members.values()].map(({ provider, hello }) => {
       const { t: _, ...rest } = hello!;
       return { provider, ...rest };

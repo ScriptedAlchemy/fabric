@@ -310,6 +310,7 @@ class Pair {
       throw new Error("Invalid Span link sequence");
     }
     this.reader.push(body, frame => {
+      if (this.#closed) return false;
       this.member.fromPeer(this, frame);
       count(this.received, frame);
     });
@@ -420,15 +421,22 @@ class SpanStreams {
     this.#caller.push({ t: "links-ready" });
   }
 
-  /** The origin goes on without a lost peer. Any other member has no caller left and ends. */
+  /** The origin goes on without a lost peer once every link is up. Any other member has only the origin and ends. */
   linkLost(peer: ProviderId, cause: unknown) {
+    const error = "Span provider link to " + peer + " failed: " + errorMessage(cause);
     const pair = this.#pairs.get(peer);
-    if (this.origin && this.#ready && !this.#ending && pair) {
-      pair.close(true);
-      for (const [id, placed] of this.#routes) if (placed.pair === pair && placed.lost) this.#terminal(id, placed);
-      return;
-    }
-    this.fail(new Error("Span provider link to " + peer + " failed: " + errorMessage(cause), { cause }));
+    if (!this.origin || !this.#ready || !pair) return this.fail(new Error(error, { cause }));
+    if (pair.closed) return;
+    this.#dropPair(pair);
+    // A link that had already finished lost nothing. Otherwise the hub ends the member's processes as lost and places
+    // nothing more there.
+    if (!pair.inputEnded && !this.signal.aborted && !this.#ended) this.#caller.push({ t: "member-lost", provider: peer, error });
+  }
+
+  /** Closes a lost peer's link. A route the hub already ended as lost waits for no seal from it. */
+  #dropPair(pair: Pair) {
+    pair.close(true);
+    for (const [id, placed] of this.#routes) if (placed.pair === pair && placed.lost) this.#terminal(id, placed);
   }
 
   fail(cause: unknown) {
@@ -457,9 +465,10 @@ class SpanStreams {
       if (this.#agentBytes) throw new Error("Span agent bootstrap ended early");
       this.#stdin.finish();
       this.#ending = true;
-      const linked = [...this.#pairs.values()].filter(pair => !pair.closed);
-      if (this.origin) await Promise.all(linked.map(pair => pair.end()));
-      for (const pair of linked) {
+      if (this.origin) {
+        await Promise.all([...this.#pairs].filter(([, pair]) => !pair.closed).map(([peer, pair]) =>
+          pair.end().catch(cause => this.linkLost(peer, cause))));
+      } else for (const pair of this.#pairs.values()) {
         if (!pair.inputEnded) throw new Error("Span link still open at guest shutdown");
       }
       await this.#guest.idle();
@@ -537,6 +546,12 @@ class SpanStreams {
         this.#guest.push(frame);
         return;
       case "capacity": this.#guest.push(frame); return;
+      case "member-lost": {
+        const pair = this.#pairs.get(frame.provider);
+        if (!pair) throw new Error("Span loss names an unknown member");
+        this.#dropPair(pair);
+        return;
+      }
       case "placed": {
         const pending = this.#takeSpawn(frame.id);
         const pair = this.#pairs.get(frame.provider);
