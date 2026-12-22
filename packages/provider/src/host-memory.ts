@@ -27,7 +27,6 @@ export function parseVmStat(text: string) {
   return Math.floor(pages * Number(pageSize) / bytesPerMiB);
 }
 
-/** Bytes of file cache in a cgroup's memory.stat. */
 export function parseCgroupFileCache(stat: string) {
   return [...stat.matchAll(/^(?:in)?active_file (\d+)$/gm)].reduce((bytes, [, count]) => bytes + Number(count), 0);
 }

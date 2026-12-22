@@ -1,7 +1,7 @@
 import { createHash, hash, randomUUID } from "node:crypto";
 import { constants, createWriteStream, lstatSync } from "node:fs";
 import type { BigIntStats } from "node:fs";
-import { lstat, mkdtemp, open, readdir, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, open, readdir, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { archiveUser, composeWorkspaceArchive, prepareContainerArchive } from "@fabric/guest/root-image";
@@ -9,7 +9,7 @@ import type { PreparedArchive } from "@fabric/guest/root-image";
 import { prepareImageArchive } from "./container-image.ts";
 import type { ContainerImage } from "./container-image.ts";
 import { canonicalPath, directoriesOverlap } from "./project.ts";
-import { stagingDirectory, stagingPath } from "./staging.ts";
+import { stagingScratch, stagingPath } from "./staging.ts";
 
 export type WorkspaceEntry =
   | { readonly kind: "file"; readonly mode: number; readonly sha256: string; readonly size: number }
@@ -302,7 +302,7 @@ export async function prepareGroupRoot(image: ContainerImage, source: string, si
         }
       }
       if (!prepared) {
-        const scratch = await mkdtemp(join(await stagingDirectory(home, "groups"), "workspace-"));
+        const scratch = await stagingScratch(home, "groups");
         try {
           const workspace = join(scratch, "workspace.tar");
           const { digest, baseline, observed } = await snapshotWorkspace(directory, root, workspace, owner, signal);

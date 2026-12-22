@@ -6,7 +6,9 @@ import { readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, symlink, watch, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { createInterface } from "node:readline";
+import { duplexPair } from "node:stream";
+import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
 import test from "node:test";
 import { checkWorkDiskTools, defaultWorkDiskMiB, openWorkDisks, parseWorkDiskMiB, pinWorkDisk, releaseWorkDisk, WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 
@@ -153,6 +155,52 @@ test("a growing disk takes almost no host space until its guest writes, and need
   await assert.rejects(disks.allocate(64 * 1024, t.signal, { grows: true }), WorkDiskRefused);
   await releaseWorkDisk(disk);
   assert.deepEqual(await images(directory), []);
+});
+
+test("two growing guests share the room they start in, and hold none of it back from an ordinary disk", { skip }, async t => {
+  const { directory } = await store(t);
+  const GiB = 2 ** 30;
+  // The disk floor and 17 GiB, less what the ordinary disk takes.
+  const disks = await openWorkDisks(directory, { freeBytes: bounded(directory, 27 * GiB) });
+  const growing = await Promise.all([1, 2].map(() => disks.allocate(64 * 1024, t.signal, { grows: true })));
+  const ordinary = await disks.allocate(256, t.signal);
+  await (await pinWorkDisk(ordinary)).file.close();
+  for (const disk of [...growing, ordinary]) await releaseWorkDisk(disk);
+});
+
+/** A stand-in for the QEMU of a guest on `disk`, watched as runNativeJob does. */
+async function watched(t, disk) {
+  const { file, space } = await pinWorkDisk(disk);
+  const [channel, vm] = duplexPair();
+  const paused = Promise.withResolvers();
+  const guest = { paused: paused.promise, ended: false };
+  createInterface({ input: vm }).on("line", line => { if (JSON.parse(line).execute === "stop") paused.resolve(); });
+  const unwatch = space.watch(file.fd, channel, () => { guest.ended = true; });
+  t.after(async () => { unwatch(); await file.close(); });
+  return guest;
+}
+
+test("space promised to a root upload is not a growing guest's to take", { skip }, async t => {
+  const { directory } = await store(t);
+  const GiB = 2 ** 30;
+  let pending = 0;
+  const disks = await openWorkDisks(directory, { freeBytes: () => 30 * GiB, pendingBytes: () => pending });
+  const guest = await watched(t, await disks.allocate(1024, t.signal, { grows: true }));
+  assert.equal(await Promise.race([guest.paused.then(() => "paused"), sleep(1_500, "running")]), "running");
+  pending = 26 * GiB;
+  await guest.paused;
+  assert.notEqual(disks.growthRefusal(), undefined);
+});
+
+test("a work disk directory removed under a growing guest ends neither the guest nor its provider", { skip }, async t => {
+  const { directory } = await store(t);
+  const disks = await openWorkDisks(directory);
+  const disk = await disks.allocate(1024, t.signal, { grows: true });
+  const guest = await watched(t, disk);
+  await rm(directory, { recursive: true });
+  assert.equal(await Promise.race([guest.paused.then(() => "paused"), sleep(1_500, "running")]), "running");
+  assert.equal(guest.ended, false);
+  assert.notEqual(disks.growthRefusal(), undefined, "it takes no more jobs");
 });
 
 test("two guests that ask together get the disks that fit, and the second waits for no release", { skip }, async t => {

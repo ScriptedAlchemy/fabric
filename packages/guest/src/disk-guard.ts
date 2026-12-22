@@ -1,39 +1,81 @@
-import type { Duplex } from "node:stream";
+import { fstatSync } from "node:fs";
 import { createInterface } from "node:readline";
+import type { Duplex } from "node:stream";
 import { isRecord } from "@fabric/contract/wire";
-import { diskFloorBytes } from "./work-disk.ts";
 
 const intervalMs = 500;
-const pauseBelow = diskFloorBytes / 2;
-const resumeAbove = diskFloorBytes * 3 / 4;
 const longestPauseMs = 5 * 60_000;
 
+interface Guest {
+  /** The disk's open file. */
+  readonly fd: number;
+  readonly send: (command: "qmp_capabilities" | "stop" | "cont") => void;
+  readonly end: (reason: Error) => void;
+  paused: boolean;
+  ended: boolean;
+  /** What the disk held when the host last had room. */
+  heldWithRoom: number;
+}
+
+const heldBytes = ({ fd }: Pick<Guest, "fd">) => fstatSync(fd).blocks * 512;
+
 /**
- * Keep a guest on a growing work disk from filling its host, over QEMU's control channel. The guest is paused while
- * the host is short of space, so its filesystem never sees a failed write. QEMU also pauses it by itself when a write
- * finds no block at all. A guest that stays paused is ended, which frees its whole disk.
+ * Keep the guests on growing work disks from filling their host, over QEMU's control channel. They pause while the
+ * host is short of space, so no guest's filesystem sees a failed write. QEMU also pauses a guest by itself when a
+ * write finds no block at all. If five minutes bring no room, the guest that grew most since the host last had room
+ * ends, which frees its whole disk. The others get another five minutes before the next one ends.
+ *
+ * `freeBytes` reads the free space nobody else was promised, through any one of the open disks.
  */
-export function guardGrowingDisk(channel: Duplex, freeBytes: () => number, end: (reason: Error) => void) {
-  let pausedAt: number | undefined;
-  const send = (execute: string) => channel.write(`${JSON.stringify({ execute })}\n`);
-  channel.on("error", () => {}); // The VM's exit closes the channel.
-  createInterface({ input: channel }).on("line", line => {
-    const message: unknown = JSON.parse(line);
-    if (!isRecord(message)) return;
-    if ("QMP" in message) send("qmp_capabilities");
-    if (message.event === "STOP") pausedAt ??= performance.now();
-    if (message.event === "RESUME") pausedAt = undefined;
-  });
-  const timer = setInterval(() => {
-    const free = freeBytes();
-    if (pausedAt === undefined) {
-      if (free < pauseBelow) send("stop");
-    } else if (free >= resumeAbove) {
-      send("cont");
-    } else if (performance.now() - pausedAt > longestPauseMs) {
-      clearInterval(timer);
-      end(new Error(`The host ended this guest because it had only ${Math.floor(free / 2 ** 20)} MiB of disk space left for five minutes`));
+export function growingSpace(floorBytes: number, freeBytes: (fd: number) => number) {
+  const guests = new Set<Guest>();
+  let timer: NodeJS.Timeout | undefined;
+  let shortSince: number | undefined;
+
+  function check() {
+    const current = [...guests].filter(guest => !guest.ended);
+    if (!current.length) return;
+    let free: number;
+    // Without a reading nothing changes. QEMU still pauses a guest whose write finds no block.
+    try { free = freeBytes(current[0]!.fd); } catch { return; }
+    if (free >= floorBytes) for (const guest of current) guest.heldWithRoom = heldBytes(guest);
+    if (free < floorBytes / 2) for (const guest of current) if (!guest.paused) guest.send("stop");
+    if (free >= floorBytes * 3 / 4 || !current.some(({ paused }) => paused)) {
+      shortSince = undefined;
+      for (const guest of current) if (guest.paused) guest.send("cont");
+      return;
     }
-  }, intervalMs);
-  channel.on("close", () => clearInterval(timer));
+    shortSince ??= performance.now();
+    if (performance.now() - shortSince <= longestPauseMs) return;
+    shortSince = undefined;
+    const grown = current.map(guest => ({ guest, held: heldBytes(guest), grew: heldBytes(guest) - guest.heldWithRoom }));
+    const { guest } = grown.sort((a, b) => b.grew - a.grew || b.held - a.held)[0]!;
+    guest.ended = true;
+    guest.end(new Error(`The host ended this guest because it had only ${Math.floor(free / 2 ** 20)} MiB of disk space left for five minutes and this guest had grown most`));
+  }
+
+  return {
+    /** Watch a guest until the returned function is called, which must happen before its disk's file is closed. */
+    watch(fd: number, channel: Duplex, end: (reason: Error) => void) {
+      const guest: Guest = { fd, end, paused: false, ended: false, heldWithRoom: heldBytes({ fd }),
+        send: execute => { channel.write(`${JSON.stringify({ execute })}\n`); } };
+      channel.on("error", () => {}); // The VM's exit closes the channel.
+      createInterface({ input: channel }).on("line", line => {
+        const message: unknown = JSON.parse(line);
+        if (!isRecord(message)) return;
+        if ("QMP" in message) guest.send("qmp_capabilities");
+        if (message.event === "STOP") guest.paused = true;
+        if (message.event === "RESUME") guest.paused = false;
+      });
+      guests.add(guest);
+      timer ??= setInterval(check, intervalMs);
+      return () => {
+        guests.delete(guest);
+        if (guests.size) return;
+        clearInterval(timer);
+        timer = undefined;
+        shortSince = undefined;
+      };
+    },
+  };
 }

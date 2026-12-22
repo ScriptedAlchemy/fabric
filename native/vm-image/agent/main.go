@@ -386,6 +386,15 @@ func enableExtents(device string) error {
 	return file.Sync()
 }
 
+// The host writes the work disk through its page cache, which asks for unbroken memory as large as the request, up to
+// 2 MiB. A host whose free memory is in smaller pieces then reclaims and swaps with plenty free. Linux would send 4 MiB.
+// QEMU is told not to merge requests, or it would undo this.
+const workRequestKiB = "1024"
+
+func limitRequests(block string) error {
+	return os.WriteFile(filepath.Join(block, "queue/max_sectors_kb"), []byte(workRequestKiB), 0)
+}
+
 func prepareWork(spec workSpec) error {
 	format, err := spec.guestFormats()
 	if err != nil {
@@ -404,6 +413,9 @@ func prepareWork(spec workSpec) error {
 	}
 	if sectors, err := strconv.ParseUint(read("size"), 10, 64); err != nil || sectors*512 != spec.Bytes {
 		return fmt.Errorf("disk %s has %s sectors, not the %d bytes the host allocated", spec.Serial, read("size"), spec.Bytes)
+	}
+	if err := limitRequests("/sys/block/" + name); err != nil {
+		return fmt.Errorf("limit requests to disk %s: %w", spec.Serial, err)
 	}
 	device := "/dev/" + name
 	if format {

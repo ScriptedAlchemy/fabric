@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -91,25 +90,6 @@ func provisionPool(ctx context.Context, client provisionSets, p pool) (int, erro
 		return 0, err
 	}
 	return set.ID, nil
-}
-
-func provision(ctx context.Context, path string, c config) error {
-	client, err := githubClient(ctx, c.Repository, "provision", 0)
-	if err != nil {
-		return err
-	}
-	ids := [2]int{}
-	for index, p := range c.pools() {
-		if ids[index], err = provisionPool(ctx, client, p); err != nil {
-			return fmt.Errorf("%s: %w", p.label, err)
-		}
-	}
-	c.ARM64.SetID, c.X64.SetID = &ids[0], &ids[1]
-	if err := writePrivate(path, c); err != nil {
-		return errors.New("save the verified scale set IDs")
-	}
-	fmt.Printf("%s=%d %s=%d\n", c.pools()[0].label, ids[0], c.pools()[1].label, ids[1])
-	return nil
 }
 
 // The SDK detaches message acknowledgement from listener cancellation.

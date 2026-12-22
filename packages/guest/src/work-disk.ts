@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { field } from "@fabric/contract/wire";
 import { abortable } from "./abort.ts";
+import { growingSpace } from "./disk-guard.ts";
 import { diskBacking, showsDiskBacking } from "./disk-backing.ts";
 import { cacheDirectory } from "./native.ts";
 
@@ -16,7 +17,10 @@ const MiB = 2 ** 20;
 
 /** Free space a host keeps on the filesystem that holds root images and work disks. */
 export const diskFloorBytes = 10 * 2 ** 30;
-/** A growing disk needs this much free above the disk floor before its guest starts or takes another job. */
+/**
+ * A growing disk needs this much free above the disk floor before its guest starts or takes another job. Nothing
+ * reserves it: a guest that promises no space holds none back, and pauses if others take the room first.
+ */
 const growingRoomBytes = 16 * 2 ** 30;
 /** The virtio-blk serial a native guest finds its work disk by. */
 export const workDiskSerial = "fabric-work";
@@ -46,6 +50,8 @@ export interface WorkDisk {
 
 type DiskIdentity = { path: string; dev: bigint; ino: bigint };
 const ownedDisks = new WeakMap<WorkDisk, DiskIdentity>();
+/** The space each growing disk shares with the others of its directory. */
+const sharedSpace = new WeakMap<WorkDisk, ReturnType<typeof growingSpace>>();
 
 function sameIdentity(first: Pick<DiskIdentity, "dev" | "ino"> | undefined, second: Pick<DiskIdentity, "dev" | "ino">) {
   return first?.dev === second.dev && first.ino === second.ino;
@@ -253,6 +259,8 @@ export async function pinWorkDisk(disk: WorkDisk) {
   const owned = ownedDisks.get(disk);
   const path = owned?.path ?? resolve(disk.path);
   const refuse = (why: string) => new WorkDiskUnsupported(`Cannot attach work disk ${path}. ${why}`);
+  const space = sharedSpace.get(disk);
+  if (disk.grows && !space) throw refuse("Only allocate() makes a growing disk.");
   const file = await open(path, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     .catch(error => { throw refuse(`Cannot open the disk (${String(field(error, "code"))}).`); });
   try {
@@ -269,7 +277,7 @@ export async function pinWorkDisk(disk: WorkDisk) {
     const current = await lstat(path, { bigint: true });
     if (!sameIdentity(current, info)) throw refuse("The allocated regular file has been replaced.");
     ownedDisks.set(disk, { path, dev: info.dev, ino: info.ino });
-    return { file, path };
+    return { file, path, space };
   } catch (error) {
     await file.close();
     throw error;
@@ -317,6 +325,8 @@ export async function openWorkDisks(location: string, { floorBytes = diskFloorBy
         !sameIdentity(opened, identity) || opened.birthtimeNs !== identity.birthtimeNs) throw directoryChanged();
   }
 
+  /** Free space through a growing disk's own file, which stays readable when the directory is gone. */
+  const space = growingSpace(floorBytes, fd => free(`/proc/self/fd/${fd}`) - pendingBytes(device));
   const free = freeBytes ?? ((backing: string) => {
     const { bavail, bsize } = statfsSync(backing);
     return bavail * bsize;
@@ -345,8 +355,12 @@ export async function openWorkDisks(location: string, { floorBytes = diskFloorBy
     directory,
     /** Why the guest on a growing disk should take no more jobs now. */
     growthRefusal() {
-      const available = usable(directory);
-      if (available < growingRoomBytes) return new WorkDiskRefused(growingRoomBytes, available).message;
+      try {
+        const available = usable(directory);
+        if (available < growingRoomBytes) return new WorkDiskRefused(growingRoomBytes, available).message;
+      } catch {
+        return "Cannot check available space for the growing work disk.";
+      }
     },
     admissionRefusal(mib: number) {
       try {
@@ -420,6 +434,7 @@ export async function openWorkDisks(location: string, { floorBytes = diskFloorBy
         signal.throwIfAborted();
         const disk = { path, bytes, filesystem, ...(grows && { grows: true as const }) };
         ownedDisks.set(disk, { path, dev: info.dev, ino: info.ino });
+        if (grows) sharedSpace.set(disk, space);
         return disk;
       } catch (error) {
         unlinkOwned(entry, info);

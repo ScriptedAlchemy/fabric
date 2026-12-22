@@ -438,6 +438,16 @@ function showStorage(data) {
   }
   content.push(overview, text("p", data.home, "id muted"), items)
 
+  if (data.homes?.length) {
+    const homes = text("div", "")
+    for (const home of data.homes) {
+      const row = text("div", "", "disk-row")
+      row.append(text("span", home.path, "id"), text("small", (home.running ? "running" : "stopped")+" · last used "+new Date(home.used).toLocaleDateString()), text("b", bytes(home.bytes)))
+      homes.append(row)
+    }
+    content.push(text("p", "Other Fabric homes on this machine"), homes)
+  }
+
   const cleanup = text("div", "", "group")
   if (reclaimable != null) cleanup.append(text("span", bytes(reclaimable)+" reclaimable under the cache policy"))
   if (protectedBytes != null) cleanup.append(text("span", bytes(protectedBytes)+" protected from cache cleanup"))

@@ -154,7 +154,9 @@ export function qemuArguments(arch: string, image: LocalImage, gate?: readonly [
       file: { driver: "file", filename: host, "read-only": readOnly, ...cache, ...holes }, ...holes }),
       // A discard or a zeroing request can punch a hole in the host's file. Without them the guest writes zeros.
       // A growing disk wants the holes. When the host has no block left, QEMU pauses the guest instead of failing its write.
-      "-device", `virtio-blk-pci,drive=disk${index},serial=${serial}${reserved ? grows ? ",werror=enospc" : ",discard=off,write-zeroes=off" : ""}`);
+      // QEMU would merge the requests the guest keeps at 1 MiB (limitRequests in the agent) into writes of many MiB.
+      "-device", `virtio-blk-pci,drive=disk${index},serial=${serial}${reserved
+        ? `${grows ? ",werror=enospc" : ",discard=off,write-zeroes=off"},request-merging=off` : ""}`);
   }
   return args;
 }

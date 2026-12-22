@@ -3,10 +3,9 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import fs, { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, statfsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { PassThrough, Readable, duplexPair } from "node:stream";
 import test from "node:test";
@@ -182,6 +181,9 @@ test("legacy agents and image manifests are refused before a job is dispatched",
   }
   await manifest(11);
   assert.equal((await checkNativeImage(directory)).kernel, kernel);
+  // A kernel from another build, beside an intact initramfs and manifest.
+  await writeFile(join(directory, kernel), "K".repeat(kernel.length));
+  await assert.rejects(checkNativeImage(directory), new RegExp(`${kernel} does not match its manifest; a native image's kernel and initramfs must come from one build`));
 });
 
 // The host's one frame reader used to wait for each output callback, so an acknowledgement already in the pipe
@@ -440,12 +442,10 @@ vm("native output holds at most one 32 KiB frame while its reader pauses", async
   t.diagnostic(`${received} output bytes, ${peak} peak callback bytes`);
 });
 
-// The agent's source declares its protocol. The image recipe reads it from there; the host states what it expects.
-test("the host expects the protocol the agent source declares, and the image recipe copies it from there", async () => {
+// The agent's source declares its protocol. The image build copies it from there, which test/native-vm-image.test.mjs checks; the host states what it expects.
+test("the host expects the protocol the agent source declares", async () => {
   const source = await readFile(new URL("../native/vm-image/agent/main.go", import.meta.url), "utf8");
   assert.equal(Number(/^\s*protocol\s*=\s*(\d+)$/m.exec(source)?.[1]), nativeJobProtocol);
-  const recipe = await readFile(new URL("../native/vm-image/Dockerfile", import.meta.url), "utf8");
-  assert.match(recipe, /\\"agentProtocol\\": \$agent_protocol,/);
 });
 
 test("the native payload keeps workspace selections separate from the guest argv and environment", () => {
@@ -800,7 +800,7 @@ test("QEMU attaches each job disk as a virtio-blk device with its serial", async
     { driver: "raw", "node-name": "disk2", "read-only": false, cache: { "no-flush": true },
       file: { driver: "file", filename: "/data/work.img", "read-only": false, cache: { "no-flush": true } } },
   ]);
-  assert.ok(args.includes("virtio-blk-pci,drive=disk2,serial=fabric-work,discard=off,write-zeroes=off"));
+  assert.ok(args.includes("virtio-blk-pci,drive=disk2,serial=fabric-work,discard=off,write-zeroes=off,request-merging=off"));
   assert.ok(args.includes("virtio-blk-pci,drive=disk0,serial=fabric-root"));
   assert.ok(args.includes("virtio-blk-pci,drive=disk1,serial=scratch"));
   const directory = await mkdtemp(join(tmpdir(), "native-job-disks-"));
@@ -920,7 +920,7 @@ test("a KVM guest returns the cache of a file it keeps to the host", {
   let peak = 0;
   try {
     await assert.rejects(runNativeJob("sh", ["-c", "dd if=/dev/zero of=/tmp/kept bs=1M count=1536 2>/dev/null; sync; echo WRITTEN; sleep 600"], {
-      cpus: 1, memoryMiB: 3072, timeoutMs: 120_000, signal: stop.signal,
+      cpus: 1, memoryMiB: 3072, workDiskMiB: 2048, timeoutMs: 120_000, signal: stop.signal,
       onResidentMemory: read => { readMemory = read; },
       onStdout: chunk => {
         if (!chunk.toString().includes("WRITTEN")) return;
@@ -943,14 +943,14 @@ test("a growing work disk follows what its guest keeps, and the guest waits whil
 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), "native-job-grows-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const disk = await (await openWorkDisks(directory)).allocate(8192, t.signal, { grows: true });
+  let short = false;
+  const freeBytes = () => {
+    const { bavail, bsize } = statfsSync(directory);
+    return short ? 4096 : bavail * bsize;
+  };
+  const disk = await (await openWorkDisks(directory, { freeBytes })).allocate(8192, t.signal, { grows: true });
   await using file = await open(disk.path);
   const heldMiB = async () => (await file.stat()).blocks / 2048;
-  const { statfsSync } = fs;
-  let short = false;
-  t.mock.method(fs, "statfsSync", (...args) => short ? { bavail: 1, bsize: 4096 } : statfsSync(...args));
-  syncBuiltinESMExports();
-  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const before = await heldMiB();
   const said = new Map(), stop = new AbortController();
   const heard = word => said.get(word)?.promise ?? said.set(word, Promise.withResolvers()).get(word).promise;
@@ -1464,12 +1464,12 @@ vm("a guest that discards and trims its whole work disk returns no block to the 
 head -c 33554432 /dev/urandom > /tmp/data; rm /tmp/data; sync
 # Writing into the middle of a small preallocated file makes ext4 zero the rest of it on the device.
 i=0; while [ $i -lt 64 ]; do fallocate -l 16384 /tmp/hole$i; echo x | dd of=/tmp/hole$i bs=4096 seek=1 conv=notrunc 2>/dev/null; i=$((i + 1)); done; sync
-cat "/sys/block/\${dev##*/}/queue/discard_max_bytes" "/sys/block/\${dev##*/}/queue/write_zeroes_max_bytes"
+cd "/sys/block/\${dev##*/}/queue"; cat discard_max_bytes write_zeroes_max_bytes max_sectors_kb; cd /
 fstrim / 2>/dev/null; fstrim /tmp 2>/dev/null
 blkdiscard "$dev" 2>/dev/null; echo "discard $?"`], { workDisk: disk });
   const output = result.stdout.toString();
-  if (probe.hypervisor === "kvm") assert.equal(output, "0\n0\ndiscard 1\n", result.stderr.toString());
-  else assert.match(output, /^\d+\n\d+\ndiscard 1\n$/, result.stderr.toString());
+  if (probe.hypervisor === "kvm") assert.equal(output, "0\n0\n1024\ndiscard 1\n", result.stderr.toString());
+  else assert.match(output, /^\d+\n\d+\n1024\ndiscard 1\n$/, result.stderr.toString());
   const after = await held.stat();
   assert.ok(after.blocks * 512 >= disk.bytes, `${after.blocks * 512} of ${disk.bytes} bytes remain allocated`);
 });

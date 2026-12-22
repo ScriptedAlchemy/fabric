@@ -21,16 +21,16 @@ import (
 
 const (
 	liveTick = 5 * time.Second
-	// A member takes another runner while its kernel measures this much idle. A new runner counts in full until it
-	// has had time to show its use.
-	runnerCPUs       = 4
+	// A member takes another runner while its kernel measures as much idle as one runner may use. A new runner counts
+	// in full until its tests have had time to start.
+	runnerCPUs       = 8
 	runnerMemoryMiB  = 8192
 	reserveMemoryMiB = 4096
-	settleTime       = time.Minute
+	settleTime       = 3 * time.Minute
 	// A Span takes no job that its providers might end. The next one opens well before that.
 	stopAfter    = spanLifetime - finishWithin
 	replaceAfter = stopAfter - 2*spanStartup
-	// A member that came back joins with a new Span, at most this often.
+	// A member that came back or found room joins with a new Span, at most this often.
 	rejoinAfter  = 10 * time.Minute
 	reopenAfter  = 10 * time.Second
 	liveVariable = "FABRIC_LIVE_SPAN"
@@ -53,13 +53,11 @@ type liveConfig struct {
 
 func (c liveConfig) spans() [2]*spanConfig { return [2]*spanConfig{c.ARM64, c.X64} }
 
-// livePools have scale sets of their own, so they can run beside the slot coordinator in one repository.
 func livePools() [2]pool {
-	pools := (config{}).pools()
-	for i := range pools {
-		pools[i].label = "fabric-live-" + pools[i].arch
+	return [2]pool{
+		{arch: "arm64", label: "fabric-live-arm64", platform: "linux/arm64"},
+		{arch: "x64", label: "fabric-live-x64", platform: "linux/amd64"},
 	}
-	return pools
 }
 
 func loadLiveConfig(path string, provision bool) (liveConfig, error) {
@@ -78,8 +76,8 @@ func loadLiveConfig(path string, provision bool) (liveConfig, error) {
 	return c, nil
 }
 
-// provisionLive finds or creates the scale set of each configured Span and saves its ID.
-func provisionLive(ctx context.Context, path string) error {
+// provision finds or creates the scale set of each configured Span and saves its ID.
+func provision(ctx context.Context, path string) error {
 	c, err := loadLiveConfig(path, true)
 	if err != nil {
 		return err
@@ -187,7 +185,7 @@ func (d *dispatcher) failed(key string) {
 		return // Several runners sent at once fail for one reason.
 	}
 	f.count++
-	f.until = d.now().Add(min(longestRetry, retrySlotAfter<<min(f.count-1, 8)))
+	f.until = d.now().Add(min(longestRetry, retryAfter<<min(f.count-1, 8)))
 	d.failing[key] = f
 }
 
@@ -312,7 +310,7 @@ func (d *dispatcher) settle(ctx context.Context, held []heldSpan) (covered int, 
 		}
 		if err := removeUnused(ctx, d.client, r.marker); err != nil {
 			log.Printf("runner %s: %s", r.Name, err)
-			d.kept[r.Name] = d.now().Add(retrySlotAfter)
+			d.kept[r.Name] = d.now().Add(retryAfter)
 			covered++
 			continue
 		}
@@ -378,11 +376,8 @@ func (d *dispatcher) current(held []heldSpan) *heldSpan {
 	if len(members) == 0 {
 		return current
 	}
-	if !due {
-		loads := d.freshLoads(*current)
-		if !slices.ContainsFunc(members, func(name string) bool { return loads[name].Name == "" }) {
-			return current
-		}
+	if !due && len(members) <= len(d.freshLoads(*current)) {
+		return current
 	}
 	d.opened, d.openFailed = now, d.openFailed+1
 	log.Printf("%s opens a live Span on %s", d.pool.label, strings.Join(members, ", "))
@@ -409,6 +404,10 @@ func (d *dispatcher) room(s heldSpan, held []heldSpan) map[string]int {
 	for name, load := range d.freshLoads(s) {
 		host := hosts.machines[name]
 		if d.now().Before(d.failing[name].until) || d.now().Sub(hosts.at) >= hostMaxAge || !host.open() {
+			continue
+		}
+		// The disk is the limit here, not the CPUs. Another job would push all of them into their time limits.
+		if load.Waiting > float64(load.CPUs)/8 {
 			continue
 		}
 		cpus, memory := load.Idle, load.AvailableMiB-reserveMemoryMiB
@@ -498,7 +497,7 @@ func (d *dispatcher) remember(msg *scaleset.RunnerScaleSetMessage) error {
 		gone[job.RunnerRequestID] = true
 	}
 	offers := slices.DeleteFunc(slices.Clone(d.offers), func(o offer) bool { return gone[o.ID] })
-	for _, id := range availableJobs(msg, len(msg.JobAvailableMessages)) {
+	for _, id := range availableJobs(msg) {
 		if !slices.ContainsFunc(offers, func(o offer) bool { return o.ID == id }) {
 			offers = append(offers, offer{id, d.now()})
 		}
@@ -693,7 +692,7 @@ func live(ctx context.Context, configPath, dir string) error {
 			continue
 		}
 		p := livePools()[i]
-		p.setID, p.image = span.SetID, span.Image
+		p.setID = span.SetID
 		stateDir := filepath.Join(dir, p.arch)
 		if err := privateDirectory(stateDir); err != nil {
 			return errors.New("open private live state directory")
@@ -705,11 +704,10 @@ func live(ctx context.Context, configPath, dir string) error {
 			}
 		})
 		pools = append(pools, d)
-		f := follower{pool: p, repo: c.Repository, owner: owner, every: liveTick, now: d.now, mu: &d.mu, scaler: d,
+		f := follower{pool: p, repo: c.Repository, owner: owner, scaler: d,
 			attach: func(client *scaleset.Client, session listener.Client, max func(int)) {
 				d.client, d.session, d.max = client, session, max
 			},
-			down: func() {}, // Without a session the signal expires.
 		}
 		if err := d.loadOffers(); err != nil {
 			return err
@@ -730,7 +728,7 @@ func live(ctx context.Context, configPath, dir string) error {
 		if stopping {
 			publishCtx = context.WithoutCancel(ctx)
 		}
-		if err := publish(publishCtx, c.Repository, liveVariable, signal); err != nil {
+		if err := publish(publishCtx, c.Repository, signal); err != nil {
 			return err
 		}
 		last = signal.Up
