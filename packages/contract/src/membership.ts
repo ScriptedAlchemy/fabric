@@ -268,6 +268,16 @@ function membershipDecoder<T>(parse: (value: unknown) => T) {
   };
 }
 
+/**
+ * The response header of a view that states the host's available memory. Providers update one at a time and readers
+ * refuse an offer with a field they do not know, but every reader ignores a header it does not know.
+ */
+export const hostMemoryHeader = "fabric-host-available-mib";
+
+export function parseHostMemory(header: unknown) {
+  return typeof header === "string" && /^\d{1,9}$/.test(header) ? { hostAvailableMiB: Number(header) } : {};
+}
+
 function view(value: unknown) {
   const { capabilities, offer } = object(value, "capabilities", "offer");
   const parsed = parseProviderCapabilities(capabilities);
