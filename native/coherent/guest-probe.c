@@ -16,7 +16,7 @@
 
 enum { INCREMENTS = 1024 };
 struct shared {
-    _Atomic uint32_t counter, phase, futex;
+    _Atomic uint32_t counter, phase, futex, filled;
     uint8_t *region[2];
     size_t length;
     unsigned cpu[2];
@@ -93,6 +93,10 @@ static void fill(struct shared *shared, unsigned member)
     for (size_t offset = 0; offset < shared->length; offset += page)
         check(bytes[offset] == pattern(offset / page, member) &&
               bytes[offset + page - 1] == pattern(offset / page, member), "working set mismatch");
+    /* Hosts fill at different speeds. The futex checks below start their deadlines together. */
+    atomic_fetch_add(&shared->filled, 1);
+    while (atomic_load(&shared->filled) < 2)
+        usleep(10000);
 }
 
 static void check_peer(const struct shared *shared, unsigned member)

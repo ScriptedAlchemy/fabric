@@ -3,6 +3,7 @@
  *   coherent-guest-bench SAME_HOST_CPU_A SAME_HOST_CPU_B OTHER_HOST_CPU ROUNDS
  *
  * handoff: two threads take turns incrementing one word. Every turn needs the other CPU's last write.
+ *          With one CPU per host, pass the same CPU twice to leave out the same-host case.
  * pass:    one thread increments a word in every cache line of a buffer it wrote last (owned), or that
  *          a CPU on the other host wrote last (moved). */
 #define _GNU_SOURCE
@@ -106,10 +107,13 @@ int main(int argc, char **argv)
     check(turns && buffer != MAP_FAILED, "allocation failed");
     uint64_t passes = 0;
     for (unsigned round = 0; round < rounds; ++round) {
-        double near = handoff(turns, a, b), far = handoff(turns, a, other);
+        double near = a == b ? -1 : handoff(turns, a, b), far = handoff(turns, a, other);
         double owned = timed_pass(buffer, a, a, &passes), moved = timed_pass(buffer, other, a, &passes);
-        printf("{\"round\":%u,\"handoffUs\":{\"sameHost\":%.3f,\"crossHost\":%.3f},"
-               "\"pass32MiBMs\":{\"owned\":%.3f,\"moved\":%.3f}}\n", round, near, far, owned, moved);
+        printf("{\"round\":%u,\"handoffUs\":{", round);
+        if (a != b)
+            printf("\"sameHost\":%.3f,", near);
+        printf("\"crossHost\":%.3f},"
+               "\"pass32MiBMs\":{\"owned\":%.3f,\"moved\":%.3f}}\n", far, owned, moved);
         fflush(stdout);
     }
     return 0;
