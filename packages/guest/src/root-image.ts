@@ -55,7 +55,7 @@ interface ArchiveScan {
   symlinks: Map<string, string>;
 }
 
-const block = 512;
+export const block = 512;
 const imageBlock = 4096;
 const inodeBytes = 256;
 const compressed: [magic: number[], name: string][] = [[[0x1f, 0x8b], "gzip"], [[0x42, 0x5a, 0x68], "bzip2"],
@@ -511,6 +511,13 @@ async function recordDigest(record: string, value: { format: 1; path: string; ve
     await unlink(staged).catch(() => {});
     throw error;
   }
+}
+
+/** What a provider needs to know of an archive before it stages it. */
+export function archiveRoot(sha256: string, archiveBytes: number, entries: number): GuestRoot {
+  const root = parseGuestRoot({ sha256, archiveBytes, imageBytes: imageSize(archiveBytes, entries).bytes });
+  if (!root.ok) throw new RootArchiveError(root.error.message);
+  return root.value;
 }
 
 /** Build a staged fleet root. The upload owns these paths and publishes the image after this returns. */

@@ -15,8 +15,8 @@ import { detectRdma, probeTransports, startRootRdma } from "@fabric/guest/rdma";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { defaultMemoryFloorMiB } from "@fabric/provider/host-memory";
 import { parseArgs } from "node:util";
-import { guestPlatform, jobInputsAt, parseFleetJobJson } from "@fabric/contract";
-import type { ContainerImageReceipt, GuestArchitecture, GuestJob, GuestNetwork, GuestRoot, JobEvent, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
+import { guestPlatform, imageByDigest, jobInputsAt, parseFleetJobJson } from "@fabric/contract";
+import type { ContainerImageReceipt, GuestArchitecture, GuestImageFetch, GuestImageRoot, GuestJob, GuestNetwork, GuestRoot, JobEvent, JobRoot, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
 import { declaredLinks, invalidateTransportSelection, selectTransports } from "@fabric/contract/transports";
 import { membershipWire } from "@fabric/contract/membership";
 import type { EnrolledProviderPool, MaxSpanResources, ScheduledJob } from "@fabric/client/provider-pool";
@@ -24,7 +24,7 @@ import { readLocalRoot, type CachedRoot } from "./root-architecture.ts";
 import { enrolledPool } from "./enrollment.ts";
 import { fleetAdmission } from "./fleet-admission.ts";
 import type { GuestIo, GuestRequest } from "./local.ts";
-import { recordReceipt, resolveGuestRequest } from "./run.ts";
+import { recordReceipt, resolveGuestRequest, withImageDefaults } from "./run.ts";
 import type { CacheEnvironment, RequestedGuest } from "./run.ts";
 import { processMountRefusal } from "./mount-argument.ts";
 import { duration, guestAdmissionMs, UsageError } from "./usage.ts";
@@ -134,6 +134,7 @@ interface FleetGuestOptions {
   backend?: GuestJob["backend"];
   requiredArchitecture?: GuestArchitecture;
   onRootTransfer?: FleetRootTransfer;
+  onImageFetch?: (fetched: GuestImageFetch & { provider: string }) => void;
   onRootStaging?: (provider: string) => void;
   onEvent?: (event: JobEvent) => void | Promise<void>;
   onStdin?: GuestIo["onStdin"];
@@ -237,18 +238,25 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots, roo
   // What `attach` leases lives until every scheduled job has settled and the fleet closes.
   const roots = new AsyncDisposableStack();
   let archive: string | undefined;
-  let root: GuestRoot | undefined;
+  let root: JobRoot | undefined;
   let architecture: GuestArchitecture | undefined;
   let cached: CachedRoot | undefined;
   async function attach(source: FleetRoot) {
     if (!withRoots) throw new Error("This fleet was opened without roots.");
-    if (archive !== undefined) throw new Error("The fleet already has a root.");
+    if (root !== undefined) throw new Error("The fleet already has a root.");
     if (source.lease) roots.use(source.lease);
     const deadline = rootDeadline ?? performance.now() + guestAdmissionMs(true);
     if (helper) cached = roots.use(await readLocalRoot(source.archive, deadline, signal, { cacheDir: join(fleetHome, "roots") }));
     root = source.root ?? cached?.root ?? await readLocalRoot(source.archive, deadline, signal, join(fleetHome, "root-digests"));
     architecture = source.architecture;
     archive = source.archive;
+  }
+  /** Name an image that each provider fetches itself. */
+  function attachNamed(image: GuestImageRoot, platform: GuestArchitecture) {
+    if (!withRoots) throw new Error("This fleet was opened without roots.");
+    if (root !== undefined) throw new Error("The fleet already has a root.");
+    root = image;
+    architecture = platform;
   }
   const local = declaredLinks(pool.self);
   const rootRdma: NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>["rootRdma"] =
@@ -283,10 +291,10 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots, roo
   const pending = new Set<Promise<unknown>>();
   let closing = false;
   async function scheduleMany(requests: readonly FleetGuestRequest[],
-    { signal, project, localExports, mounts, deadlineMs = guestAdmissionMs(withRoots), deadlineAt = performance.now() + deadlineMs, provider, providers, backend, requiredArchitecture, onRootTransfer, onRootStaging, onEvent, onStdin, onSettled, span, maxSpanResources }:
+    { signal, project, localExports, mounts, deadlineMs = guestAdmissionMs(withRoots), deadlineAt = performance.now() + deadlineMs, provider, providers, backend, requiredArchitecture, onRootTransfer, onImageFetch, onRootStaging, onEvent, onStdin, onSettled, span, maxSpanResources }:
     Omit<FleetGuestOptions, "onEvent" | "onStdin"> & Pick<NonNullable<Parameters<EnrolledProviderPool["schedule"]>[1]>, "providers" | "onEvent" | "onStdin" | "onSettled">) {
     if (closing) throw new Error("The prepared fleet is closed");
-    if (withRoots && archive === undefined) throw new Error("The fleet has no root yet.");
+    if (withRoots && root === undefined) throw new Error("The fleet has no root yet.");
     const guestArch = architecture ?? requiredArchitecture;
     const guests = requests.map(({ command, size, cwd, env, user, timeoutMs, workspaceChanges, workspaceEdits, workspaceOverlay, provider: target = provider, mounts: mounted = mounts, network }): GuestJob => ({
       ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(guestArch && { architecture: guestArch }),
@@ -305,7 +313,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots, roo
         ...(provider ? { providers: new Set([provider]) } : providers ? { providers } : {}),
         ...(path !== undefined && { rootArchive: () => createReadStream(path, { highWaterMark: 1024 * 1024, signal }) }),
         ...(rootRdma && { rootRdma, ...(cached && { rootBuilder: cached.builder }) }),
-        ...(onRootTransfer && { onRootTransfer }), ...(onRootStaging && { onRootStaging }),
+        ...(onRootTransfer && { onRootTransfer }), ...(onImageFetch && { onImageFetch }), ...(onRootStaging && { onRootStaging }),
         ...(onEvent && { onEvent }), ...(onStdin && { onStdin }), ...(onSettled && { onSettled }),
       });
     })();
@@ -314,7 +322,7 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots, roo
     finally { pending.delete(scheduled); }
   }
   let closed: Promise<void> | undefined;
-  return { pool, home: fleetHome, get root() { return root; }, get architecture() { return architecture; }, attach, scheduleMany,
+  return { pool, home: fleetHome, get root() { return root; }, get architecture() { return architecture; }, attach, attachNamed, scheduleMany,
     [Symbol.asyncDispose]() {
       closing = true;
       return closed ??= Promise.allSettled([...pending]).then(() => roots.disposeAsync());
@@ -336,6 +344,19 @@ export async function attachImage(fleet: Fleet, requested: RequestedGuest, refer
   signal: AbortSignal, among?: readonly ReadyProviderView[], workspace?: string, incremental = false) {
   const eligible = among ? among.filter(runsNative) : await readyNativeProviders(fleet.pool);
   const architecture = rootArchitecture(eligible, explicit, `image ${reference}`);
+  const named = workspace === undefined ? imageByDigest(reference) : undefined;
+  if (named) {
+    const { describeRegistryImage } = await import("./container-image.ts");
+    const described = await describeRegistryImage(named, reference, architecture, signal, fleet.home);
+    const user = requested.user ?? described.user;
+    if (user && /:.*\D/.test(user)) throw new UsageError(`Image ${reference} runs as ${user}. Pass --user with a numeric group, such as --user 1000:1000.`);
+    const request = withImageDefaults(requested, described);
+    // The guest can tell which image it runs, for example to key what a project's setup adds to it.
+    request.env = { ...request.env, FABRIC_IMAGE: described.identity };
+    if (user !== undefined) request.user = user;
+    fleet.attachNamed(named, architecture);
+    return { request, image: { reference, identity: described.identity, platform: described.platform }, snapshot: undefined };
+  }
   const { request, image, container } = await resolveGuestRequest(requested, { reference, platform: guestPlatform(architecture) }, signal);
   const snapshot = workspace === undefined ? undefined :
     await (await import("./group-root.ts")).prepareGroupRoot({ ...image!, user: request.user }, workspace, signal, fleet.home, incremental);
@@ -392,7 +413,7 @@ export function recordSpanResult(tracking: Pick<JobContext, "update" | "exited">
 }
 
 export function distributedMembers(ready: readonly ReadyProviderView[], size: GuestRequest["size"],
-  backend: GuestJob["backend"], root?: GuestRoot, flag = "--distributed", needsRoot = !!root, network?: GuestNetwork) {
+  backend: GuestJob["backend"], root?: JobRoot, flag = "--distributed", needsRoot = !!root, network?: GuestNetwork) {
   const eligible = eligibleMembers(ready, size, backend, root, needsRoot, network);
   if (eligible.length >= 2) return eligible;
   const excluded = ready.filter(view => !eligible.includes(view));
@@ -541,6 +562,9 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     onRootTransfer: ({ provider, bytes, transferMs, buildMs, protocol, kind }) => {
     const received = `fabric: ${provider} received ${bytes} root ${kind} bytes in ${Number(transferMs.toFixed(3))} ms${protocol === "rdma" ? " over RoCEv2" : ""}`;
     report(received + (kind === "archive" ? ` and built the root image in ${buildMs} ms.` : "."));
+  }, onImageFetch: ({ provider, from, bytes, transferMs, buildMs }) => {
+    report(from === "machine" ? `fabric: ${provider} found the image on its machine. Nothing was downloaded.`
+      : `fabric: ${provider} fetched ${bytes} image bytes from the registry in ${transferMs} ms and built the root image in ${buildMs} ms.`);
   }, onEvent: event => {
     if (event.type === "accepted") {
       tracking.update({ placement: providerName(fleet.pool.registry.list(), event.provider), providers: [event.provider], state: "admitted" });

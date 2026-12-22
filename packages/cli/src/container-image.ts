@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodeJsonText } from "@fabric/contract";
-import type { ContainerImageReceipt } from "@fabric/contract";
+import type { ContainerImageReceipt, GuestArchitecture, GuestImageRoot } from "@fabric/contract";
 import type { ContainerPlatform } from "@fabric/guest/root-image";
 import { isRecord } from "@fabric/contract/wire";
 import type { Command } from "./local.ts";
@@ -88,6 +88,29 @@ export async function inspectContainerImage(reference: string, platform: Contain
   }
   const identity: ContainerImageReceipt["identity"] = `sha256:${value.Id.slice(7)}`;
   return { reference, identity, platform, command, env, user: User || undefined, cwd: WorkingDir || undefined };
+}
+
+/**
+ * The defaults of an image that its provider will fetch. Reads only the manifest and configuration, without Docker,
+ * and keeps them in FABRIC_HOME/image-documents by digest, so a repeat asks the registry for nothing.
+ */
+export async function describeRegistryImage(image: GuestImageRoot, reference: string, architecture: GuestArchitecture, signal: AbortSignal, home: string) {
+  const { openRegistryImage } = await import("@fabric/provider/image-registry");
+  const directory = join(home, "image-documents");
+  const { platform, command: [file, ...args], env, user, cwd } = await openRegistryImage(image, { signal, documents: {
+    load: digest => readFile(join(directory, digest)).catch(() => undefined),
+    // The copy only saves a later request, so a home that cannot hold it costs nothing but that request.
+    async save(digest, bytes) {
+      const partial = join(directory, `.${randomUUID()}.partial`);
+      try {
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        await writeFile(partial, bytes, { flag: "wx", mode: 0o600 });
+        await rename(partial, join(directory, digest));
+      } catch { await rm(partial, { force: true }).catch(() => {}); }
+    },
+  } }).read(architecture);
+  const command: Command | undefined = file ? [file, ...args] : undefined;
+  return { reference, identity: `sha256:${image.sha256}` as const, platform, command, env: { ...env }, user, cwd };
 }
 
 export type ContainerImage = Awaited<ReturnType<typeof inspectContainerImage>>;

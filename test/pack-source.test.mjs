@@ -160,11 +160,11 @@ test("packing rejects machine paths and private endpoints even in native binarie
   const { directory: stage } = fixture(t);
   const file = join(stage, "helper");
   for (const value of [root, root.replace(/[^a-zA-Z0-9_$]/g, "_") + "plugin_ts__rspack_import_1", "/Users/operator/src", "/home/operator", "/Volumes/work/src",
-    "/VOLUMES/work", "fd7a:1234:abcd::9", "fc00::12", "peer.example.ts.net", "192.168.42.7", "172.20.1.3", "10.21.4.1", "100.99.2.3"]) {
+    "/VOLUMES/work", "fd7a:1234:abcd::9", "fc00::12", "peer.example.ts.net", "192.168.42.7", "192.168.0.1", "172.20.1.3", "10.21.4.1", "10.0.0.1", "100.99.2.3"]) {
     writeFileSync(file, Buffer.from(`\0${value}\0`));
     assert.throws(() => checkPackagePaths(stage), /Machine-specific path or network address in helper/);
   }
-  writeFileSync(file, "127.0.0.1 10.0.2.15 100.100.100.100 192.0.2.1 /users/42");
+  writeFileSync(file, "127.0.0.1 10.0.2.15 100.100.100.100 192.0.2.1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 /users/42");
   checkPackagePaths(stage);
 });
 
