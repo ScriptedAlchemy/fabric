@@ -272,6 +272,9 @@ for (const loss of ["provider", "worker"]) {
 test("an environment start says once why it waits, then starts when its provider has room", {
   skip: unixSocketUnavailable, timeout: 120_000,
 }, async t => {
+  const { needsFederationBuild } = await import("./built-checkout.mjs");
+  if (needsFederationBuild) { t.skip(needsFederationBuild); return; }
+
   await using fleet = await startLoopbackFleet(t.signal);
   const { home } = fleet;
   await run(home, ["create", "patient", "--backend", "wasm", "--cpus", "1", "--memory-mib", "256"], undefined, t.signal);
