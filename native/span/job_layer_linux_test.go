@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -138,5 +139,35 @@ func TestStoreKeepsRecentLayersWithinItsBudget(t *testing.T) {
 	}
 	if got := left("keys") + " " + left("blobs"); got != "1235 abdf" {
 		t.Errorf("kept %s, want 1235 abdf", got)
+	}
+}
+
+func TestARenewedLockComesBackUntilItsFileCloses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lock")
+	held, err := lockFile(path, syscall.LOCK_EX, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	free := func() bool {
+		if syscall.Flock(int(other.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+			return false
+		}
+		syscall.Flock(int(other.Fd()), syscall.LOCK_UN)
+		return true
+	}
+	renewLock(held, time.Millisecond)
+	// The owner of the store dropped the lock.
+	syscall.Flock(int(held.Fd()), syscall.LOCK_UN)
+	for free() {
+		time.Sleep(time.Millisecond)
+	}
+	held.Close()
+	for !free() {
+		time.Sleep(time.Millisecond)
 	}
 }

@@ -183,28 +183,20 @@ func lockFile(path string, how int, waiting func()) (*os.File, error) {
 	}
 }
 
-// holdLock keeps a lock for as long as a setup takes and returns what releases it. The store's owner closes files that
-// were idle for 30 minutes, and their locks go with them. Taking the lock again counts as use.
-func holdLock(file *os.File) (release func()) {
-	ended, stopped := make(chan struct{}), make(chan struct{})
+// renewLock takes a lock again and again until its file is closed. The store's owner closes files that were idle for 30
+// minutes, and their locks go with them. Taking the lock counts as use.
+func renewLock(file *os.File, every time.Duration) {
+	lock, err := file.SyscallConn()
+	if err != nil {
+		return
+	}
 	go func() {
-		defer close(stopped)
-		tick := time.NewTicker(5 * time.Minute)
-		defer tick.Stop()
-		for {
-			select {
-			case <-ended:
+		for range time.Tick(every) {
+			if lock.Control(func(fd uintptr) { syscall.Flock(int(fd), syscall.LOCK_EX|syscall.LOCK_NB) }) != nil {
 				return
-			case <-tick.C:
-				syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 			}
 		}
 	}()
-	return func() {
-		close(ended)
-		<-stopped
-		file.Close()
-	}
 }
 
 // writeWhole publishes a file by one rename. Two guests that write the same one never mix their bytes, even where they
@@ -238,8 +230,11 @@ func useLayer(spec layerSpec, local string, run func([]setupFile, io.Writer) (ch
 	}
 	key := layerKey(spec.Base, files)
 	store := layerStore(spec.Store)
-	for _, dir := range []string{store.path("keys", ""), store.path("blobs", ""), store.path("failed", ""), store.path("logs", ""), store.path("locks", ""), local} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(local, 0o700); err != nil {
+		return "", nil, err
+	}
+	for _, kind := range []string{"keys", "blobs", "failed", "logs", "locks"} {
+		if err := os.MkdirAll(store.path(kind, ""), 0o700); err != nil {
 			return "", nil, err
 		}
 	}
@@ -263,7 +258,7 @@ func useLayer(spec layerSpec, local string, run func([]setupFile, io.Writer) (ch
 			return "", nil, err
 		}
 		if _, err = os.Stat(tree); err != nil {
-			err = obtainLayer(store, spec, key, before, files, local, tree, say, run)
+			err = obtainLayer(store, spec, key, before, files, tree, say, run)
 		}
 		making.Close()
 		if err != nil {
@@ -273,17 +268,18 @@ func useLayer(spec layerSpec, local string, run func([]setupFile, io.Writer) (ch
 }
 
 // obtainLayer unpacks the stored layer at tree, after running the setup if the store has none.
-func obtainLayer(store layerStore, spec layerSpec, key, before string, files []setupFile, local, tree string, say func(string),
+func obtainLayer(store layerStore, spec layerSpec, key, before string, files []setupFile, tree string, say func(string),
 	run func([]setupFile, io.Writer) (string, func(), error)) error {
 	lock, err := lockFile(store.path("locks", key), syscall.LOCK_EX, func() { say("another job runs this setup, waiting for it") })
 	if err != nil {
 		return err
 	}
-	defer holdLock(lock)()
+	defer lock.Close()
+	renewLock(lock, 5*time.Minute)
 	logPath := store.path("logs", key)
 	if record, found := store.record(key); found {
 		start := time.Now()
-		if err := unpackLayer(store, record, local, tree); err == nil {
+		if err := unpackLayer(store, record, tree); err == nil {
 			say(fmt.Sprintf("unpacked %d MiB in %.1f s", record.Bytes>>20, time.Since(start).Seconds()))
 			return nil
 		} else if !errors.Is(err, errBadLayer) {
@@ -311,9 +307,7 @@ func obtainLayer(store layerStore, spec layerSpec, key, before string, files []s
 	if err != nil {
 		var failed setupFailed
 		if errors.As(err, &failed) {
-			attempt := make([]byte, 16)
-			rand.Read(attempt)
-			if err := store.writeSmall("failed", key, []byte(hex.EncodeToString(attempt))); err != nil {
+			if err := store.writeSmall("failed", key, []byte(rand.Text())); err != nil {
 				return err
 			}
 		}
@@ -333,7 +327,7 @@ func obtainLayer(store layerStore, spec layerSpec, key, before string, files []s
 	os.Remove(store.path("failed", key))
 	say(fmt.Sprintf("setup took %.1f s, kept %d MiB in %.1f s", ran.Seconds(), record.Bytes>>20, (time.Since(start) - ran).Seconds()))
 	trimStore(store, key, storeBudget)
-	return unpackLayer(store, record, local, tree)
+	return unpackLayer(store, record, tree)
 }
 
 // setupFailed is a setup that ended by itself. One that was cancelled or lost says nothing about the next attempt.
@@ -606,8 +600,8 @@ func packLayer(store layerStore, changes string) (record layerRecord, err error)
 var errBadLayer = errors.New("the stored layer is missing or damaged")
 
 // unpackLayer makes tree from the stored archive, whole or not at all.
-func unpackLayer(store layerStore, record layerRecord, local, tree string) error {
-	makeRoom(local)
+func unpackLayer(store layerStore, record layerRecord, tree string) error {
+	makeRoom(filepath.Dir(tree))
 	blob, err := os.Open(store.path("blobs", record.Digest))
 	if errors.Is(err, os.ErrNotExist) {
 		return errBadLayer

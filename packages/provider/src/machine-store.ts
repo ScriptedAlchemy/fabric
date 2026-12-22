@@ -6,15 +6,13 @@ import { createExportFileTables } from "./file-locks.ts";
 import { createFilesystemOperations } from "./filesystem-provider.ts";
 import { privateDirectory } from "./provider-identity.ts";
 
-/** One directory for the machine and its user, whichever provider or fabric runs the guest. */
-export const machineStoreDirectory = () => join(cacheDirectory(), "machine");
-
 /**
- * What guests of this machine keep between them, such as finished project setups. It outlives every guest and provider.
+ * What guests of this machine keep between them, such as finished project setups. One directory serves the machine and its
+ * user, whichever provider or fabric runs the guest, and outlives them all.
  * Mounts of one provider contend for the same file locks. Two providers of one machine do not, so whatever writes here
  * publishes by rename and takes a lock only to save work.
  */
-export function machineStore(directory = machineStoreDirectory()) {
+export function machineStore(directory = join(cacheDirectory(), "machine")) {
   let opened: ReturnType<typeof open> | undefined;
   async function open() {
     await privateDirectory(directory);

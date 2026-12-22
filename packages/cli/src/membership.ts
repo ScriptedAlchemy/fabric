@@ -19,7 +19,7 @@ import type { ApplicationHost } from "@fabric/application/types";
 import { peerOperation } from "@fabric/contract/peer";
 import { field } from "@fabric/contract/wire";
 import { guestArchitecture, guestRootBuilder, machineStoreAt, parseJobId, parseMountGrant, parseProviderCapabilities, parseSha256 } from "@fabric/contract";
-import type { Mount, ProviderId, ProviderView } from "@fabric/contract";
+import type { ProviderId, ProviderView } from "@fabric/contract";
 import type { Membership } from "./fleet-selection.ts";
 import { FabricUnavailableError } from "@fabric/guest/errors";
 import { hostIdentity } from "@fabric/provider/host-identity";
@@ -47,7 +47,6 @@ import { defaultMemoryFloorMiB, hostMemorySampler } from "@fabric/provider/host-
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
 import { machineStore } from "@fabric/provider/machine-store";
-import type { Fs } from "@fabric/guest/filesystem";
 import { detectRdma, listenRdmaProbes, probeTransports } from "@fabric/guest/rdma";
 import { limitGuestConnections } from "@fabric/guest/connection-gate";
 import { DiskBackingError } from "@fabric/guest/disk-backing";
@@ -218,8 +217,8 @@ const localFilesystem = (execute: (command: unknown) => Promise<unknown>, signal
 
 /** One admitted guest job in this host's native VM. The provider's signal carries its deadline and cancellation. */
 async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin, span, onResidentMemory }: GuestExecutionContext, maxSeconds: number,
-  openMount: OpenJobMount, openStore: () => Promise<Fs>): Promise<GuestExecutionResult> {
-  const mounts: { fs: Fs; close(): Promise<void>; transfer: Awaited<ReturnType<OpenJobMount>>["transfer"]; guest: Mount["at"]; readOnly: boolean; immutable: boolean }[] = [];
+  openMount: OpenJobMount, openStore: () => ReturnType<OpenJobMount>): Promise<GuestExecutionResult> {
+  const mounts = [];
   const { workDisk } = job;
   if (!workDisk) throw new Error("A native guest job needs the work disk its provider allocated");
   try {
@@ -228,8 +227,8 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin, spa
       mounts.push({ fs, close, transfer, guest: mount.at, readOnly: mount.mode === "ro", immutable: mount.snapshot !== undefined });
     }
     if (job.machineStore) {
-      const { close, ...fs } = await openStore();
-      mounts.push({ fs, close: async () => { await close?.(); }, transfer: () => undefined, guest: machineStoreAt, readOnly: false, immutable: false });
+      const { close, transfer, ...fs } = await openStore();
+      mounts.push({ fs, close, transfer, guest: machineStoreAt, readOnly: false, immutable: false });
     }
     const env = job.env;
     const result = await nativeGuest([job.command, ...job.args, ...(span ? ["--work-disk"] : [])], {
@@ -582,7 +581,7 @@ async function launch({ command, args, home }: Launch) {
         try {
           const result = await nativeJob(job, context, maxSeconds, openMount, async () => {
             const mounted = await store.mount();
-            return { ...localFilesystem(mounted.execute, context.signal), close: mounted.close };
+            return { ...localFilesystem(mounted.execute, context.signal), close: mounted.close, transfer: () => undefined };
           });
           const filesystem = payloads?.snapshot();
           return { ...result, ...(filesystem && { filesystem }) };

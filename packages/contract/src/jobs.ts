@@ -197,7 +197,7 @@ function mountsAt(value: unknown, path: string): ParseResult<Mount[]> {
 /** Where a guest finds its job's named inputs, one file for each name. */
 export const jobInputsAt = "/fabric/inputs";
 /** Where a native guest that asks for it finds its provider's machine store. */
-export const machineStoreAt = "/fabric/machine";
+export const machineStoreAt = "/fabric/machine" as const;
 export const jobInputPath = (name: string) => `${jobInputsAt}/${name}`;
 /** A job that needs more files than this mounts a directory export instead. */
 export const maxJobInputs = 256;
