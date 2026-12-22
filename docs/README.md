@@ -11,7 +11,7 @@ Choose the page that matches the task.
 | Run on ARM64, x86-64, a Linux or Mac host, macOS tools or CUDA | [Choose a machine](placement.md) |
 | Request a Mac build from a Linux VM or Span | [Host functions](host-calls.md) |
 | Import functions that run on another machine | [Machines](machines.md) |
-| Submit tasks, run actors or connect a coding agent | [TypeScript SDK](sdk.md) |
+| Submit tasks or connect a coding agent | [TypeScript SDK](sdk.md) |
 | Publish a command from one file and call it from another machine | [Remote tasks](remote-tasks.md) |
 | Load a repo's tools on demand, add a runtime plugin or call a service on a provider | [Module Federation](module-federation.md) |
 | Publish test-selection rules and run the selected checks in guests | [Federated checks](operators/federated-checks.md) |
