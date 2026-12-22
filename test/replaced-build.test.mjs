@@ -20,18 +20,24 @@ async function directory(t) {
 }
 
 test("jobs of a replaced build count against the new build until they end", async t => {
-  const none = { jobs: 0, cpus: 0, memoryMiB: 0, growthMiB: 0 };
+  const holding = (jobs, cpus, memoryMiB, growthMiB = 0, declaredMiB = memoryMiB, declaredGrowthMiB = growthMiB) =>
+    ({ jobs, cpus, memoryMiB, declaredMiB, growthMiB, declaredGrowthMiB });
+  const none = holding(0, 0, 0);
   let held = none;
   const { server } = await providerFixture(t, { heldElsewhere: () => held, readAvailableMemoryMiB: () => 100_000,
     limits: { maxCpus: 4, maxMemoryMiB: 1024, memoryBudgetMiB: 1024, memoryFloorMiB: 0, concurrency: 3 } });
   const offer = () => ({ slots: server.freeSlots(), cores: server.freeCores(), memory: server.freeGuestBudgetMiB() });
   assert.deepEqual(offer(), { slots: 3, cores: 4, memory: 1024 });
-  held = { jobs: 2, cpus: 3, memoryMiB: 768, growthMiB: 0 };
+  held = holding(2, 3, 768);
   assert.deepEqual(offer(), { slots: 1, cores: 1, memory: 256 });
-  held = { jobs: 3, cpus: 3, memoryMiB: 768, growthMiB: 0 };
+  held = holding(3, 3, 768);
   assert.equal(server.freeSlots(), 0);
-  held = { jobs: 1, cpus: 1, memoryMiB: 64, growthMiB: 99_900 };
+  held = holding(1, 1, 64, 99_900);
   assert.equal(server.freeMemoryMiB(), 100, "memory the old guest has not touched yet is not offered twice");
+  held = holding(1, 1, 256, 0, 1024, 768);
+  assert.equal(offer().memory, 768, "a guest the old build has measured counts by its use");
+  held = holding(1, 1, 256, 0, 2048, 1792);
+  assert.equal(offer().memory, 0, "what the guests of both builds declare stays within twice the budget");
   held = none;
   assert.deepEqual(offer(), { slots: 3, cores: 4, memory: 1024 });
 });

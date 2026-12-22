@@ -71,7 +71,7 @@ A job that no provider can take waits until its deadline and names the short res
 
 These flags on `fabric up` and `fabric join` set what a provider admits:
 
-- `--memory-budget-mib N` caps the declared RAM of active guests. Without it the provider leaves 10% of its effective memory limit for the host.
+- `--memory-budget-mib N` caps the memory active guests [count for](#memory-of-running-guests). Without it the provider leaves 10% of its effective memory limit for the host.
 - `--memory-floor-mib N` keeps that much live memory free for other work after a guest starts.
 - Fabric sets the slot limit from the CPUs available to the provider at startup. Use `--max-jobs N` only to lower that limit. For example, `--max-jobs 1` serializes all guest and workspace jobs, even on a 20-core host. Remove it from the service arguments and restart the idle provider to restore automatic sizing.
 - `--max-runtime 8h` lets a job run for up to eight hours. The default is one hour. Set a whole number of seconds on each provider. The runtime can exceed 24 hours. Mount grants limit when a job can bind a mount, independently of how long the job can run. A shorter job timeout still applies. Check `fabric status` for each provider's limit.
@@ -85,6 +85,14 @@ Use [a checked plan](../project-commands.md#choose-where-to-run) to see how many
 Fabric reuses each host memory sample for 250 ms. On Linux it uses `MemAvailable`, capped by the provider's cgroup limit. On macOS it adds free, inactive and purgeable pages from `vm_stat`. macOS can reclaim some cached pages, so free pages alone understate available memory. Check Memory Pressure in Activity Monitor separately. A Mac under pressure can still report guest capacity. Raise the floor to reserve more for other work.
 
 If the sample fails, the provider reports zero headroom and refuses new guest jobs with `Unknown available host memory` until a later sample succeeds. Running guests continue.
+
+### Memory of running guests
+
+A new guest counts for all the RAM it declares. On Linux with KVM, once the provider has measured it for five minutes, it counts for its highest use in the last five minutes plus a quarter of its declared RAM, with at least 2 GiB of that headroom. A guest that declares 96 GiB and peaks at 20 GiB then counts for 44 GiB. File cache that a guest keeps is part of its use. Guests on macOS and Wasm guests always count in full, and so does a guest whose memory the provider cannot read.
+
+Together, guests can declare up to twice the memory budget. If they all grow and the host's available memory falls below half the memory floor, the provider ends guests until it recovers, starting with the newest one it admitted on memory that others had declared but not used. That job ends as `lost` and its reason names the memory left. A guest whose declared RAM fitted when it started is never ended this way. `--memory-budget-mib` also limits the largest single guest, so raise it for one nearly as large as the machine.
+
+If the host still runs out, the kernel ends a guest before the provider and other programs. The systemd service then restarts, which ends its other guests too.
 
 ## Remove a machine
 

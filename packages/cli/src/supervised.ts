@@ -1,4 +1,5 @@
 // A provider build's side of the Fabric service that started it. `provider-supervisor.ts` is the other side.
+import { nothingHeld } from "@fabric/provider/job-server";
 import type { HeldResources } from "@fabric/provider/job-server";
 import { errorMessage } from "@fabric/contract/wire";
 
@@ -10,6 +11,8 @@ export const defaultRetireMs = 60 * 60_000;
 /** What a replaced build still holds. The current build counts it against the machine. */
 export interface RetiredBuild extends HeldResources {
   readonly pid: number;
+  /** When it was measured, in milliseconds since the epoch. */
+  readonly at: number;
   /** Root images its jobs run on. */
   readonly roots: readonly string[];
 }
@@ -51,6 +54,9 @@ interface BuildHooks {
 }
 
 const pollMs = 250;
+const reportMs = 1_000;
+/** As for a guest of this process: an older measurement no longer describes the guests, which then count in full. */
+const staleMs = 5_000;
 
 /** The service that started this process, or undefined for a provider started on its own. */
 export function supervisedBuild() {
@@ -67,16 +73,19 @@ export function supervisedBuild() {
   const send = (message: ToService) => { if (process.connected) process.send!(message, () => {}); };
 
   const report = (held: RetiredBuild) => send({ type: "held", held });
-  const nothing = { pid: process.pid, jobs: 0, cpus: 0, memoryMiB: 0, growthMiB: 0, roots: [] };
+  const nothing = () => ({ pid: process.pid, at: Date.now(), ...nothingHeld, roots: [] });
 
   function finish(build: BuildHooks) {
-    let last = "";
+    let reported = 0;
     finishing ??= setInterval(() => {
       const held = build.remaining();
       if (!held && !handingOver) {
         clearInterval(finishing);
         build.exit();
-      } else if (held && last !== (last = JSON.stringify(held))) report(held);
+      } else if (held && held.at - reported >= reportMs) {
+        reported = held.at;
+        report(held);
+      }
     }, pollMs);
   }
 
@@ -93,7 +102,7 @@ export function supervisedBuild() {
       }
       case "retire":
         await hooks?.retire();
-        report(hooks?.remaining() ?? nothing);
+        report(hooks?.remaining() ?? nothing());
         return;
       case "finish": if (hooks) finish(hooks); return;
       case "retired-builds": retired = message.retired; return;
@@ -115,7 +124,8 @@ export function supervisedBuild() {
 
   return {
     /** The builds this one replaced that still have work. */
-    retired: () => retired,
+    retired: () => retired.map(build => Date.now() - build.at < staleMs ? build
+      : { ...build, memoryMiB: build.declaredMiB, growthMiB: build.declaredGrowthMiB }),
     /** Waits until the previous build has stopped taking work. */
     async turn(signal: AbortSignal): Promise<Turn> {
       quit = () => turn.reject(new Error("The Fabric service stopped"));

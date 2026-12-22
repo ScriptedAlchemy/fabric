@@ -42,7 +42,7 @@ import { computeMembership, membershipResponse, requestDocument } from "@fabric/
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
 import { savedState } from "@fabric/provider/saved-state";
-import { nativeVmUnsupported, wasmUnsupported } from "@fabric/provider/job-server";
+import { addHeld, nativeVmUnsupported, nothingHeld, wasmUnsupported } from "@fabric/provider/job-server";
 import { defaultMemoryFloorMiB, hostMemorySampler } from "@fabric/provider/host-memory";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
@@ -645,8 +645,7 @@ async function launch({ command, args, home }: Launch) {
     });
     server = await createWorkspaceServer({
       membership, providerId: id, name, cpus, idleCores: idle.idle,
-      ...(service && { heldElsewhere: () => service.retired().reduce((sum, build) => ({ jobs: sum.jobs + build.jobs, cpus: sum.cpus + build.cpus,
-        memoryMiB: sum.memoryMiB + build.memoryMiB, growthMiB: sum.growthMiB + build.growthMiB }), { jobs: 0, cpus: 0, memoryMiB: 0, growthMiB: 0 }) }),
+      ...(service && { heldElsewhere: () => service.retired().reduce(addHeld, nothingHeld) }),
       maxJobCpus, concurrency, workspaces, memoryBudgetMiB, maxMemoryMiB, maxSeconds, guestBackends, files, startGuest, ...(roots && { roots }),
       allowGuestNetwork,
       ...(nativeDirectNetwork !== undefined && { nativeDirectNetwork }),
@@ -665,6 +664,8 @@ async function launch({ command, args, home }: Launch) {
       },
       tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
     });
+    // A guest can take gigabytes in a second, so this runs more often than the load samples.
+    using _memoryInterval = setInterval(() => server?.watchMemory(), 250).unref();
     server.on("upgrade", (request, socket, head) => { void sessions.accept(request, socket, head); });
     const serving = server;
     // A replaced build answers what it already accepted and keeps no connection for more.
@@ -792,7 +793,7 @@ async function launch({ command, args, home }: Launch) {
         remaining() {
           const busy = files.busy() || serving.active.size > 0 ||
             sessions.stats().some(session => !session.idle || session.native?.descriptors || session.native?.busySlots);
-          return busy ? { pid: process.pid, ...serving.held(), roots: roots?.inUse() ?? [] } : undefined;
+          return busy ? { pid: process.pid, at: Date.now(), ...serving.held(), roots: roots?.inUse() ?? [] } : undefined;
         },
         exit: shutdown,
       });
