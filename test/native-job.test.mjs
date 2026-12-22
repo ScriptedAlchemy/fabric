@@ -920,7 +920,7 @@ test("a KVM guest returns the cache of a file it keeps to the host", {
   let peak = 0;
   try {
     await assert.rejects(runNativeJob("sh", ["-c", "dd if=/dev/zero of=/tmp/kept bs=1M count=1536 2>/dev/null; sync; echo WRITTEN; sleep 600"], {
-      cpus: 1, memoryMiB: 3072, timeoutMs: 120_000, signal: stop.signal,
+      cpus: 1, memoryMiB: 3072, workDiskMiB: 2048, timeoutMs: 120_000, signal: stop.signal,
       onResidentMemory: read => { readMemory = read; },
       onStdout: chunk => {
         if (!chunk.toString().includes("WRITTEN")) return;
