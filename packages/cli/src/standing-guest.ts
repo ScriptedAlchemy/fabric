@@ -244,9 +244,10 @@ export function startMark(line = `fabric-job: started ${randomUUID()}`) {
 }
 
 /**
- * Why a job that was not cancelled has no outcome of its own, or nothing when it has one. A status is the command's only
- * when the launcher's second mark ends standard error. The kernel ends the launcher with a job past its memory limit,
- * and a job cannot signal its launcher, so a launcher ended by a signal after the start passes that signal on.
+ * Why a job that was not cancelled has no outcome of its own, or nothing when it has one. A status, or a signal, is the
+ * command's only when the launcher's second mark ends standard error. The launcher outlives a job the kernel ends for
+ * want of memory: past the job's own limit it gives the mark and ends itself as the job ended, and when the guest as a
+ * whole ran out it gives no mark and says so.
  */
 export function launcherVerdict(said: { unstarted: string | undefined; ended: boolean; tail: string }, ended: { signal: number | null }, memoryMiB: number) {
   if (said.unstarted !== undefined) {
@@ -255,8 +256,17 @@ export function launcherVerdict(said: { unstarted: string | undefined; ended: bo
       ended.signal === constants.signals.SIGKILL ? `, most likely past the job's ${memoryMiB} MiB of memory` : ""}.`;
     return `The job's command did not run.${killed} ${said.unstarted}`.trim();
   }
-  if (!said.ended && ended.signal === null) return `The job's launcher ended before it could say how the command ended. ${said.tail}`.trim();
+  if (!said.ended) {
+    const killed = ended.signal === null ? "" : ` It was ended by ${signalName(ended.signal)}.`;
+    return `The job's launcher ended before it could say how the command ended.${killed} ${said.tail}`.trim();
+  }
 }
+
+/**
+ * A guest's memory for jobs whose limits fill the budget. Its kernel and agent need some of their own, and without it the
+ * guest as a whole runs out while each job is within its limit.
+ */
+export const guestMemoryMiB = (budgetMiB: number) => budgetMiB + 256 + Math.ceil(budgetMiB / 32);
 
 /** Passes a job's input on as the chunks a command reads. A write settles once the command takes it. */
 function commandInput() {
@@ -303,7 +313,7 @@ export function standingGuests({ provider, agent, cpus, memoryMiB, root, workDis
       // A VM takes its disk with it, so each attempt has its own.
       const disk = await workDisk(stop.signal);
       try {
-        guest = await openStandingGuest({ provider, agent: binary, root: { image: image.image }, cpus, memoryMiB, network, workDisk: disk,
+        guest = await openStandingGuest({ provider, agent: binary, root: { image: image.image }, cpus, memoryMiB: guestMemoryMiB(memoryMiB), network, workDisk: disk,
           startupMs, signal: AbortSignal.any([stop.signal, entry.kill.signal]),
           onDown: () => { if (entry.ready) down(); },
           onSilent: () => {

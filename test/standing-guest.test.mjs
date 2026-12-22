@@ -447,6 +447,21 @@ test("a job cannot lift its core limit or its disk limit, and one that never ran
   assert.doesNotMatch(seen.stderr, /started/);
 });
 
+test("jobs within their limits fill the budget without the guest running out, and a guest that does is no job's own end", { skip, timeout: 300_000 }, async t => {
+  const { send } = await keeper(t);
+  // The guest has room beyond the budget for its kernel and agent, so two jobs near their limits both finish.
+  for (let round = 0; round < 3; round++) {
+    const results = await Promise.all([1, 2].map(() => send("job-probe hold 1000 3", { memoryMiB: 1024 })));
+    assert.deepEqual(results.map(({ exitCode, signal, stdout }) => [exitCode, signal, stdout]), [[0, null, "held 1000\n"], [0, null, "held 1000\n"]]);
+  }
+  // Limits that together pass the guest's memory: the kernel ends a job that is within its own, and that job is lost.
+  const outcomes = await Promise.all([1, 2].map(() => send("job-probe hold 1400 5", { memoryMiB: 2000 })
+    .then(({ exitCode, signal }) => `${exitCode} ${signal}`, error => error.message)));
+  t.diagnostic(outcomes.join("; "));
+  assert.ok(outcomes.some(outcome => /the guest ran out of memory/.test(outcome)), outcomes.join("; "));
+  for (const outcome of outcomes) assert.match(outcome, /^0 null$|the guest ran out of memory/);
+});
+
 test("idle guests stay few and inside the memory budget, and an idle one is closed in time", { skip, timeout: 300_000 }, async t => {
   const { directory, send } = await keeper(t);
   for (const project of ["a", "b", "c", "d", "e"]) await send("true", { project });

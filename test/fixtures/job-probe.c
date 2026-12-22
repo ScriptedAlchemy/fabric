@@ -1,5 +1,6 @@
 /* What a standing job tries against its guest. `threads N SECONDS` starts up to N threads, says how many started and
- * keeps them. `flags FILE` changes a file's flags, which the launcher's filter refuses. */
+ * keeps them. `flags FILE` changes a file's flags, which the launcher's filter refuses. `hold MIB SECONDS` writes to
+ * MIB MiB of memory, says so and keeps it. */
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -27,6 +28,16 @@ int main(int argc, char **argv) {
     fflush(stdout);
     sleep(atoi(argv[3]));
     return 0;
+  }
+  if (argc == 4 && !strcmp(argv[1], "hold")) {
+    size_t bytes = (size_t)atoi(argv[2]) << 20;
+    char *held = malloc(bytes);
+    if (!held) return perror("malloc"), 1;
+    memset(held, 1, bytes);
+    printf("held %s\n", argv[2]);
+    fflush(stdout);
+    sleep(atoi(argv[3]));
+    return held[bytes - 1] == 1 ? 0 : 1;
   }
   if (argc == 3 && !strcmp(argv[1], "flags")) {
     int file = open(argv[2], O_RDONLY | O_CREAT, 0644), flags = FS_NODUMP_FL;

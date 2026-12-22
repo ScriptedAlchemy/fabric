@@ -345,13 +345,58 @@ func jobKeeper(spec jobSpec) int {
 		return jobFailed(err)
 	}
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
-	code, _ := superviseInit(child, report.close)
-	status, ran := report.result(code)
+	before := memoryEvents()
+	code, _ := superviseInit(child, report.close, spareKeeper)
 	// The second mark says that the status is the command's own. Nothing is written after it.
-	if ran && spec.Mark != "" {
-		fmt.Fprintln(os.Stderr, spec.Mark)
+	ended := func() {
+		if spec.Mark != "" {
+			fmt.Fprintln(os.Stderr, spec.Mark)
+		}
 	}
-	return status
+	if status, ok := report.wait(); ok {
+		ended()
+		return status
+	}
+	if !report.ran {
+		return code
+	}
+	after := memoryEvents()
+	switch {
+	case after.oom > before.oom:
+		// The job reached its own limit, and the kernel ended it whole: that is its outcome, as in a guest of its own.
+		ended()
+		syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		return 128 + int(syscall.SIGKILL)
+	case after.kills > before.kills:
+		return jobFailed(fmt.Errorf("the guest ran out of memory, and its kernel ended the job within its own %d MiB", spec.MemoryMiB))
+	}
+	return jobFailed(fmt.Errorf("the job's first process ended with %d before its command did", code))
+}
+
+// spareKeeper keeps this launcher out of the job's end when memory runs out, so that it can say why the job ended. It
+// runs once the first process has started: a child inherits the lowest score its parent may give itself, and the job
+// must not have this one.
+func spareKeeper() { os.WriteFile("/proc/self/oom_score_adj", []byte("-1000"), 0) }
+
+// memoryEvents reads how often the job's cgroup reached its memory limit and how many of its processes the kernel ended
+// for want of memory, its own limit's or the guest's.
+func memoryEvents() (events struct{ oom, kills int }) {
+	dir, err := ownCgroup()
+	if err != nil {
+		return events
+	}
+	text, _ := os.ReadFile(filepath.Join(dir, "memory.events"))
+	for _, line := range strings.Split(string(text), "\n") {
+		name, value, _ := strings.Cut(line, " ")
+		count, _ := strconv.Atoi(value)
+		switch name {
+		case "oom":
+			events.oom = count
+		case "oom_kill":
+			events.kills = count
+		}
+	}
+	return events
 }
 
 // initReport is what the job's first process says of its command, on a pipe of its own: one byte once the command has
@@ -366,10 +411,16 @@ type initReport struct {
 // close lets go of the launcher's end of the pipe once the first process holds its own.
 func (r *initReport) close() { r.writer.Close() }
 
+// wait returns the command's status once the first process has gone, or false when it gave none.
+func (r *initReport) wait() (int, bool) {
+	r.writer.Close()
+	status, ok := <-r.status
+	return status, ok
+}
+
 // result returns the command's status and true, or a status of the launcher's own and false.
 func (r *initReport) result(code int) (int, bool) {
-	r.writer.Close()
-	if status, ok := <-r.status; ok {
+	if status, ok := r.wait(); ok {
 		return status, true
 	}
 	if r.ran {
