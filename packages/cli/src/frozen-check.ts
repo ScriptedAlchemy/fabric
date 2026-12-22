@@ -8,7 +8,7 @@ import { compare, sourceIdentity } from "./check-inputs.ts";
 import type { Expectation, FrozenEntry, FrozenInput, PublishedArtifacts, SourceIdentity } from "./check-inputs.ts";
 import { present, removeTree, safeWorkspacePath } from "./environment-store.ts";
 import { importGitWorkspace } from "./git-workspace.ts";
-import { stagingDirectory } from "./staging.ts";
+import { stagingScratch } from "./staging.ts";
 import { UsageError } from "./usage.ts";
 
 export function parseOutputs(values: readonly string[]) {
@@ -122,7 +122,7 @@ export async function freezeWorkspace(home: string, project: string, options: {
 }, signal: AbortSignal): Promise<FrozenStage> {
   const { roots, base, expect, outputs } = options;
   if (base !== undefined && !roots.length) throw new UsageError("--base needs a Git workspace.");
-  const scratch = await mkdtemp(join(await stagingDirectory(home, "frozen-check"), "check-"));
+  const scratch = await stagingScratch(home, "frozen-check");
   const discard = () => removeTree(scratch);
   try {
     const workspace = join(scratch, "workspace");

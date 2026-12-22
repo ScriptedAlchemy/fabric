@@ -14,6 +14,7 @@ import type { LinkInterface } from "@fabric/contract/transports";
 import { errorMessage, field } from "@fabric/contract/wire";
 import { namedFiles, openRegistryImage, writeVerified } from "./image-registry.ts";
 import type { DocumentCache, ImageFile, Patience } from "./image-registry.ts";
+import { processEnded, startOf } from "./machine-images.ts";
 import { membershipResponse } from "./membership-service.ts";
 
 /** The disk has no room for an image's files now. */
@@ -24,9 +25,10 @@ const GiB = 2 ** 30, MiB = 2 ** 20;
 export const layerCap = 16 * GiB;
 /**
  * The downloads one provider runs from registries at once, its own and those for others. A home router fails under many
- * new connections, and one slow registry must leave places for the others.
+ * new connections, and one slow registry must leave places for the others. Of these, `forOthers` may go to downloads
+ * that other providers ask for, so that they cannot keep this provider's own jobs waiting.
  */
-const registryDownloads = { perRegistry: 3, total: 6 };
+const registryDownloads = { perRegistry: 3, total: 6, forOthers: { perRegistry: 2, total: 3 } };
 export const imageFilePath = "/v1/guest-images/";
 
 export interface LayerTiming {
@@ -91,38 +93,38 @@ export function imagePeers(self: { id: ProviderId; links: readonly LinkInterface
 export interface ImageTraffic { registry: number; peer: number }
 
 /** Runs work in turn, a few at once for each key and in all. Work that is cancelled while it waits leaves at once. */
-function limiter({ perRegistry, total }: typeof registryDownloads) {
-  const running = new Map<string, number>(), waiting: { key: string; start(): void }[] = [];
-  let all = 0;
+function limiter({ forOthers, ...all }: typeof registryDownloads) {
+  type Work = { key: string; other: boolean; start(): void };
+  const running = new Set<Work>(), waiting: Work[] = [];
+  const fits = ({ key }: Work, { perRegistry, total }: typeof forOthers, busy: readonly Work[]) =>
+    busy.length < total && busy.filter(work => work.key === key).length < perRegistry;
   const startNext = () => {
-    for (let index = 0; index < waiting.length && all < total;) {
-      const { key, start } = waiting[index]!, busy = running.get(key) ?? 0;
-      if (busy >= perRegistry) { index++; continue; }
-      waiting.splice(index, 1);
-      running.set(key, busy + 1);
-      all++;
-      start();
+    for (const work of [...waiting]) {
+      if (!fits(work, all, [...running]) || work.other && !fits(work, forOthers, [...running].filter(({ other }) => other))) continue;
+      waiting.splice(waiting.indexOf(work), 1);
+      running.add(work);
+      work.start();
     }
   };
-  return async <T>(key: string, signal: AbortSignal, work: () => Promise<T>) => {
+  return async <T>(key: string, other: boolean, signal: AbortSignal, work: () => Promise<T>) => {
     signal.throwIfAborted();
-    await new Promise<void>((resolve, reject) => {
-      const entry = { key, start() { signal.removeEventListener("abort", leave); resolve(); } };
-      const leave = () => {
-        waiting.splice(waiting.indexOf(entry), 1);
-        reject(signal.reason);
-      };
-      signal.addEventListener("abort", leave, { once: true });
-      waiting.push(entry);
-      startNext();
-    });
-    try { return await work(); }
-    finally {
-      all--;
-      const left = running.get(key)! - 1;
-      if (left) running.set(key, left);
-      else running.delete(key);
-      startNext();
+    const turn = Promise.withResolvers<void>();
+    const entry: Work = { key, other, start: turn.resolve };
+    const leave = () => {
+      const index = waiting.indexOf(entry);
+      if (index < 0) return;
+      waiting.splice(index, 1);
+      turn.reject(signal.reason);
+    };
+    signal.addEventListener("abort", leave, { once: true });
+    waiting.push(entry);
+    startNext();
+    try {
+      await turn.promise;
+      return await work();
+    } finally {
+      signal.removeEventListener("abort", leave);
+      if (running.delete(entry)) startNext();
     }
   };
 }
@@ -146,10 +148,8 @@ export async function openImageLayers(directory: string, { room, fetch, network,
     }
   }
   for (const name of names()) {
-    const owner = /^\.(\d+)\..*\.partial$/.exec(name)?.[1];
-    if (!owner) continue;
-    try { process.kill(Number(owner), 0); }
-    catch (error) { if (field(error, "code") === "ESRCH") await rm(join(directory, name), { force: true }); }
+    const [, pid, started] = /^\.(\d+)\.([a-z0-9]+)\..*\.partial$/.exec(name) ?? [];
+    if (pid && started && processEnded(Number(pid), started)) await rm(join(directory, name), { force: true });
   }
   const downloading = limiter(registryDownloads);
   const stop = new AbortController();
@@ -206,7 +206,7 @@ export async function openImageLayers(directory: string, { room, fetch, network,
     }
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      const partial = claimed.path = join(directory, `.${process.pid}.${randomUUID()}.partial`);
+      const partial = claimed.path = join(directory, `.${process.pid}.${startOf(process.pid)}.${randomUUID()}.partial`);
       try {
         const file = await open(partial, "wx", 0o600);
         let size;
@@ -245,7 +245,7 @@ export async function openImageLayers(directory: string, { room, fetch, network,
 
   /** Download one file from its registry into the store. Returns its size. */
   const fromRegistry = (image: GuestImageRoot, wanted: ImageFile, from: Claim | "own" | "peer", signal: AbortSignal) =>
-    downloading(image.image.split("/")[0]!, signal, async () => {
+    downloading(image.image.split("/")[0]!, from === "peer", signal, async () => {
       const client = openImage(image, signal);
       if (wanted.kind === "blobs" && wanted.bytes) return add(wanted, from, file => client.download(wanted, file));
       const body = await client.document(wanted.kind, wanted.sha256);

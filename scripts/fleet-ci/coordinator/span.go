@@ -58,6 +58,8 @@ type spanConfig struct {
 // runnerCommand runs one single-use runner on a member. It reads a tar of the registration files on stdin, gets the
 // runner's name as a last argument for process listings, and exits when the runner has.
 var runnerCommand = []string{"/usr/local/bin/fabric-job", "--memory-mib", strconv.Itoa(runnerMemoryMiB),
+	// Test runners start one process per core. With all 32 cores in sight, one job used up its memory limit in 30 seconds.
+	"--cpus", strconv.Itoa(runnerCPUs),
 	// Parts of the suite refuse an overlay, so these are directly on the work disk.
 	"--disk", "/home/runner/_work", "--disk", "/home/runner/.cache", "--", "/opt/fabric-ci/listen.sh"}
 
@@ -111,7 +113,7 @@ func fabricCommand(ctx context.Context, c spanConfig, args ...string) *exec.Cmd 
 type MemberLoad struct {
 	Name                    string
 	CPUs                    int
-	Idle                    float64
+	Idle, Waiting           float64 // CPUs with nothing to do, and CPUs with nothing to do until the disk answers.
 	MemoryMiB, AvailableMiB int
 	At                      time.Time
 }
@@ -435,6 +437,7 @@ type hostLoad struct {
 	Cores            int
 	HostCPUPercent   *int
 	HostAvailableMiB *int
+	FreeMemoryMiB    *int // For another guest.
 }
 
 // open is false for a machine that is unreachable, paused or under pressure. Its provider then offers no backend.
@@ -445,12 +448,16 @@ type hostSnapshot struct {
 	machines map[string]hostLoad
 }
 
-// members names the configured members that can hold a guest now. There are none while the origin cannot.
+// members names the configured members that have room for a guest now, because a Span opens only once all of its members
+// have started. There are none while the origin cannot hold its own.
 func (s hostSnapshot) members(c spanConfig, now time.Time) []string {
 	if now.Sub(s.at) >= hostMaxAge || !s.machines[c.Origin].open() {
 		return nil
 	}
-	return slices.DeleteFunc(slices.Clone(c.Members), func(name string) bool { return !s.machines[name].open() })
+	return slices.DeleteFunc(slices.Clone(c.Members), func(name string) bool {
+		host := s.machines[name]
+		return !host.open() || host.FreeMemoryMiB != nil && *host.FreeMemoryMiB < c.MemoryMiB
+	})
 }
 
 func readHosts(ctx context.Context, c spanConfig) (hostSnapshot, error) {

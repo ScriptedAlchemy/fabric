@@ -39,8 +39,10 @@ interface Name { inode: Inode; layer: number }
 /**
  * What an image may hold. The provider keeps every entry in its own memory while it merges the layers, so a small layer
  * must not be able to name more than fits. Linux allows no longer names or paths, and ext4 none that a guest could use.
+ * `linkBytes` is the text of the symbolic links followed on the way to all entries, because a few links can make each
+ * short entry a long walk.
  */
-export const imageLimits = { entries: 1_500_000, nameBytes: 256 * 2 ** 20 };
+export const imageLimits = { entries: 1_500_000, nameBytes: 256 * 2 ** 20, linkBytes: 64 * 2 ** 20 };
 const longestName = 255, longestPath = 4095, deepestPath = 1024;
 
 const fileType = "0", hardLink = "1", symbolicLink = "2", directoryType = "5";
@@ -145,6 +147,9 @@ class LayeredTree {
   #layer = 0;
   #entries = 0;
   #nameBytes = 0;
+  #linkBytes = 0;
+  /** The layer in which a directory last lost what lower layers left. A second whiteout there finds nothing. */
+  readonly #hidden = new WeakMap<Map<string, Name>, number>();
   readonly #limits: typeof imageLimits;
 
   constructor(limits: typeof imageLimits) { this.#limits = limits; }
@@ -163,7 +168,7 @@ class LayeredTree {
   directory(path: string, create: boolean): Inode | undefined {
     const pending = path.split("/").reverse();
     const stack = [this.root];
-    let links = 0;
+    let links = 0, followed = 0;
     while (pending.length) {
       const part = pending.pop()!;
       if (part === "" || part === ".") continue;
@@ -175,6 +180,10 @@ class LayeredTree {
       let name = children.get(part);
       if (name?.inode.type === symbolicLink) {
         if (++links > 40) throw new RootArchiveError(`The image has a loop of symbolic links at ${JSON.stringify(path)}.`);
+        followed += name.inode.link.length;
+        this.#linkBytes += name.inode.link.length;
+        if (followed > longestPath) throw new RootArchiveError(`The image reaches ${JSON.stringify(path)} through symbolic links of more than ${longestPath} bytes.`);
+        if (this.#linkBytes > this.#limits.linkBytes) throw new RootArchiveError(`The image reaches its files through symbolic links of more than ${this.#limits.linkBytes} bytes.`);
         if (name.inode.link.startsWith("/")) stack.length = 1;
         pending.push(...name.inode.link.split("/").reverse());
         continue;
@@ -192,6 +201,8 @@ class LayeredTree {
 
   /** Remove what lower layers left in a directory, and keep what this layer has put there. */
   #hide(children: Map<string, Name>) {
+    if (this.#hidden.get(children) === this.#layer) return;
+    this.#hidden.set(children, this.#layer);
     for (const [name, child] of children) {
       if (child.layer < this.#layer) children.delete(name);
       else if (child.inode.children) this.#hide(child.inode.children);

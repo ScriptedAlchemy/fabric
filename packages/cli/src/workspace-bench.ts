@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdir, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parseWorkspaceName } from "@fabric/contract";
@@ -6,7 +6,7 @@ import { fabricHome } from "@fabric/provider/provider-identity";
 import { checkoutRoot as root } from "./build-dir.ts";
 import { localMembership } from "./local-membership.ts";
 import { enrolledWorkspaces } from "./shell.ts";
-import { stagingDirectory } from "./staging.ts";
+import { stagingScratch } from "./staging.ts";
 import { UsageError, workspaceBenchUsage } from "./usage.ts";
 
 
@@ -49,7 +49,7 @@ export async function workspaceBenchmarkCommand(args: string[]) {
     const mounts = names.map(name => ({ cwd: `/workspace/${name}`, script }));
     let home: string | undefined;
     if (local !== undefined) {
-      directory = await mkdtemp(join(await stagingDirectory(fabricHome(), "workspace-bench"), "local-"));
+      directory = await stagingScratch(fabricHome(), "workspace-bench");
       membership = localMembership(directory);
       home = membership.home("local-1");
       let seed: Awaited<ReturnType<typeof membership.up>> | undefined;

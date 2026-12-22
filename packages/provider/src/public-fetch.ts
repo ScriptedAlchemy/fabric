@@ -45,24 +45,37 @@ export function publicLookup(resolve: Resolve = resolveName) {
   };
 }
 
-const agent = new Agent({ keepAlive: true, maxSockets: 3 });
-const lookup = publicLookup();
-
 /** `fetch` for a public HTTPS address. It follows no redirect and uses no proxy. */
-export const publicFetch: typeof globalThis.fetch = async (input, { headers, signal } = {}) => {
+export const fetchThrough = (agent: Agent, lookup: ReturnType<typeof publicLookup>): typeof globalThis.fetch => async (input, { headers, signal } = {}) => {
   const url = new URL(input instanceof Request ? input.url : input);
   const host = url.hostname.replace(/^\[|\]$/g, "");
   if (url.protocol !== "https:") throw new Error("Only HTTPS is allowed");
   // Node connects to a literal address without a lookup.
   if (isIP(host) && !isPublicAddress(host)) throw refusal(host);
+  const invalid = (status?: number) => new Error(`${host} answered with the invalid status ${status}`);
   return new Promise((resolve, reject) => {
     const outgoing = request(url, { agent, lookup, headers: Object.fromEntries(new Headers(headers)), ...(signal && { signal }) }, incoming => {
-      const status = incoming.statusCode ?? 502, reply = new Headers();
-      for (const [name, value] of Object.entries(incoming.headers)) if (value !== undefined) reply.set(name, String(value));
-      const empty = status === 204 || status === 304;
-      if (empty) incoming.resume();
-      resolve(new Response(empty ? null : Readable.toWeb(incoming) as ReadableStream, { status, headers: reply }));
+      // An error thrown here reaches no caller. It would end the provider, and the server chooses the status and headers.
+      try {
+        const status = incoming.statusCode ?? 502, reply = new Headers();
+        if (status < 200 || status > 599) throw invalid(status);
+        for (const [name, value] of Object.entries(incoming.headers)) if (value !== undefined) reply.set(name, String(value));
+        const empty = [204, 205, 304].includes(status);
+        const response = new Response(empty ? null : Readable.toWeb(incoming) as ReadableStream, { status, headers: reply });
+        if (empty) incoming.resume();
+        resolve(response);
+      } catch (error) {
+        reject(error);
+        incoming.destroy();
+      }
+    });
+    // Without a listener, Node drops the connection of an answer 101 and says nothing.
+    outgoing.once("upgrade", (incoming, socket) => {
+      socket.destroy();
+      reject(invalid(incoming.statusCode));
     });
     outgoing.once("error", reject).end();
   });
 };
+
+export const publicFetch = fetchThrough(new Agent({ keepAlive: true, maxSockets: 3 }), publicLookup());

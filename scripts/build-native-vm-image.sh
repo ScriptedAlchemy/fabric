@@ -7,8 +7,12 @@
 #   scripts/build-native-vm-image.sh arm64-64k  # arm64 with 64 KiB pages
 #   scripts/build-native-vm-image.sh x86_64     # x86-64, same recipe
 #
-# NATIVE_VM_IMAGE_DIR=<directory> writes there instead. The build runs in
-# Docker; the first run compiles the kernel and takes a few minutes.
+# NATIVE_VM_IMAGE_DIR=<directory> writes there instead. The builds run in
+# Docker, or with buildah where there is none. build-kernel.sh compiles the
+# kernel, which takes a few minutes until Docker has it cached; Dockerfile adds
+# the agent, which takes seconds.
+# NATIVE_VM_KERNEL_DIR=<directory> keeps the kernel part there and reuses the one
+# it finds. A part from other sources or for another variant is built again.
 set -euo pipefail
 variant="${1:-arm64}"
 case "$variant" in
@@ -24,8 +28,25 @@ mkdir -p "$out"
 staging="$(mktemp -d "$out/.build.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 started=$SECONDS
-docker build --platform "$platform" --build-arg "NATIVE_VM_VARIANT=$variant" \
-  --target image --output "type=local,dest=$staging" "$root/native/vm-image"
+recipe="$root/native/vm-image"
+part="${NATIVE_VM_KERNEL_DIR:-$staging/kernel}"
+join() {
+  "$recipe/container-build.sh" --platform "$platform" --build-arg "NATIVE_VM_VARIANT=$variant" --build-context "kernel=$part" \
+    --target "$1" --output "type=local,dest=$staging" "$recipe"
+}
+if [ -f "$part/kernel.json" ]; then
+  join kernel-check
+  if [ -s "$staging/refused" ]; then
+    cat "$staging/refused" >&2
+    rm "$part/kernel.json"
+  fi
+fi
+if [ ! -f "$part/kernel.json" ]; then
+  mkdir -p "$part"
+  "$recipe/build-kernel.sh" "$variant" "$part"
+  echo "built the $variant kernel part in $((SECONDS - started)) seconds"
+fi
+join image
 kernel="$(sed -n 's/^  "kernel": "\(.*\)",$/\1/p' "$staging/manifest.json")"
 for file in "$kernel" initramfs.cpio.gz manifest.json; do mv -f "$staging/$file" "$out/$file"; done
 # Remove artifacts from the prebuilt-kernel recipe after publishing the manifest.

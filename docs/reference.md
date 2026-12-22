@@ -63,7 +63,7 @@ A fleet run or span whose image is named by digest, such as `--image alpine@sha2
 - Providers on one local network copy images from each other. A provider first asks all of them for the image. If none has it, one provider downloads it for the whole network: the one with the fastest declared link, and among equals the lowest ID. One that is off, refuses or takes too long is passed over, and the registry comes last. A tailnet does not count as a local network. Every file is checked against the image's digest, whoever sent it, and a provider passes on only files that the named image has.
 - Compressed layers stay in the `layers` directory beside the shared images, 16 GiB at most, for other providers and for later images that share them. They are the first thing a provider removes when it needs space.
 - An image goes when a provider needs its space and no job on the machine uses it. Those unused for longest go first.
-- A provider downloads at most three files at a time from one registry and six in all, for itself and others together, over HTTPS and from public addresses only. A registry on a private network, a tailnet or the machine itself is refused. An image may name at most 1,500,000 files. For a private image, name a tag: Docker on the submitting machine then exports it with your login.
+- A provider downloads at most three files at a time from one registry and six in all, for itself and others together, of which others get at most two and three, over HTTPS and from public addresses only. A registry on a private network, a tailnet or the machine itself is refused. So is one whose login tokens come from another domain, such as `lscr.io`, which uses `ghcr.io`. Name the image at that domain instead if it is there. An image may name at most 1,500,000 files. For a private image, name a tag: Docker on the submitting machine then exports it with your login.
 - An image whose user names a group needs `--user` with a numeric group. File capabilities and other extended attributes are not kept.
 - Local runs and `fabric groups` still use Docker.
 
@@ -414,7 +414,7 @@ node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
 
 ### Stay joined
 
-`fabric up` and `fabric join` run in the foreground. For a service, start with [`fabric init` and `fabric add`](setup.md#enroll-a-second-machine). From a signed full npm preview, setup installs the private service runtime automatically.
+`fabric up`, `fabric join` and `fabric share` run in the foreground. They stop when the shell or script that started them ends, even if it was killed, so a script that dies leaves nothing behind. `nohup`, `setsid`, `&` and `systemd-run --scope` do not change that. Pass `--keep-running` to start one that should outlive the shell. A service manager that starts them itself, such as `systemd-run` without `--scope`, needs no option. For a service, start with [`fabric init` and `fabric add`](setup.md#enroll-a-second-machine). From a signed full npm preview, setup installs the private service runtime automatically.
 
 Use `fabric service install` from a managed installation or a checkout for custom provider options. It records the command and `FABRIC_HOME` and restarts the provider after a failure. A managed service runs its own Node runtime and CLI. A checkout's service runs the checkout. `fabric service restart` starts the installed build beside the running one. New work goes to it at once, and [running jobs finish on the old one](setup.md#jobs-during-an-update).
 
@@ -563,11 +563,13 @@ Omit `changes` to discard all private edits.
 
 For a full preview, check the [host requirements](setup.md#enable-native-project-images). The platform package supplies the image.
 
-In a source checkout, `npm run build` builds and signs the Virtualization.framework helper on Apple Silicon. Build the image for the host architecture with Docker. Use `arm64` on Apple Silicon and Linux ARM64, or substitute `x86_64` on Linux x86-64.
+In a source checkout, `npm run build` builds and signs the Virtualization.framework helper on Apple Silicon. Build the image for the host architecture with Docker, or on Linux with `buildah`, `crun` and `netavark`, which need no daemon or root. Use `arm64` on Apple Silicon and Linux ARM64, or substitute `x86_64` on Linux x86-64.
 
 ```sh
 scripts/build-native-vm-image.sh arm64
 ```
+
+The first build compiles the kernel. Later builds reuse it from Docker's build cache unless the kernel version, configuration, patches or pinned Debian inputs change. `NATIVE_VM_KERNEL_DIR=DIRECTORY` keeps the kernel part outside that cache.
 
 On Linux ARM64 hosts with 64 KiB pages, Fabric selects `build/native-vm/arm64-64k` when it is available. Build it with `scripts/build-native-vm-image.sh arm64-64k`. `FABRIC_NATIVE_IMAGE_DIR` overrides automatic selection. On one host, a 699-test suite took 1.32–1.35 times Docker's time with 4 KiB guest pages. Matching page sizes brought that ratio to 1.005. [Suite measurements](../demos/cluster/results/large-guest-cpu-gap-2026-12-08.json) · [Boot and idle measurements](../demos/cluster/results/native-image-64k-pages-2026-12-08.json)
 
@@ -603,7 +605,7 @@ A native VM's private work disk holds its root overlay's writable layer. That la
 
 The default is a provisional 8192 MiB per disk. Set `--work-disk-mib` on `fabric up`, `fabric join`, or `fabric service install`. `workDiskMiB` sets the size for one `runNativeJob()` call. `FABRIC_WORK_DISK_MIB` sets the default for both. The size is independent of `--memory-mib`. Writes beyond the guest filesystem's capacity fail with `ENOSPC`.
 
-On Linux the host creates a private file under `FABRIC_HOME/work-disks`, allocates its blocks with `fallocate`, and formats it with `mkfs.ext4`. It checks the allocated blocks and free inodes after formatting. A direct `runNativeJob()` call uses `work-disks` under the native helper cache unless it receives `workDiskDir`. A caller supplying `workDisk` must provide a private, writable, fully allocated regular file and the filesystem information. `runNativeJob()` verifies the file before taking ownership. QEMU receives the verified open file. The guest checks its size and, when the host formatted it, the filesystem UUID. KVM disables discard and write-zeroes on this device because those operations can release blocks from the host file. Once QEMU holds the disk, Fabric unlinks its pathname. The kernel frees the blocks when the final descriptor closes.
+On Linux the host creates a private file under `FABRIC_HOME/work-disks`, allocates its blocks with `fallocate`, and formats it with `mkfs.ext4`. It checks the allocated blocks and free inodes after formatting. A direct `runNativeJob()` call uses `work-disks` under the native helper cache unless it receives `workDiskDir`. A caller supplying `workDisk` must provide a private, writable, fully allocated regular file and the filesystem information. `runNativeJob()` verifies the file before taking ownership. QEMU receives the verified open file. The guest checks its size and, when the host formatted it, the filesystem UUID. KVM disables discard and write-zeroes on this device because those operations can release blocks from the host file. The guest limits requests to this disk to 1 MiB and QEMU does not merge them. Larger writes make a Linux host whose free memory is fragmented reclaim and swap memory. Once QEMU holds the disk, Fabric unlinks its pathname. The kernel frees the blocks when the final descriptor closes.
 
 Work disks on Linux require ext4 or XFS on verified block backing. Fabric follows directory links at setup and refuses an allocation if the resolved directory changes. It refuses loop devices and overlays for work disks. The allocation and format tools operate on the same open file. If the named file changes, Fabric refuses the disk and leaves the replacement alone. A provider that cannot make work disks still advertises its native VM and refuses native jobs with the reason. A local `fabric run` reports the storage error and names `--preset portable`.
 
