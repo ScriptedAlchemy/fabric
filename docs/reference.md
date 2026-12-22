@@ -21,7 +21,7 @@ A preset says where one guest runs. `fabric run --preset PRESET` picks it.
 export const project = { placement: { requires: ["arm", "host=linux"] } };
 ```
 
-[Choose a machine](placement.md#requirement-terms) lists the terms. [Project settings](project-commands.md#choose-providers-for-a-repository) lists the other `placement` values, including `"auto"`, and the `cache` setting.
+[Choose a machine](placement.md#requirement-terms) lists the terms. [Project settings](project-commands.md#choose-providers-for-a-repository) lists the other `placement` values, and the `cache` setting.
 
 Walkthroughs: [local and portable guests](operators/local-guests.md) · [images and roots](operators/images-and-roots.md) · [fleet run and batch](operators/fleet-jobs.md) · [workspace shell](operators/workspace-shell.md)
 

@@ -32,7 +32,7 @@ test("--span refuses other commands, input, mounts, control overrides and other 
     ["--span", "--env", "VITEST_POOL=forks", "--", "pnpm", "test"], ["--span", "--env", "FABRIC_SPAN=local", "--", "pnpm", "test"],
     ...["NODE_OPTIONS", "CI", "TMPDIR"].map(key => ["--span", "--env", key + "=x", "pnpm", "test"]),
     ["--span", "--no-project", "--", "pnpm", "test"],
-    ["--span", "--distributed", "--", "pnpm", "test"], ["--span", "--on", "a", "--", "pnpm", "test"], ["--span", "--auto", "pnpm", "test"],
+    ["--span", "--distributed", "--", "pnpm", "test"], ["--span", "--on", "a", "--", "pnpm", "test"],
   ]) assert.throws(() => parseRunArgs(args), UsageError, args.join(" "));
   assert.deepEqual(parseRunArgs(["--span", "--env", "DATABASE_URL=x", "--", "pnpm", "test"]).request.env, { DATABASE_URL: "x" });
 });

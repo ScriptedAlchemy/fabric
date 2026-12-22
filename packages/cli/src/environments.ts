@@ -172,7 +172,7 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
     }
     const where = profile?.placement;
     if (!where) throw new UsageError("--placement project needs a single project with placement in fabric.ts.");
-    if (where === "fleet" || where === "auto") placement = "fleet";
+    if (where === "fleet") placement = "fleet";
     else if ("on" in where) provider = where.on;
     else if ("requires" in where) requires = where.requires;
     else { placement = "span"; members = [...where.span]; }
