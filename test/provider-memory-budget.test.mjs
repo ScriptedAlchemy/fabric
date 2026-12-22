@@ -145,7 +145,8 @@ test("a per-guest CPU limit leaves the rest of the provider's cores available to
 
 test("measured idle cores admit guests past the reservations, up to twice the cores and never past the memory", { timeout: 10000 }, async t => {
   const gates = [], streams = [];
-  let idle = 0, clock = performance.now();
+  // Whole milliseconds, so adding 15,000 never rounds to just under 15 seconds.
+  let idle = 0, clock = Math.ceil(performance.now());
   t.mock.method(performance, "now", () => clock);
   const provider = await providerFixture(t, {
     limits: { maxCpus: 4, cpuBudget: 4, concurrency: 8, memoryBudgetMiB: 1024 }, idleCores: () => idle,
