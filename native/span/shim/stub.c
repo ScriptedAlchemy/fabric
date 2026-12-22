@@ -33,7 +33,7 @@ struct stream {
     pthread_t thread;
     struct chunk *head, *tail;
     size_t queued;
-    bool finish, broken;
+    bool finish, broken, end;
 };
 
 _Noreturn void shim_invalid(void) {
@@ -50,6 +50,16 @@ static void signal_handler(int sig) {
     errno = saved;
 }
 
+static void send_bytes(int sock, const void *data, size_t len) {
+    const unsigned char *bytes = data;
+    size_t offset = 0;
+    while (offset < len) {
+        ssize_t n = send(sock, bytes + offset, len - offset, MSG_NOSIGNAL);
+        if (n > 0) offset += (size_t)n;
+        else if (n == 0 || errno != EINTR) shim_invalid();
+    }
+}
+
 __attribute__((format(printf, 2, 3)))
 static void send_control(int sock, const char *format, ...) {
     /* An ID is 36 ASCII bytes. These controls carry at most two small integers. */
@@ -60,12 +70,7 @@ static void send_control(int sock, const char *format, ...) {
     va_end(args);
     if (len < 0 || (size_t)len >= sizeof(line)) shim_invalid();
     pthread_mutex_lock(&socket_mu);
-    size_t offset = 0;
-    while (offset < (size_t)len) {
-        ssize_t n = send(sock, line + offset, (size_t)len - offset, MSG_NOSIGNAL);
-        if (n > 0) offset += (size_t)n;
-        else if (n == 0 || errno != EINTR) shim_invalid();
-    }
+    send_bytes(sock, line, (size_t)len);
     pthread_mutex_unlock(&socket_mu);
 }
 
@@ -80,7 +85,10 @@ static void *writer_main(void *arg) {
             if (!s->head) s->tail = NULL;
         }
         pthread_mutex_unlock(&s->mu);
-        if (!c) return NULL;
+        if (!c) {
+            if (s->end) close(s->fd);
+            return NULL;
+        }
 
         size_t off = 0;
         while (off < c->len) {
@@ -119,7 +127,7 @@ static void stream_push(struct stream *s, struct chunk *c) {
         free(c);
         return;
     }
-    if (c->len > STREAM_CREDIT - s->queued) shim_invalid();
+    if (s->finish || c->len > STREAM_CREDIT - s->queued) shim_invalid();
     if (s->tail) s->tail->next = c;
     else s->head = c;
     s->tail = c;
@@ -146,12 +154,12 @@ static void read_data(struct shim_reader *r, struct stream streams[3], const uns
 
 struct control {
     char *type, *id, *path, **argv, **env, *error;
-    int status, signal;
+    int status, signal, fd, bytes, sockets;
     bool never_started, lost;
 };
 
 static struct control parse_control(const char *line, size_t len) {
-    struct control f = {.status = -1};
+    struct control f = {.status = -1, .fd = -1, .bytes = -1, .sockets = -1};
     struct shim_json j = {line, len, 0};
     shim_json_expect(&j, '{');
     bool first = true;
@@ -164,6 +172,9 @@ static struct control parse_control(const char *line, size_t len) {
         else if (!strcmp(key, "argv") && !f.argv) f.argv = shim_json_strings(&j);
         else if (!strcmp(key, "env") && !f.env) f.env = shim_json_strings(&j);
         else if (!strcmp(key, "status") && f.status < 0) f.status = (int)shim_json_uint(&j, 255);
+        else if (!strcmp(key, "fd") && f.fd < 0) f.fd = (int)shim_json_uint(&j, 2);
+        else if (!strcmp(key, "bytes") && f.bytes < 0) f.bytes = (int)shim_json_uint(&j, STREAM_CREDIT);
+        else if (!strcmp(key, "sockets") && f.sockets < 0) f.sockets = (int)shim_json_uint(&j, 7);
         else if (!strcmp(key, "signal") && !f.signal) {
             f.signal = (int)shim_json_uint(&j, 64);
             if (!f.signal) shim_invalid();
@@ -212,15 +223,37 @@ static void start_streams(struct stream streams[3], const char *id, int sock) {
     }
 }
 
+static void finish_stream(struct stream *s, bool end) {
+    pthread_mutex_lock(&s->mu);
+    if (end) s->end = true;
+    s->finish = true;
+    pthread_cond_signal(&s->cond);
+    pthread_mutex_unlock(&s->mu);
+}
+
 static void drain_streams(struct stream streams[3]) {
-    for (int fd = 1; fd <= 2; fd++) {
-        struct stream *s = &streams[fd];
-        pthread_mutex_lock(&s->mu);
-        s->finish = true;
-        pthread_cond_signal(&s->cond);
-        pthread_mutex_unlock(&s->mu);
-    }
+    for (int fd = 1; fd <= 2; fd++) finish_stream(&streams[fd], false);
     for (int fd = 1; fd <= 2; fd++) pthread_join(streams[fd].thread, NULL);
+}
+
+static void send_input(int sock, const char *id, const unsigned char raw_id[16], size_t *credit, bool *ended) {
+    unsigned char data[32768], header[22] = {0};
+    size_t limit = *credit < sizeof(data) ? *credit : sizeof(data);
+    ssize_t count = recv(0, data, limit, MSG_DONTWAIT);
+    if (count < 0 && (errno == EINTR || errno == EAGAIN)) return;
+    if (count <= 0) {
+        *ended = true;
+        send_control(sock, "{\"t\":\"in-end\",\"id\":\"%s\"}\n", id);
+        return;
+    }
+    size_t n = (size_t)count;
+    for (int i = 0; i < 4; i++) header[2 + i] = (unsigned char)(n >> (8 * i));
+    memcpy(header + 6, raw_id, 16);
+    pthread_mutex_lock(&socket_mu);
+    send_bytes(sock, header, sizeof(header));
+    send_bytes(sock, data, n);
+    pthread_mutex_unlock(&socket_mu);
+    *credit -= n;
 }
 
 static void free_strings(char **values) {
@@ -262,17 +295,21 @@ int main(void) {
     struct stream streams[3] = {0};
     struct control spawn = {0}, ended;
     unsigned char id[16];
+    size_t input_credit = 0;
+    bool input_ended = false;
 
     for (;;) {
         bool buffered = reader.pos < reader.end;
         struct pollfd fds[] = {
             {.fd = sock, .events = POLLIN},
             {.fd = spawn.id ? sigpipe[0] : -1, .events = POLLIN},
+            {.fd = input_credit && !input_ended ? 0 : -1, .events = POLLIN},
         };
-        if (poll(fds, 2, buffered ? 0 : -1) < 0) {
+        if (poll(fds, 3, buffered ? 0 : -1) < 0) {
             if (errno == EINTR) continue;
             shim_invalid();
         }
+        if (fds[2].revents) send_input(sock, spawn.id, id, &input_credit, &input_ended);
         if (fds[1].revents & POLLIN) {
             unsigned char signals[64];
             ssize_t n = read(sigpipe[0], signals, sizeof(signals));
@@ -298,8 +335,21 @@ int main(void) {
         if (!strcmp(f.type, "spawn") && !spawn.id && !outcomes && f.path && *f.path && f.argv && f.env &&
             shim_process_id(f.id, id)) {
             spawn = f;
+            if (spawn.sockets < 0) spawn.sockets = 0;
             set_comm(spawn.path);
             start_streams(streams, spawn.id, sock);
+        } else if (!strcmp(f.type, "out-end") && spawn.id && !strcmp(f.id, spawn.id) && f.fd > 0 &&
+                   (spawn.sockets & (1 << f.fd))) {
+            finish_stream(&streams[f.fd], true);
+            free(f.id);
+        } else if (!strcmp(f.type, "credit") && spawn.id && !strcmp(f.id, spawn.id) && f.fd == 0 &&
+                   (spawn.sockets & 1) && f.bytes > 0 && (size_t)f.bytes <= STREAM_CREDIT - input_credit) {
+            input_credit += (size_t)f.bytes;
+            free(f.id);
+        } else if (!strcmp(f.type, "in-end") && spawn.id && !strcmp(f.id, spawn.id) && (spawn.sockets & 1)) {
+            input_ended = true;
+            close(0);
+            free(f.id);
         } else if (!strcmp(f.type, "exit") && !has_exec && outcomes == 1) {
             if (!spawn.id) {
                 if (f.error) dprintf(2, "fabric-span: stub: %s\n", f.error);

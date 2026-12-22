@@ -9,7 +9,7 @@ import (
 	"unsafe"
 )
 
-// All static credential starts on ARM64 share the same sealed executable for the member's lifetime.
+// All static credential starts share the same sealed executable for the member's lifetime.
 var startShimFile = sync.OnceValues(func() (*os.File, error) {
 	const (
 		mfdCloexec      = 1

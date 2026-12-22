@@ -1,13 +1,14 @@
 //go:build linux && spanproof
 
 // The proof build adds test-only roles to the agent: a hub that starts members of a shipped agent in this guest, and
-// two callers. The shipped binary is built without the spanproof tag and has none of them.
+// its callers. The shipped binary is built without the spanproof tag and has none of them.
 package main
 
 import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -40,7 +41,7 @@ func forwardProofStdin(to *outbox[Frame], allow *allowance, rootID string) {
 
 func init() {
 	proofCommands = map[string]func([]string) int{"hub-local": runHubLocal, "wait-status": runWaitStatus,
-		"spawn-loop": runSpawnLoop, "listen-unix": runListenUnix}
+		"spawn-loop": runSpawnLoop, "listen-unix": runListenUnix, "socket-stdin": runSocketStdin}
 }
 
 func runListenUnix(args []string) int {
@@ -57,6 +58,68 @@ func runListenUnix(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// runSocketStdin starts a child whose stdin is one end of a socketpair, as Node does. The child writes to that stdin
+// before it reads it to the end, and each side reports what reached it.
+func runSocketStdin(args []string) int {
+	if len(args) == 1 && args[0] == "child" {
+		var written int
+		var failure error
+		syscall.SetNonblock(0, true)
+		for buf := make([]byte, 64<<10); failure == nil && written < 4<<20; {
+			var n int
+			n, failure = syscall.Write(0, buf)
+			written += max(n, 0)
+		}
+		syscall.SetNonblock(0, false)
+		read, err := io.Copy(io.Discard, os.Stdin)
+		fmt.Printf("child wrote=%d error=%v read=%d end=%v\n", written, failure, read, err)
+		return 0
+	}
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	theirs := os.NewFile(uintptr(pair[1]), "stdin")
+	child := exec.Command("/proc/self/exe", "socket-stdin", "child")
+	child.Env = append(os.Environ(), "FABRIC_SPAN="+args[0])
+	child.Stdin, child.Stdout, child.Stderr = theirs, os.Stdout, os.Stderr
+	if err := child.Start(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	theirs.Close()
+	received := make(chan int64)
+	go func() {
+		n, _ := io.Copy(io.Discard, fdReader(pair[0]))
+		received <- n
+	}()
+	sent := 0
+	for buf := make([]byte, 64<<10); sent < 8<<20; {
+		n, err := syscall.Write(pair[0], buf)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "parent write:", err)
+			break
+		}
+		sent += n
+	}
+	syscall.Shutdown(pair[0], syscall.SHUT_WR)
+	err = child.Wait()
+	fmt.Printf("parent sent=%d received=%d exit=%v\n", sent, <-received, err)
+	return 0
+}
+
+// fdReader reads a blocking descriptor.
+type fdReader int
+
+func (fd fdReader) Read(b []byte) (int, error) {
+	n, err := syscall.Read(int(fd), b)
+	if err == nil && n == 0 {
+		err = io.EOF
+	}
+	return max(n, 0), err
 }
 
 // hubMember is one member process started by hub-local and the frames queued for it.
@@ -171,11 +234,21 @@ func runHubLocal(args []string) int {
 				case Credit:
 					if v.ID == rootID {
 						rootStdin.grant(v.Bytes)
+					} else if v.FD == 0 && hm != members[0] {
+						members[0].to.push(f)
 					} else {
 						toOwner(f)
 					}
-				case Signal, Closed:
+				case InEnd:
+					if hm == members[0] {
+						toOwner(f)
+					} else {
+						members[0].to.push(f)
+					}
+				case In, Signal, Closed:
 					toOwner(f)
+				case OutEnd:
+					members[0].to.push(f)
 				case Out:
 					if v.ID == rootID {
 						out := os.Stdout

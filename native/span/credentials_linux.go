@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -165,7 +164,7 @@ func startAs(file string, s Spawn, files []*os.File, sys *syscall.SysProcAttr, f
 }
 
 func useStaticStartShim() bool {
-	return runtime.GOARCH == "arm64" && len(shimStartBytes) >= 64
+	return len(shimStartBytes) >= 64
 }
 
 // runStart is the child of startAs: it applies the spawn's limits, umask and credentials, in that order so that

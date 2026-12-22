@@ -60,7 +60,7 @@ def await_reply(reader, kind, fd=None, value=None):
 
 
 @contextmanager
-def running_stub(*, wrapped=False, stdout=None, stderr=None, stack=None, preexec=None, env=None, pass_fds=()):
+def running_stub(*, wrapped=False, stdin=None, stdout=None, stderr=None, stack=None, preexec=None, env=None, pass_fds=()):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
         server.bind("\0fabric-span.stub")
         server.listen()
@@ -72,7 +72,7 @@ def running_stub(*, wrapped=False, stdout=None, stderr=None, stack=None, preexec
                 preexec()
 
         stub = args.wrapped_stub if wrapped else args.stub
-        with subprocess.Popen([stub], stdout=stdout, stderr=stderr, pass_fds=pass_fds,
+        with subprocess.Popen([stub], stdin=stdin, stdout=stdout, stderr=stderr, pass_fds=pass_fds,
                               preexec_fn=child_options, env=os.environ | (env or {})) as child:
             try:
                 pidfd = os.pidfd_open(child.pid)
@@ -105,6 +105,34 @@ def test_drain_queue():
             await_reply(reader, "credit", 1, len(payload))
         stdout.seek(0)
         assert stdout.read() == payload * 8
+
+
+def test_socket_stdio_credit_and_eof():
+    caller_in, stub_in = socket.socketpair()
+    caller_out, stub_out = socket.socketpair()
+    with caller_in, stub_in, caller_out, stub_out:
+        caller_out.settimeout(5)
+        with running_stub(stdin=stub_in, stdout=stub_out) as (child, conn, reader):
+            conn.settimeout(5)
+            conn.sendall(line(spawn(stdin="stream", sockets=3)))
+            caller_in.sendall(b"abc")
+            caller_in.shutdown(socket.SHUT_WR)
+            assert not select.select([conn], [], [], 0.05)[0], "sent input without credit"
+            conn.sendall(line(dict(t="credit", id=PROCESS, fd=0, bytes=2)))
+            first = output(0, b"ab")
+            assert reader.read(len(first)) == first
+            conn.sendall(line(dict(t="credit", id=PROCESS, fd=0, bytes=2)))
+            last = output(0, b"c")
+            assert reader.read(len(last)) == last
+            await_reply(reader, "in-end")
+            conn.sendall(output(1, b"hello") + line(dict(t="out-end", id=PROCESS, fd=1)))
+            await_reply(reader, "credit", 1, 5)
+            assert caller_out.recv(5, socket.MSG_WAITALL) == b"hello"
+            assert not select.select([caller_out], [], [], 0.05)[0], "another holder keeps stdout open"
+            stub_out.close()
+            assert caller_out.recv(1) == b""
+            assert child.poll() is None, "descriptor EOF waited for process exit"
+            finish(child, conn)
 
 
 def fill_pipe():
