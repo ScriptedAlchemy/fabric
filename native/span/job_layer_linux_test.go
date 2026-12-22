@@ -1,10 +1,17 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -138,5 +145,151 @@ func TestStoreKeepsRecentLayersWithinItsBudget(t *testing.T) {
 	}
 	if got := left("keys") + " " + left("blobs"); got != "1235 abdf" {
 		t.Errorf("kept %s, want 1235 abdf", got)
+	}
+}
+
+func TestAnAlteredLayerStaysInItsDirectory(t *testing.T) {
+	uid, gid := os.Getuid(), os.Getgid()
+	outside := t.TempDir()
+	entry := func(kind byte, name, link string) *tar.Header {
+		return &tar.Header{Typeflag: kind, Name: name, Linkname: link, Mode: 0o4755, Uid: uid, Gid: gid, Format: tar.FormatPAX}
+	}
+	for what, headers := range map[string][]*tar.Header{
+		"a file below a link":      {entry(tar.TypeSymlink, "out", outside), entry(tar.TypeReg, "out/planted", "")},
+		"a file over a link":       {entry(tar.TypeSymlink, "planted", filepath.Join(outside, "planted")), entry(tar.TypeReg, "planted", "")},
+		"a directory over a link":  {entry(tar.TypeSymlink, "out", outside), entry(tar.TypeDir, "out", ""), entry(tar.TypeReg, "out/planted", "")},
+		"a relative link":          {entry(tar.TypeDir, "a", ""), entry(tar.TypeSymlink, "a/out", "../../"+filepath.Base(outside)), entry(tar.TypeReg, "a/out/planted", "")},
+		"a hard link below a link": {entry(tar.TypeReg, "file", ""), entry(tar.TypeSymlink, "out", outside), entry(tar.TypeLink, "out/planted", "file")},
+	} {
+		var archive bytes.Buffer
+		out := tar.NewWriter(&archive)
+		for _, header := range append([]*tar.Header{entry(tar.TypeDir, ".", "")}, headers...) {
+			if err := out.WriteHeader(header); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out.Close()
+		tree := filepath.Join(filepath.Dir(outside), "tree")
+		if err := os.Mkdir(tree, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := readLayer(&archive, tree); err == nil {
+			t.Errorf("%s was unpacked", what)
+		}
+		if left, _ := os.ReadDir(outside); len(left) != 0 {
+			t.Errorf("%s left %s outside", what, left[0].Name())
+			os.Remove(filepath.Join(outside, left[0].Name()))
+		}
+		os.RemoveAll(tree)
+	}
+}
+
+func TestALayerKeepsItsAttributesModesAndLinks(t *testing.T) {
+	from, to := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(from, "a/b"), 0o751)
+	file := filepath.Join(from, "a/b/file")
+	for _, err := range []error{os.WriteFile(file, []byte("text"), 0o644), os.Chmod(file, 0o755|os.ModeSetuid), os.Link(file, filepath.Join(from, "link")),
+		syscall.Mkfifo(filepath.Join(from, "a/fifo"), 0o640), os.Symlink("b/file", filepath.Join(from, "a/symlink"))} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := []string{"user.plain", "user.with=sign", "user.%3D"}
+	for _, name := range names {
+		if err := syscall.Setxattr(file, name, []byte(name), 0); errors.Is(err, syscall.ENOTSUP) {
+			names = nil
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var archive bytes.Buffer
+	if err := writeLayer(&archive, from); err != nil {
+		t.Fatal(err)
+	}
+	if err := readLayer(&archive, to); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"a", "a/b/file", "a/fifo", "a/symlink"} {
+		was, _ := os.Lstat(filepath.Join(from, path))
+		is, err := os.Lstat(filepath.Join(to, path))
+		if err != nil || is.Mode() != was.Mode() || path != "a/symlink" && !is.ModTime().Equal(was.ModTime()) {
+			t.Errorf("%s: got %v, want %v, error %v", path, is, was, err)
+		}
+	}
+	one, _ := os.Stat(filepath.Join(to, "a/b/file"))
+	if other, err := os.Stat(filepath.Join(to, "link")); err != nil || !os.SameFile(one, other) {
+		t.Error("the hard link is gone")
+	}
+	for _, name := range names {
+		value := make([]byte, 64)
+		if n, err := syscall.Getxattr(filepath.Join(to, "a/b/file"), name, value); err != nil || string(value[:n]) != name {
+			t.Errorf("attribute %s: %q, %v", name, value[:max(n, 0)], err)
+		}
+	}
+	if names == nil {
+		t.Log("this filesystem has no user attributes")
+	}
+}
+
+func TestAKilledLaunchersCopyGoesAndARunningOnesStays(t *testing.T) {
+	local := t.TempDir()
+	for _, name := range []string{"killed.new/deep", "killed.gone", "running.new", "done"} {
+		if err := os.MkdirAll(filepath.Join(local, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held, err := lockFile(filepath.Join(local, "running.lock"), syscall.LOCK_EX, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	makeRoom(local)
+	for name, kept := range map[string]bool{"killed.new": false, "killed.gone": false, "running.new": true, "done": true} {
+		if _, err := os.Stat(filepath.Join(local, name)); (err == nil) != kept {
+			t.Errorf("%s kept %t, want %t", name, err == nil, kept)
+		}
+	}
+}
+
+func TestJobsThatWaitedShareOneFailureAndTheNextTriesAgain(t *testing.T) {
+	project := writeProject(t, map[string]string{"setup": "s"})
+	spec := layerSpec{Store: t.TempDir(), Base: "b", Project: project, Script: "setup"}
+	local := filepath.Join(t.TempDir(), "layers")
+	var runs atomic.Int32
+	release := make(chan struct{})
+	run := func([]setupFile, io.Writer) (string, func(), error) {
+		runs.Add(1)
+		<-release
+		return "", nil, errors.New("no space left on device")
+	}
+	// Even the note of a failure finds no room in a full store.
+	files, err := readSetup(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(spec.Store, "failed", layerKey(spec.Base, files), "in the way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var started, ended sync.WaitGroup
+	for range 3 {
+		started.Add(1)
+		ended.Go(func() {
+			started.Done()
+			if _, _, err := useLayer(spec, local, run); err == nil {
+				t.Error("a job started without its layer")
+			}
+		})
+	}
+	started.Wait()
+	time.Sleep(time.Second) // The others wait for the first one's lock by now.
+	close(release)
+	ended.Wait()
+	if got := runs.Load(); got != 1 {
+		t.Errorf("three jobs ran the setup %d times", got)
+	}
+	useLayer(spec, local, run)
+	if got := runs.Load(); got != 2 {
+		t.Errorf("the next job left the setup at %d runs, want 2", got)
 	}
 }

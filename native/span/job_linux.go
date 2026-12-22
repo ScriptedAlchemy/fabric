@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -267,6 +268,11 @@ func jobKeeper(spec jobSpec) int {
 
 // initCommand is the job's first process, in namespaces of its own.
 func initCommand(spec jobSpec, ids jobIDs) *exec.Cmd {
+	// The job can read this command line, and where its layer is kept is none of its business.
+	spec.Layer = layerSpec{}
+	if spec.Tree != "" {
+		spec.Tree = "layer"
+	}
 	child := exec.Command("/proc/self/exe")
 	child.Args = jobStageArgs("init", spec)
 	child.SysProcAttr = ids.namespace(syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWIPC)
@@ -387,7 +393,7 @@ func prepareJob(spec jobSpec, cred *syscall.Credential, ids jobIDs) error {
 		return err
 	}
 	at := func(name string) string { return filepath.Join(spec.Dir, name) }
-	for _, name := range []string{"raw", "image", "store", "store/upper", "store/work", "root", "sys", "binds", "layer"} {
+	for _, name := range []string{"raw", "image", "store", "store/upper", "store/work", "root", "sys", "proc", "binds", "layer"} {
 		if err := os.Mkdir(at(name), 0o755); err != nil {
 			return err
 		}
@@ -585,6 +591,10 @@ func jobInit(spec jobSpec) int {
 		loadEnvironment()
 	}
 	if spec.Setup {
+		// The launcher is spared when memory runs out. The setup is not.
+		if err := os.WriteFile("/proc/self/oom_score_adj", []byte("0"), 0); err != nil {
+			return jobFailed(fmt.Errorf("let the setup run out of memory: %w", err))
+		}
 		// Whatever the job that asked for the setup had open stays with that job.
 		const closeRange, closeOnExec = 436, 4
 		if _, _, errno := syscall.RawSyscall(closeRange, 3, uintptr(^uint32(0)), closeOnExec); errno != 0 {
@@ -616,86 +626,147 @@ func jobInit(spec jobSpec) int {
 // jobDevices are the device nodes a job sees. The guest's disks are not among them.
 var jobDevices = []string{"null", "zero", "full", "random", "urandom", "tty", "fuse"}
 
-// enterJobRoot completes the job's root and makes it the only thing this mount namespace shows.
+// enterJobRoot makes the job's root the only thing this mount namespace shows, then completes it. A project's setup may
+// have put links anywhere in it, so no path in the root is used before it is the only root there is.
 func enterJobRoot(spec jobSpec) error {
-	root := filepath.Join(spec.Dir, "root")
-	// Mounts that came from the guest's namespace are locked. A bind of the root on itself can be entered.
-	if err := syscall.Mount(root, root, "", syscall.MS_BIND|syscall.MS_REC, ""); err != nil {
-		return fmt.Errorf("bind the job's root: %w", err)
-	}
-	at := func(path string) string { return filepath.Join(root, path) }
-	for _, dir := range []string{"/proc", "/dev", "/run"} {
-		if err := os.MkdirAll(at(dir), 0o755); err != nil {
-			return err
-		}
-	}
+	at := func(name string) string { return filepath.Join(spec.Dir, name) }
 	const quiet = syscall.MS_NOSUID | syscall.MS_NOEXEC
-	if err := syscall.Mount("proc", at("/proc"), "proc", quiet|syscall.MS_NODEV, ""); err != nil {
+	// The kernel allows a new /proc only while the guest's is still visible.
+	if err := syscall.Mount("proc", at("proc"), "proc", quiet|syscall.MS_NODEV, ""); err != nil {
 		return fmt.Errorf("mount /proc: %w", err)
 	}
-	if err := syscall.Mount("tmpfs", at("/dev"), "tmpfs", quiet, "mode=755"); err != nil {
-		return fmt.Errorf("mount /dev: %w", err)
+	type mount struct {
+		tree, target string
+		held         int
+		directory    bool
 	}
+	// Read-only sources stay read-only: this namespace cannot lift what the guest's root set.
+	mounts := []mount{{tree: at("proc"), target: "/proc"}, {tree: at("sys"), target: "/sys"}}
+	for i, dir := range append([]string{"/tmp", "/var/tmp"}, spec.Disks...) {
+		mounts = append(mounts, mount{tree: at("store/disk" + strconv.Itoa(i)), target: dir})
+	}
+	for i, bind := range spec.Binds {
+		mounts = append(mounts, mount{tree: at("binds/" + strconv.Itoa(i)), target: bind.Target})
+	}
+	var devices []mount
 	for _, name := range jobDevices {
-		if _, err := os.Stat("/dev/" + name); errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err := bindJobPath("/dev/"+name, at("/dev/"+name), false); err != nil {
-			return err
+		if _, err := os.Stat("/dev/" + name); !errors.Is(err, os.ErrNotExist) {
+			devices = append(devices, mount{tree: "/dev/" + name, target: "/dev/" + name})
 		}
 	}
-	for name, target := range map[string]string{"fd": "/proc/self/fd", "stdin": "fd/0", "stdout": "fd/1", "stderr": "fd/2", "ptmx": "pts/ptmx"} {
-		if err := os.Symlink(target, at("/dev/"+name)); err != nil {
-			return err
+	hold := func(mounts []mount) error {
+		for i, m := range mounts {
+			info, err := os.Stat(m.tree)
+			if err != nil {
+				return err
+			}
+			mounts[i].directory = info.IsDir()
+			if mounts[i].held, err = openTree(m.tree, atRecursive); err != nil {
+				return fmt.Errorf("hold %s: %w", m.tree, err)
+			}
 		}
+		return nil
 	}
-	for dir, mount := range map[string][2]string{"/dev/pts": {"devpts", "newinstance,ptmxmode=0666,mode=0620"}, "/dev/shm": {"tmpfs", "mode=1777"}} {
-		if err := os.Mkdir(at(dir), 0o755); err != nil {
-			return err
-		}
-		if err := syscall.Mount(mount[0], at(dir), mount[0], quiet, mount[1]); err != nil {
-			return fmt.Errorf("mount %s: %w", dir, err)
+	if err := errors.Join(hold(mounts), hold(devices)); err != nil {
+		return err
+	}
+	// The guest's resolver and hosts are not in its image.
+	texts := map[string][]byte{}
+	for _, path := range []string{"/etc/resolv.conf", "/etc/hosts"} {
+		if text, err := os.ReadFile(path); err == nil {
+			texts[path] = text
 		}
 	}
 	// Programs take this for the machine's identity. The image has none, and the boot ID names this guest.
 	if id, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
-		if err := os.WriteFile(at("/etc/machine-id"), []byte(strings.ReplaceAll(string(id), "-", "")), 0o444); err != nil {
-			return err
-		}
+		texts["/etc/machine-id"] = []byte(strings.ReplaceAll(string(id), "-", ""))
 	}
-	// The guest's resolver and hosts are not in its image.
-	for _, path := range []string{"/etc/resolv.conf", "/etc/hosts"} {
-		if text, err := os.ReadFile(path); err == nil {
-			if err := os.WriteFile(at(path), text, 0o644); err != nil {
-				return err
-			}
-		}
+
+	root := at("root")
+	// Mounts that came from the guest's namespace are locked. A bind of the root on itself can be entered.
+	if err := syscall.Mount(root, root, "", syscall.MS_BIND|syscall.MS_REC, ""); err != nil {
+		return fmt.Errorf("bind the job's root: %w", err)
 	}
-	type step struct{ source, target string }
-	steps := []step{{"sys", "/sys"}}
-	for i, dir := range append([]string{"/tmp", "/var/tmp"}, spec.Disks...) {
-		steps = append(steps, step{"store/disk" + strconv.Itoa(i), dir})
-	}
-	for i, bind := range spec.Binds {
-		steps = append(steps, step{"binds/" + strconv.Itoa(i), bind.Target})
-	}
-	for _, s := range steps {
-		// Read-only sources stay read-only: this namespace cannot lift what the guest's root set.
-		if err := bindJobPath(filepath.Join(spec.Dir, s.source), at(s.target), false); err != nil {
-			return err
-		}
-	}
-	// The old root goes with every mount that is not under the new one.
 	if err := os.Chdir(root); err != nil {
 		return err
 	}
 	if err := syscall.PivotRoot(".", "."); err != nil {
 		return fmt.Errorf("enter the job's root: %w", err)
 	}
+	// The old root goes with every mount that is not under the new one.
 	if err := syscall.Unmount(".", syscall.MNT_DETACH); err != nil {
 		return fmt.Errorf("leave the guest's root: %w", err)
 	}
-	return os.Chdir("/")
+	if err := os.Chdir("/"); err != nil {
+		return err
+	}
+
+	place := func(mounts []mount) error {
+		for _, m := range mounts {
+			if err := makeMountPoint(m.target, m.directory); err != nil {
+				return err
+			}
+			err := moveMount(m.held, m.target)
+			syscall.Close(m.held)
+			if err != nil {
+				return fmt.Errorf("mount %s: %w", m.target, err)
+			}
+		}
+		return nil
+	}
+	for _, dir := range []string{"/dev", "/run", "/etc"} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	if err := syscall.Mount("tmpfs", "/dev", "tmpfs", quiet, "mode=755"); err != nil {
+		return fmt.Errorf("mount /dev: %w", err)
+	}
+	if err := place(devices); err != nil {
+		return err
+	}
+	for name, target := range map[string]string{"fd": "/proc/self/fd", "stdin": "fd/0", "stdout": "fd/1", "stderr": "fd/2", "ptmx": "pts/ptmx"} {
+		if err := os.Symlink(target, "/dev/"+name); err != nil {
+			return err
+		}
+	}
+	for dir, mount := range map[string][2]string{"/dev/pts": {"devpts", "newinstance,ptmxmode=0666,mode=0620"}, "/dev/shm": {"tmpfs", "mode=1777"}} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			return err
+		}
+		if err := syscall.Mount(mount[0], dir, mount[0], quiet, mount[1]); err != nil {
+			return fmt.Errorf("mount %s: %w", dir, err)
+		}
+	}
+	for path, text := range texts {
+		mode := fs.FileMode(0o644)
+		if path == "/etc/machine-id" {
+			mode = 0o444
+		}
+		// Whatever is there is replaced, never opened: a FIFO would hold the job up.
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := os.WriteFile(path, text, mode); err != nil {
+			return err
+		}
+	}
+	return place(mounts)
+}
+
+// makeMountPoint creates what a mount at target needs there.
+func makeMountPoint(target string, directory bool) error {
+	if directory {
+		return os.MkdirAll(target, 0o755)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(target, os.O_CREATE|os.O_RDONLY|syscall.O_NONBLOCK, 0o644)
+	if err != nil {
+		return err
+	}
+	return file.Close()
 }
 
 // bindJobPath shows source, with everything mounted below it, at target, which it creates.
@@ -704,15 +775,7 @@ func bindJobPath(source, target string, readOnly bool) error {
 	if err != nil {
 		return err
 	}
-	if info.IsDir() {
-		err = os.MkdirAll(target, 0o755)
-	} else if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
-		var file *os.File
-		if file, err = os.OpenFile(target, os.O_CREATE|os.O_RDONLY, 0o644); err == nil {
-			file.Close()
-		}
-	}
-	if err != nil {
+	if err := makeMountPoint(target, info.IsDir()); err != nil {
 		return err
 	}
 	if err := syscall.Mount(source, target, "", syscall.MS_BIND|syscall.MS_REC, ""); err != nil {
@@ -729,10 +792,11 @@ func bindJobPath(source, target string, readOnly bool) error {
 
 // Newer mount calls the syscall package does not have. Their numbers are the same on every architecture.
 const (
-	sysOpenTree, sysMoveMount, sysMountSetattr = 428, 429, 442
-	atCwd, atRecursive, atEmptyPath            = -100, 0x8000, 0x1000
-	openTreeClone, moveMountFromEmptyPath      = 1, 4
-	mountReadOnly, mountIDMap                  = 1, 0x100000
+	sysOpenTree, sysMoveMount, sysMountSetattr  = 428, 429, 442
+	atCwd, atRecursive, atEmptyPath             = -100, 0x8000, 0x1000
+	openTreeClone                               = 1
+	moveMountFromEmptyPath, moveMountToSymlinks = 4, 0x10
+	mountReadOnly, mountIDMap                   = 1, 0x100000
 )
 
 type mountAttributes struct{ set, clear, propagation, userNamespace uint64 }
@@ -749,30 +813,45 @@ func setMountAttributes(dir int, path string, flags uintptr, attributes mountAtt
 	return nil
 }
 
-// mountWithIDs mounts source at target with its owners shifted into the user namespace.
-func mountWithIDs(source, target string, namespace *os.File) error {
-	from, err := syscall.BytePtrFromString(source)
+// openTree holds a copy of the mount at path, which no path leads to until moveMount places it.
+func openTree(path string, flags uintptr) (int, error) {
+	name, err := syscall.BytePtrFromString(path)
 	if err != nil {
-		return err
-	}
-	to, err := syscall.BytePtrFromString(target)
-	if err != nil {
-		return err
+		return -1, err
 	}
 	cwd := atCwd
-	tree, _, errno := syscall.Syscall(sysOpenTree, uintptr(cwd), uintptr(unsafe.Pointer(from)), openTreeClone|syscall.O_CLOEXEC)
+	tree, _, errno := syscall.Syscall(sysOpenTree, uintptr(cwd), uintptr(unsafe.Pointer(name)), openTreeClone|syscall.O_CLOEXEC|flags)
 	if errno != 0 {
-		return errno
+		return -1, errno
 	}
-	defer syscall.Close(int(tree))
-	if err := setMountAttributes(int(tree), "", atEmptyPath, mountAttributes{set: mountIDMap, userNamespace: uint64(namespace.Fd())}); err != nil {
+	return int(tree), nil
+}
+
+func moveMount(tree int, target string) error {
+	name, err := syscall.BytePtrFromString(target)
+	if err != nil {
 		return err
 	}
 	var empty byte
-	if _, _, errno := syscall.Syscall6(sysMoveMount, tree, uintptr(unsafe.Pointer(&empty)), uintptr(cwd), uintptr(unsafe.Pointer(to)), moveMountFromEmptyPath, 0); errno != 0 {
+	cwd := atCwd
+	if _, _, errno := syscall.Syscall6(sysMoveMount, uintptr(tree), uintptr(unsafe.Pointer(&empty)), uintptr(cwd), uintptr(unsafe.Pointer(name)),
+		moveMountFromEmptyPath|moveMountToSymlinks, 0); errno != 0 {
 		return errno
 	}
 	return nil
+}
+
+// mountWithIDs mounts source at target with its owners shifted into the user namespace.
+func mountWithIDs(source, target string, namespace *os.File) error {
+	tree, err := openTree(source, 0)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(tree)
+	if err := setMountAttributes(tree, "", atEmptyPath, mountAttributes{set: mountIDMap, userNamespace: uint64(namespace.Fd())}); err != nil {
+		return err
+	}
+	return moveMount(tree, target)
 }
 
 // runJobCommand runs the launcher or the stage of it that os.Args names.
