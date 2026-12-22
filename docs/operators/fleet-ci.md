@@ -56,7 +56,7 @@ The coordinator publishes the two free counts and the time of the oldest positiv
    }
    ```
 
-4. Build on a trusted machine with Go 1.27.4 or later. Use `GOARCH=amd64` for an x64 submitter.
+4. Build on a trusted machine with Go 1.27.5 or later. Use `GOARCH=amd64` for an x64 submitter.
 
    ```sh
    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go -C scripts/fleet-ci/coordinator build -trimpath -mod=readonly -o "$PWD/fabric-ci-coordinator" .

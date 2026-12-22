@@ -149,7 +149,7 @@ test("every CI job fetches its Go modules with retries before a step can need th
     assert.ok(download >= 0 && download < Math.min(...needs(body)), name);
   }
   // The coordinator pins a toolchain, which Go also downloads.
-  assert.match(jobs.checks, /go-download\.mjs native\/bazel native\/vz\/network scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.4\n/);
+  assert.match(jobs.checks, /go-download\.mjs native\/bazel native\/vz\/network scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.5\n/);
 });
 
 test("a pull request keeps its checked guest images in the cache and uploads none", () => {
@@ -637,7 +637,7 @@ test("PR checks keep independent failure results and recheck the smoke labels af
   assert.match(workflow, /needs\.route\.outputs\.checks \|\| 'ubuntu-26\.04'/);
   assert.match(workflow, /needs\.route\.outputs\.helpers \|\| 'ubuntu-26\.04-arm'/);
   assert.match(workflow, /MAIN_FLEET: .*github\.event_name == 'push' .*github\.event_name == 'workflow_dispatch'.*refs\/heads\/main/);
-  assert.match(workflow, /working-directory: scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.4\n +run: go test -mod=readonly -race/);
+  assert.match(workflow, /working-directory: scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.5\n +run: go test -mod=readonly -race/);
   assert.match(fleet, /needs\.route\.outputs\.fleet \|\| 'ubuntu-24\.04-arm'/);
 });
 
