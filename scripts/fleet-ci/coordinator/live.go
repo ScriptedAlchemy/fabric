@@ -511,7 +511,7 @@ func (d *dispatcher) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSet
 	}
 	d.max(everyJob)
 	if msg != nil {
-		if ids := availableJobs(msg, everyJob); len(ids) > 0 {
+		if ids := availableJobs(msg); len(ids) > 0 {
 			acquireCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 			_, err := d.session.AcquireJobs(acquireCtx, ids)
 			cancel()
@@ -623,7 +623,7 @@ func live(ctx context.Context, configPath, dir string) error {
 			}
 		})
 		pools = append(pools, d)
-		f := follower{pool: p, repo: c.Repository, owner: owner, every: liveTick, now: d.now, scaler: d,
+		f := follower{pool: p, repo: c.Repository, owner: owner, scaler: d,
 			attach: func(client *scaleset.Client, session listener.Client, max func(int)) {
 				d.client, d.session, d.max = client, session, max
 			},
@@ -644,7 +644,7 @@ func live(ctx context.Context, configPath, dir string) error {
 		if stopping {
 			publishCtx = context.WithoutCancel(ctx)
 		}
-		if err := publish(publishCtx, c.Repository, liveVariable, signal); err != nil {
+		if err := publish(publishCtx, c.Repository, signal); err != nil {
 			return err
 		}
 		last = signal.Up
