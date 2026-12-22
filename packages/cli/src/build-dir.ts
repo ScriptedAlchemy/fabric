@@ -4,14 +4,29 @@ import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { nativeImageDirectory } from "@fabric/guest/native-image";
 
-// This module runs as src/build-dir.ts in a checkout and as dist/src/build-dir.js
-// from an installed tarball, so the package root is the nearest package.json.
-let packageRoot = dirname(fileURLToPath(import.meta.url));
-while (!existsSync(join(packageRoot, "package.json"))) {
-  const parent = dirname(packageRoot);
-  if (parent === packageRoot) throw new Error("@fabric/cli has no package.json above its modules");
-  packageRoot = parent;
+function cliPackage(directory: string) {
+  try { return (JSON.parse(readFileSync(join(directory, "package.json"), "utf8")) as { name?: unknown }).name === "@fabric/cli"; }
+  catch { return false; }
 }
+
+// This module runs as src/build-dir.ts in a checkout, as dist/src/build-dir.js from an installed tarball, and bundled
+// into the Node remote: dist/node in a checkout or remote/node in an installed CLI. The remote has other package.json
+// files above it, so the package root is the nearest directory whose package.json names @fabric/cli, or the
+// checkout's packages/cli above a checkout's remote.
+export function findPackageRoot(start: string) {
+  let nearest: string | undefined;
+  for (let directory = start; ; directory = dirname(directory)) {
+    if (cliPackage(directory)) return directory;
+    if (cliPackage(join(directory, "packages/cli"))) return join(directory, "packages/cli");
+    if (nearest === undefined && existsSync(join(directory, "package.json"))) nearest = directory;
+    if (dirname(directory) === directory) break;
+  }
+  // A remote served from a separate build directory has no CLI package above it.
+  if (nearest !== undefined) return nearest;
+  throw new Error("@fabric/cli has no package.json above its modules");
+}
+
+const packageRoot = findPackageRoot(dirname(fileURLToPath(import.meta.url)));
 
 const packagedRemote = join(packageRoot, "remote/node");
 
@@ -23,6 +38,7 @@ export const checkoutRoot = resolve(packageRoot, "../..");
 const base = installed ? process.cwd() : checkoutRoot;
 
 export const mainModule = join(packageRoot, "dist/cli/main.mjs");
+export const sessionHostModule = join(packageRoot, "dist/session/host.mjs");
 
 export const { version } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };
 

@@ -4,8 +4,8 @@ import type { SpanCommandResult, SpanRunOptions } from "@fabric/client/span-run"
 import { parseGuestPlatform, parseMount } from "@fabric/contract";
 import type { GuestNetwork } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { openFleet, prepareFleetGuest, selectDirectNetworkingProviders, spanGuest } from "./fleet.ts";
-import { openFleetSpan, prepareSpanMembers, selectSpanProviders, spanRootFits } from "./span.ts";
+import { openFleet, prepareFleetGuest, spanGuest } from "./fleet.ts";
+import { openFleetSpan, prepareSpanMembers, selectSpanAdmission, selectSpanProviders, spanRootFits, type SpanWorkspace } from "./span.ts";
 import { assertMembersBoot } from "./placement.ts";
 import type { SpanScratchOwner } from "./span-scratch.ts";
 import { guestAdmissionMs } from "./usage.ts";
@@ -19,6 +19,8 @@ export interface OpenSpanOptions {
   cpus?: number;
   /** Guest RAM of each member. At most 2048 MiB, or the smallest provider limit, when absent. */
   memoryMiB?: number;
+  /** Size each native guest from its provider's available CPU and RAM. */
+  resources?: "available";
   backend?: "wasm" | "native-vm";
   network?: GuestNetwork;
   /** A local Docker image reference to boot every member from. Native VM members only. */
@@ -49,6 +51,8 @@ export interface OpenSpanOptions {
 /** A span whose members stay booted until it closes. Commands run one at a time in the origin member. */
 export interface OpenSpan {
   readonly members: readonly SpanMember[];
+  /** Session-owned storage and a sidecar runner used by the SDK. */
+  readonly workspace?: SpanWorkspace & { runHost(command: string, args: readonly string[], options: SpanRunOptions): Promise<SpanCommandResult> };
   /** Settles after the members stop and their resources are released, including on provider loss. */
   ended(): Promise<void>;
   run(command: string, args?: readonly string[], options?: SpanRunOptions): Promise<SpanCommandResult>;
@@ -60,7 +64,7 @@ export interface OpenSpan {
 /** Start one guest per provider with this machine's enrollment and connect them as one span. */
 export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: SpanScratchOwner): Promise<OpenSpan> {
   const { providers: names, origin: originName, cpus, memoryMiB, backend, image, root, platform, mounts = [], home,
-    onDiagnostic, agent, assetBase, network } = options;
+    onDiagnostic, agent, assetBase, network, resources } = options;
   if (network !== undefined && network !== "direct" && network !== "isolated") throw new TypeError("network must be isolated or direct.");
   if (backend !== undefined && backend !== "wasm" && backend !== "native-vm") throw new TypeError("backend must be wasm or native-vm.");
   if (image !== undefined && root !== undefined) throw new TypeError("Pass an image or a root, not both.");
@@ -68,6 +72,9 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
   const deadlineAt = performance.now() + (options.deadlineMs ?? guestAdmissionMs(native));
   if (native && backend === "wasm") throw new TypeError("A span with an image or a root needs native-vm.");
   const pinned = native ? "native-vm" : backend;
+  if (resources !== undefined && resources !== "available") throw new TypeError("resources must be available.");
+  if (resources && (cpus !== undefined || memoryMiB !== undefined)) throw new TypeError("Use resources: available without cpus or memoryMiB.");
+  if (resources && pinned !== "native-vm") throw new TypeError("resources: available needs a native-vm backend, image or root.");
   const architecture = platform === undefined ? undefined : parseGuestPlatform(platform);
   if (architecture && !native) throw new TypeError("platform selects the platform of an image or a root.");
   if (architecture && !architecture.ok) throw new TypeError("platform must be linux/ARCH, such as linux/arm64.");
@@ -85,18 +92,18 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
   const start = async () => {
     await using fleet = await openFleet({ ...(home !== undefined && { home }), signal, ...(assetBase && { assetBase }), roots: native, rootDeadline: deadlineAt });
     const initial = await selectSpanProviders(fleet, names, explicit, signal);
-    // A Span has one member per selected provider. Direct mode must not silently shrink that membership.
-    const selected = selectDirectNetworkingProviders(initial, network, true,
-      names?.length ? `span provider ${names.join(", ")}` : "the selected Span members", pinned === "native-vm");
-    assertMembersBoot(selected, requested.size, pinned, network, native);
+    const { selected, memberSizes } = selectSpanAdmission(initial, names, pinned, native, network, resources === "available");
+    if (!memberSizes) assertMembersBoot(selected, requested.size, pinned, network, native);
     const { request } = await prepareFleetGuest(fleet, requested, image, explicit, signal, selected);
     spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
     const matches = originName === undefined ? providers.slice(0, 1) : providers.filter(({ id, name }) => originName === id || originName === name);
     if (matches.length !== 1) throw new TypeError(`origin must name exactly one of the selected providers: ${providers.map(({ name }) => name).join(", ")}.`);
     const binaries = await prepareSpanMembers(selected, pinned, agent);
-    const span = await openFleetSpan(fleet, binaries, providers, matches[0]!.id, spanGuest(request, selected, !!fleet.root),
-      { home: home ?? fabricHome(), mounts: parsed, deadlineAt, backend: pinned, deadlineHint: "Pass a larger deadlineMs to openSpan to allow longer." },
+    const guest = memberSizes ? request : spanGuest(request, selected, !!fleet.root);
+    const span = await openFleetSpan(fleet, binaries, providers, matches[0]!.id, guest,
+      { home: home ?? fabricHome(), mounts: parsed, deadlineAt, backend: pinned, workspace: !scratchOwner,
+        ...(memberSizes && { memberSizes }), deadlineHint: "Pass a larger deadlineMs to openSpan to allow longer." },
       { signal, ...(onDiagnostic && { diagnostic: (provider: SpanProvider, bytes: Buffer) => onDiagnostic(provider, bytes.toString()) }) }, scratchOwner);
     try {
       const members = await span.ready();
@@ -106,7 +113,9 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
       }
       let report: Promise<SpanReport> | undefined;
       const close = () => report ??= span.close().finally(() => lifetime);
-      opened.resolve({ members, close, ended: () => lifetime,
+      opened.resolve({ members, close, ended: () => lifetime, ...(span.workspace && { workspace: {
+        ...span.workspace, runHost: (command: string, args: readonly string[], options: SpanRunOptions) => runOnSpan(span, command, args, options, true),
+      } }),
         run: (command, args, options) => runOnSpan(span, command, args, { ...options, cwd: options?.cwd || request.cwd || "" }),
         async [Symbol.asyncDispose]() { await close(); } });
     } catch (error) {

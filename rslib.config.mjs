@@ -73,5 +73,25 @@ export default defineConfig({
         config.optimization.splitChunks = false;
       },
     },
+  }, {
+    id: "session-host",
+    source: { entry: { host: "./packages/cli/src/session-host-entry.ts" } },
+    format: "esm",
+    syntax: "esnext",
+    output: {
+      target: "node",
+      filename: { js: "[name].mjs" },
+      distPath: { root: "packages/cli/dist/session" },
+      autoExternal: false,
+      minify: true,
+    },
+    tools: {
+      rspack(config) {
+        config.externalsPresets = { ...config.externalsPresets, node: true };
+        preserveRuntimeUrls(config);
+        config.module.parser.javascript.dynamicImportMode = "eager";
+        config.optimization.splitChunks = false;
+      },
+    },
   }),
 });

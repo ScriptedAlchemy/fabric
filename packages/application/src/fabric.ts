@@ -69,7 +69,7 @@ function serviceRequest(name: string, contract: ApplicationContract, options: Re
   }), "invalid-service");
 }
 
-function snapshotDefinition<C extends ApplicationContract>(definition: ContractServiceDefinition<C>): ContractServiceDefinition<C> {
+export function snapshotDefinition<C extends ApplicationContract>(definition: ContractServiceDefinition<C>): ContractServiceDefinition<C> {
   // Validate/copy JSON and resource bindings now, before placement or dependency lookup can await.
   // Managed dependency names are intentionally resolved later, so they are not part of this request yet.
   const { name, contract, release, configuration, resources, dependencies, placement } = definition;

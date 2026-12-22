@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmod, link, mkdir, open, readFile, realpath, stat, unlink } from "node:fs/promises";
+import { chmod, link, mkdir, open, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArtifactManifestJson, parsePublisherId, parseSha256, releaseNameFor } from "@fabric/contract";
@@ -208,6 +208,20 @@ export async function verifiedManifest(source: string | ReleaseFileSource, optio
     throw new ReleaseRefused("untrusted-publisher", { message: "The release publisher is not the pinned publisher for this digest" });
   }
   return { manifest: parsed.value, digest, manifestBytes };
+}
+
+/** Copy the original sealed bytes for another process to adopt with the same pin. */
+export async function stageRelease(source: ReleaseFileSource, directory: string, pin: ReleasePin, signal: AbortSignal) {
+  const { manifest, manifestBytes } = await verifiedManifest(source, { pins: [pin], signal });
+  for (const file of manifest.files) {
+    const bytes = await verifiedSourceFile(source, file, signal);
+    signal.throwIfAborted();
+    const path = join(directory, file.path);
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await writeFile(path, bytes, { flag: "wx", mode: 0o600, signal });
+  }
+  await writeFile(join(directory, "artifact-manifest.json"), manifestBytes, { flag: "wx", mode: 0o600, signal });
+  return manifest;
 }
 
 export async function cacheRelease(source: string | ReleaseFileSource, options: CacheReleaseOptions): Promise<CachedRelease> {

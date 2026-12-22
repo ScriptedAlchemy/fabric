@@ -23,7 +23,7 @@ export function buildArguments(argv = []) {
   }
   const libraries = selectedPackages(requested);
   if (libraries.includes("guest")) libraries.push("guest-vendor");
-  if (libraries.includes("cli")) libraries.push("command");
+  if (libraries.includes("cli")) libraries.push("command", "session-host");
   return ["build", ...libraries.flatMap(name => ["--lib", name]), ...options];
 }
 

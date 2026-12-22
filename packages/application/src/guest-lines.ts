@@ -7,9 +7,9 @@ export function protocolError() {
 }
 
 /** A frame may span writes. Bound its bytes before decoding or allocating a string. */
-export function guestLines(receive: (frame: JsonValue) => void) {
+export function guestLines(receive: (frame: JsonValue) => void, maxBytes = peerSmallBytes) {
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  const line = new Uint8Array(peerSmallBytes);
+  const line = new Uint8Array(maxBytes);
   let filled = 0;
   return {
     get partial() { return filled !== 0; },

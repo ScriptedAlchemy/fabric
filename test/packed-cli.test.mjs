@@ -35,6 +35,7 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.deepEqual([...paths].filter(path => path.startsWith("dist/cli/")), [bin]);
   assert.ok(!paths.has("dist/src/command.js"), "the command runs only as the bundle");
   assert.ok(paths.has(bin));
+  assert.ok(paths.has("dist/session/host.mjs"), "the SDK carries its standalone guest host");
   for (const file of ["remote/package.json", "remote/node/mf-manifest.json", "remote/node/remoteEntry.js", "remote/node/unkernel.wasm",
     "remote/node/LICENSE", "remote/node/LICENSE-MIT", "remote/node/THIRD-PARTY.md",
     "remote/span/linux-arm64/fabric-span", "remote/span/linux-arm64/mix-work", "remote/span/linux-arm64/span-stub", "remote/span/linux-arm64/span-start", "remote/span/manifest.json"]) {

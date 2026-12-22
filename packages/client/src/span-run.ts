@@ -46,13 +46,15 @@ async function* once(bytes: Uint8Array) {
 }
 
 /** Run one command in the span's origin, as machine.run runs one in a guest, and wait for it to end. */
-export async function runOnSpan(span: Span, command: string, args: readonly string[] = [], options: SpanRunOptions = {}): Promise<SpanCommandResult> {
+export async function runOnSpan(span: Span, command: string, args: readonly string[] = [], options: SpanRunOptions = {},
+  background = false): Promise<SpanCommandResult> {
   const { stdin, env = {}, cwd = "", onStdout, onStderr, signal } = options;
   signal?.throwIfAborted();
   const collected = captureOutput();
   const callbacks = { 1: onStdout, 2: onStderr };
   const { exit, records } = await span.run({ path: command, argv: [command, ...args], cwd,
     env: Object.entries(env).map(([key, value]) => `${key}=${value}`) }, {
+    background,
     ...(stdin !== undefined && { input: () => typeof stdin === "string" ? once(new TextEncoder().encode(stdin))
       : stdin instanceof Uint8Array ? once(stdin) : stdin }),
     async output(fd, bytes) {

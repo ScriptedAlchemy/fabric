@@ -19,7 +19,7 @@ import { guestPlatform, jobInputsAt, parseFleetJobJson } from "@fabric/contract"
 import type { ContainerImageReceipt, GuestArchitecture, GuestJob, GuestNetwork, GuestRoot, JobEvent, Mount, ProviderId, ReadyProviderView } from "@fabric/contract";
 import { declaredLinks, invalidateTransportSelection, selectTransports } from "@fabric/contract/transports";
 import { membershipWire } from "@fabric/contract/membership";
-import type { EnrolledProviderPool, ScheduledJob } from "@fabric/client/provider-pool";
+import type { EnrolledProviderPool, MaxSpanResources, ScheduledJob } from "@fabric/client/provider-pool";
 import { readLocalRoot, type CachedRoot } from "./root-architecture.ts";
 import { enrolledPool } from "./enrollment.ts";
 import { fleetAdmission } from "./fleet-admission.ts";
@@ -138,7 +138,7 @@ interface FleetGuestOptions {
   onEvent?: (event: JobEvent) => void | Promise<void>;
   onStdin?: GuestIo["onStdin"];
   span?: import("@fabric/contract/span").SpanJob;
-  maxSpanResources?: () => Promise<{ cpus: number; memoryMiB: number }>;
+  maxSpanResources?: MaxSpanResources;
 }
 
 type FleetGuestRequest = Omit<GuestRequest, "root"> & {

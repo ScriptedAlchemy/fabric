@@ -218,8 +218,8 @@ export class PeerJobClient {
 
   /** Run a guest job. A refusal comes back as a refused outcome; a lost submission is never retried. */
   async runGuest(target: ProviderAddress, grant: string, job: GuestJob, signal: AbortSignal, onEvent: ObserveJob,
-    { id, grants, onStdin, span, onAdmitted }: { readonly id: JobId; readonly grants: readonly MountGrant[]; span?: SpanJob; onAdmitted?: () => void;
-      onStdin?: (writer: PeerJobWriter) => void }): Promise<JobOutcome> {
+    { id, grants, onStdin, span, onAdmitted, onRefused }: { readonly id: JobId; readonly grants: readonly MountGrant[]; span?: SpanJob; onAdmitted?: () => void;
+      onStdin?: (writer: PeerJobWriter) => void; onRefused?: (refusal: PeerJobRefusal) => void }): Promise<JobOutcome> {
     const provider = target.id;
     const network = job.network ?? "isolated";
     const mounts = (job.mounts ?? []).map(parseMount);
@@ -241,6 +241,7 @@ export class PeerJobClient {
       return { status: "unknown", provider, reason: `Submitter (${phase}): ${errorMessage(error)}` };
     }
     if ("refused" in result) {
+      onRefused?.(result.refused);
       return { status: "refused", reason: { kind: "no-fit", providers: [{ name: result.refused.host, state: "ready", why: result.refused.message }] } };
     }
     if ("cancelled" in result) return { status: "lost", provider, reason: `Submitter cancelled (${phase}): ${errorMessage(signal.reason)}` };
