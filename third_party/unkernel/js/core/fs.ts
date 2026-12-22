@@ -45,6 +45,8 @@ export interface FsAttr {
 	atimeMs?: number;
 	mtimeMs?: number;
 	ctimeMs?: number;
+	/** When the host created the inode, 0 when it cannot say. The guest never sees it. */
+	birthtimeNs?: bigint;
 	/** Inode number (with `dev`). Without it one is derived from the path. */
 	ino?: number | bigint;
 	/** Device number, combined with `ino` (only needed when one tree spans devices). */

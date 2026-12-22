@@ -232,15 +232,16 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
   const descriptorLimit = () => new RequestError("EMFILE", fileDescriptorLimitMessage(descriptors.fileDescriptorLimit()), 503);
   const handleKey = (permission: FilesystemAccess | undefined, handle: string) =>
     permission === undefined ? handle : `${permission.scope}/${handle}`;
-  const cacheAttributes = (attr: FsAttr) => {
+  const cacheAttributes = (attr: FsAttr & { birthtimeNs?: bigint }) => {
     const owner: FileOwner | undefined = owners?.of(attr);
+    const { birthtimeNs: _, ...shown } = attr;
     // Atime changes on reads, so including it would invalidate useful pages.
-    return { ...attr, ...(owner && { uid: owner.uid, gid: owner.gid }), version: fileAttributesVersion(attr) };
+    return { ...shown, ...(owner && { uid: owner.uid, gid: owner.gid }), version: fileAttributesVersion(attr) };
   };
-  /** Forget the owner of a file that loses its last name. Its inode number can return as a file the host creates. */
+  /** Mark the record of a file that loses its last name. */
   const unnamed = async (path: string) => {
     const attr = owners && await fs.getattr(path);
-    return () => { if (attr && (attr.type === "dir" || (attr.nlink ?? 1) <= 1)) owners?.remove(attr); };
+    return () => { if (attr && (attr.type === "dir" || (attr.nlink ?? 1) <= 1)) owners?.unlink(attr); };
   };
   const missing = (error: unknown) => {
     if (field(error, "code") !== "ENOENT") throw error;
@@ -370,13 +371,13 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
       const checkedPath = await checkPath(path, { directory: true });
       return fs.readdir(checkedPath);
     },
-    async mkdir(path, permissions, creator) {
+    async mkdir(path, permissions, creator = {}) {
       const checkedPath = await checkPath(path, { child: true });
       const owner = ownership(creator);
       await fs.mkdir(checkedPath, mode(permissions));
       if (owners) owners.set(await fs.getattr(checkedPath), owner);
     },
-    async symlink(path, target, creator) {
+    async symlink(path, target, creator = {}) {
       const checkedPath = await checkPath(path, { child: true });
       if (typeof target !== "string" || !target || target.includes("\0") || Buffer.byteLength(target) > 4096) {
         throw new RequestError("EINVAL", "Invalid symbolic link target");
@@ -422,6 +423,8 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
     statfs() { return fs.statfs(); },
   };
   const exclusive = new Set(["rename", "remove", "symlink"]);
+  // A client built before guest owners, or one that has seen none, names no creator.
+  const namesCreator = new Set(["mkdir", "symlink"]);
   const fileOps: Record<string, FileOp> = {
     async read({ file }, offset, length) {
       const count = integer(length, filesystemChunkBytes);
@@ -550,7 +553,7 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
       }, false);
     }
     const pathOp = Object.hasOwn(pathOps, op) ? pathOps[op] : undefined;
-    if (pathOp && args.length === pathOp.length) {
+    if (pathOp && (args.length === pathOp.length || namesCreator.has(op) && args.length === pathOp.length + 1)) {
       return withNamespace(async () => {
         await checkRoot();
         await checkAccess(permission, op);

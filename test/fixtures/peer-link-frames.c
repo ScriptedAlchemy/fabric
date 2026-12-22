@@ -79,14 +79,20 @@ static void check_owners(void)
         { .operation = path_getattr, .path = "file" }, { .operation = path_file_getattr, .handle = 1 },
         { .operation = path_walk, .flags = 1, .path = "file" }, { .operation = path_open, .flags = 1, .path = "file" },
     };
-    const char *expected[] = { NULL, "\"uid\":1000,\"gid\":1001,", "\"uid\":0,\"gid\":4294967295,", "\"uid\":1000,\"gid\":1001," };
-    for (unsigned state = 0; state < 4; state++) {
+    const char *expected[] = { NULL, "\"uid\":1000,\"gid\":1001,", "\"uid\":0,\"gid\":4294967295,", "\"uid\":1000,\"gid\":1001,",
+        "\"uid\":1000,\"gid\":1001," };
+    struct statx created;
+    assert(!statx(fd, "", AT_EMPTY_PATH, STATX_BTIME, &created));
+    const bool dated = created.stx_mask & STATX_BTIME;
+    for (unsigned state = 0; state < (dated ? 5 : 4); state++) {
         if (state == 1) peer_owners_default(table, (struct file_owner){ 1000, 1001 });
         if (state == 2) {
-            assert(peer_owners_set(table, info.st_dev, info.st_ino, (struct file_owner){ 5, 5 }));
-            assert(peer_owners_set(table, info.st_dev, info.st_ino, (struct file_owner){ 0, UINT32_MAX }));
+            assert(peer_owners_set(table, info.st_dev, info.st_ino, 0, (struct file_owner){ 5, 5 }));
+            assert(peer_owners_set(table, info.st_dev, info.st_ino, UINT64_MAX, (struct file_owner){ 0, UINT32_MAX }));
         }
         if (state == 3) peer_owners_remove(table, info.st_dev, info.st_ino);
+        /* The inode number of a file that is gone, used again by this one. */
+        if (state == 4) assert(peer_owners_set(table, info.st_dev, info.st_ino, 1, (struct file_owner){ 5, 5 }));
         for (unsigned i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
             struct path_result result = { .opened = -1, .owners = table };
             assert(!path_execute(&commands[i], directory, fd, 1, 1, true, true, root, parent.st_dev, parent.st_ino, body, &result));
@@ -97,13 +103,13 @@ static void check_owners(void)
             assert(expected[state] ? strstr(body, expected[state]) != NULL : strstr(body, "\"uid\"") == NULL);
         }
         struct file_owner owner;
-        assert(!peer_owners_find(other, info.st_dev, info.st_ino, &owner));
-        assert(!peer_owners_find(0, info.st_dev, info.st_ino, &owner));
+        assert(!peer_owners_find(other, info.st_dev, info.st_ino, 0, &owner));
+        assert(!peer_owners_find(0, info.st_dev, info.st_ino, 0, &owner));
     }
-    assert(peer_owners_set(table, info.st_dev, info.st_ino, (struct file_owner){ 0, 0 }));
+    assert(peer_owners_set(table, info.st_dev, info.st_ino, 0, (struct file_owner){ 0, 0 }));
     peer_owners_release(table);
     struct file_owner owner;
-    assert(!peer_owners_find(table, info.st_dev, info.st_ino, &owner));
+    assert(!peer_owners_find(table, info.st_dev, info.st_ino, 0, &owner));
     peer_owners_release(other);
     close(fd);
     close(directory);

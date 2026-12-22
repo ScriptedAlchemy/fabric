@@ -1116,16 +1116,16 @@ static napi_value new_file_owners(napi_env env, napi_callback_info info)
     return result;
 }
 
-/* Read a table, then a device and inode when the call names a file, then a uid and gid when it names an owner. */
+/* Read a table, then a device and inode when the call names a file, its birth time when the call records it, then a uid and
+ * gid when it names an owner. */
 static bool owner_arguments(napi_env env, napi_callback_info info, uint64_t *table, uint64_t *file, struct file_owner *owner)
 {
-    napi_value args[5];
-    size_t argc = 5, at = 1;
-    const size_t expected = 1 + (file ? 2 : 0) + (owner ? 2 : 0);
+    napi_value args[6];
+    size_t argc = 6, at = 1;
+    const size_t named = file ? owner ? 3 : 2 : 0, expected = 1 + named + (owner ? 2 : 0);
     napi_get_cb_info(env, info, &argc, args, NULL, NULL);
     if (argc != expected || !uint64(env, args[0], table) || !*table) return false;
-    if (file && (!uint64(env, args[at], &file[0]) || !uint64(env, args[at + 1], &file[1]))) return false;
-    if (file) at += 2;
+    for (size_t i = 0; i < named; i++) if (!uint64(env, args[at++], &file[i])) return false;
     return !owner || (integer(env, args[at], 0, UINT32_MAX, &owner->uid) && integer(env, args[at + 1], 0, UINT32_MAX, &owner->gid));
 }
 
@@ -1140,10 +1140,10 @@ static napi_value set_default_file_owner(napi_env env, napi_callback_info info)
 
 static napi_value set_file_owner(napi_env env, napi_callback_info info)
 {
-    uint64_t table, file[2];
+    uint64_t table, file[3];
     struct file_owner owner;
     if (!owner_arguments(env, info, &table, file, &owner)) return throw_error(env, EINVAL);
-    if (!peer_owners_set(table, file[0], file[1], owner)) return throw_error(env, ENOMEM);
+    if (!peer_owners_set(table, file[0], file[1], file[2], owner)) return throw_error(env, ENOMEM);
     return NULL;
 }
 

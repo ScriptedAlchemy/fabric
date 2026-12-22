@@ -66,7 +66,8 @@ export interface NativeFileLocks {
   /** A table of the guest owners an export's files show. bindMount takes it, or 0n for an export without one. */
   newFileOwners(): bigint;
   setDefaultFileOwner(table: bigint, uid: number, gid: number): void;
-  setFileOwner(table: bigint, device: bigint, inode: bigint, uid: number, gid: number): void;
+  /** `birth` is the inode's creation time in nanoseconds, or 0n. The record does not apply to a file born later. */
+  setFileOwner(table: bigint, device: bigint, inode: bigint, birth: bigint, uid: number, gid: number): void;
   removeFileOwner(table: bigint, device: bigint, inode: bigint): void;
   releaseFileOwners(table: bigint): void;
 }

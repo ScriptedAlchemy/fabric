@@ -7,6 +7,7 @@
 struct record {
     dev_t device;
     ino_t inode;
+    uint64_t birth;
     struct file_owner owner;
 };
 
@@ -48,7 +49,7 @@ uint64_t peer_owners_new(void)
     return id;
 }
 
-bool peer_owners_find(uint64_t id, dev_t device, ino_t inode, struct file_owner *owner)
+bool peer_owners_find(uint64_t id, dev_t device, ino_t inode, uint64_t birth, struct file_owner *owner)
 {
     if (!id) return false;
     bool found = false;
@@ -57,8 +58,9 @@ bool peer_owners_find(uint64_t id, dev_t device, ino_t inode, struct file_owner 
     if (table) {
         const struct record key = { .device = device, .inode = inode };
         struct record *const *entry = tfind(&key, &table->records, by_file);
-        found = entry || table->has_fallback;
-        if (found) *owner = entry ? (*entry)->owner : table->fallback;
+        const bool applies = entry && !(birth && (*entry)->birth && birth > (*entry)->birth);
+        found = applies || table->has_fallback;
+        if (found) *owner = applies ? (*entry)->owner : table->fallback;
     }
     pthread_mutex_unlock(&mutex);
     return found;
@@ -75,11 +77,11 @@ void peer_owners_default(uint64_t id, struct file_owner owner)
     pthread_mutex_unlock(&mutex);
 }
 
-bool peer_owners_set(uint64_t id, dev_t device, ino_t inode, struct file_owner owner)
+bool peer_owners_set(uint64_t id, dev_t device, ino_t inode, uint64_t birth, struct file_owner owner)
 {
     struct record *added = malloc(sizeof(*added));
     if (!added) return false;
-    *added = (struct record){ .device = device, .inode = inode, .owner = owner };
+    *added = (struct record){ .device = device, .inode = inode, .birth = birth, .owner = owner };
     bool stored = true;
     pthread_mutex_lock(&mutex);
     struct table *table = find_table(id);
@@ -87,7 +89,10 @@ bool peer_owners_set(uint64_t id, dev_t device, ino_t inode, struct file_owner o
         struct record **entry = tsearch(added, &table->records, by_file);
         stored = entry != NULL;
         if (entry && *entry == added) added = NULL;
-        else if (entry) (*entry)->owner = owner;
+        else if (entry) {
+            (*entry)->birth = birth;
+            (*entry)->owner = owner;
+        }
     }
     pthread_mutex_unlock(&mutex);
     free(added);
