@@ -484,8 +484,7 @@ test("fabric run --input refuses a Span, a mount over its directory, a bad name 
     writeFileSync(file, "hello");
     const run = (...args: string[]) => spawnSync(process.execPath, [bin, "run", ...args], { encoding: "utf8", env: { ...isolated, FABRIC_HOME: join(home, "state") } });
     for (const [args, message] of [
-      [["--distributed", "--no-project", "--input", file, "--", "true"], /--input reaches one guest\. Remove --distributed or --span/],
-      [["--span", "--input", file, "--", "pnpm", "test"], /--input reaches one guest/],
+      [["--distributed", "--no-project", "--input", file, "--", "true"], /--input reaches one guest\. Remove --distributed/],
       [["--preset", "fleet", "--no-project", "--mount", "data:/fabric/inputs/extra", "--input", file, "--", "true"], /--input already occupies \/fabric\/inputs/],
       [["--preset", "fleet", "--no-project", "--mount", "data:/fabric", "--input", file, "--", "true"], /--input already occupies \/fabric\/inputs/],
       [["--no-project", "--input", `bad name=${file}`, "--", "true"], /--input cannot name a guest file "bad name"/],

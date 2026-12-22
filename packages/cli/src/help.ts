@@ -79,7 +79,7 @@ const usage = {
   bindgen: "  fabric bindgen [--pin PUBLISHER@DIGEST] [--out FILE] [--check]",
   on: `  fabric on REQUIREMENT ... [--project DIR] [RUN OPTIONS] -- COMMAND [ARG ...]
   fabric on REQUIREMENT ... --workspace NAME [--workspace NAME ...] [--image REF] [--cpus N] [--timeout DURATION] [--dry-run [--json]] -- COMMAND [ARG ...]`,
-  run: `  fabric run [--dry-run [--check-providers] [--json]] [--local | --distributed | --span | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--live | --output PATH ...] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
+  run: `  fabric run [--dry-run [--check-providers] [--json]] [--local | --distributed | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--live | --output PATH ...] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
   fabric run [--preset local|portable|fleet] [--network isolated|direct] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--input [NAME=]FILE] [--deadline DURATION] [--report-fd FD] [--record-fd FD] [-- COMMAND [ARG ...]]`,
   prepare: "  fabric prepare [--dry-run [--json]] [--project DIR] [--on NAME | --requires LIST | --placement project] [--image REF] [--network isolated|direct] TOOL",
   dev: `  fabric dev [NAME] --from-task TASK --pin PUBLISHER@DIGEST [--forward auto|[LOCAL:]PORT]... [--idle-timeout DURATION]
@@ -191,7 +191,7 @@ Command input
 the file's own name or the one given as --input NAME=FILE. Repeat --input for several files, up to 256.
 Fabric copies each input into FABRIC_HOME/staging, reports its byte count and SHA-256, records both in the receipt and
 removes the copy when the job ends. A fleet guest reads the copy through an export granted to its provider for that job.
---distributed and --span take no --input. For a directory, or data reused across jobs, use fabric share --snapshot and --mount.
+--distributed takes no --input. For a directory, or data reused across jobs, use fabric share --snapshot and --mount.
 A single fleet guest accepts up to 65,536 UTF-16 code units per argument. Pass anything larger with --input.
   fabric run --preset fleet --no-project --input data.bin -- wc -c /fabric/inputs/data.bin
 --stdin streams data to a command that reads standard input. fabric submit has none.
@@ -206,7 +206,6 @@ A provider refuses a direct job before reserving it, allocating a work disk or b
 
 Guest selection
 --local stays here. --on pins one provider. --distributed runs a span on providers with room for the guest. Combine it with --requires to narrow the pool.
---span -- pnpm test splits independent Vitest 5 files and cases using the last successful run. It shares this project read-only with eligible native providers unless you use --no-project with a prepared --root or --image.
 For other runs with a leading --, choose --project DIR or --no-project unless using --mount or --preset portable. Use fabric shell for a trusted host workspace.
 local prefers a native VM and reports when it falls back to Wasm.
 portable always uses Wasm.

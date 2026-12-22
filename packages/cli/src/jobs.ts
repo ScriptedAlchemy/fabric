@@ -16,7 +16,6 @@ import type { JobRecord, SettledRecord } from "./job-record.ts";
 import { isolatedNetworkFailure, jobHighlights, localBaseline } from "./job-summary.ts";
 import type { Distribution } from "./job-summary.ts";
 import type { CheckVerification } from "./check-inputs.ts";
-import type { verifyVitest } from "./vitest-report.ts";
 import { UsageError } from "./usage.ts";
 
 const logLimit = 1024 * 1024;
@@ -60,7 +59,6 @@ export interface Job extends JobSpec {
   problem?: string;
   receipt?: unknown;
   verification?: CheckVerification;
-  vitest?: ReturnType<typeof verifyVitest>;
   /** History retained only the first 1 MiB of output. */
   clipped?: boolean;
   /** The provider's captured copy was cut and no output events carried the rest. */
@@ -442,7 +440,7 @@ export interface JobContext {
   /** Only the guest backend can confirm an exit. The CLI's return value is independent. */
   exited(code: number): void;
   output(bytes: Uint8Array): void;
-  update(fields: Partial<Pick<Job, "placement" | "providers" | "reason" | "state" | "problem" | "receipt" | "truncated" | "resources" | "distribution" | "refusals" | "verification" | "vitest" | "readerClosed">>): void;
+  update(fields: Partial<Pick<Job, "placement" | "providers" | "reason" | "state" | "problem" | "receipt" | "truncated" | "resources" | "distribution" | "refusals" | "verification" | "readerClosed">>): void;
 }
 
 function processSummary(host: NonNullable<Job["resources"]>[number]) {
