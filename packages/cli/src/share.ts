@@ -10,6 +10,7 @@ import type { ExportAudience } from "@fabric/provider/file-exports";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { errorMessage, field } from "@fabric/contract/wire";
 import { requestControl } from "./control-socket.ts";
+import { stopWithParent } from "./parent.ts";
 import { shareUsage, UsageError } from "./usage.ts";
 
 export const publicationIdHeader = "fabric-publication-id";
@@ -106,7 +107,7 @@ function parseShareCommand(args: readonly string[]) {
       args: [...args], allowPositionals: true,
       options: {
         as: { type: "string" }, allow: { type: "string", multiple: true }, "allow-all-members": { type: "boolean" },
-        mode: { type: "string" }, snapshot: { type: "boolean" }, ttl: { type: "string", default: "10m" },
+        mode: { type: "string" }, snapshot: { type: "boolean" }, "keep-running": { type: "boolean" }, ttl: { type: "string", default: "10m" },
       },
     }));
   } catch (error) {
@@ -125,7 +126,8 @@ function parseShareCommand(args: readonly string[]) {
     try { return membershipProviderId(id); }
     catch { throw new UsageError(`--allow needs a provider id. ${id} is not one.`); }
   });
-  return { root, name: name.value, mode, snapshot: values.snapshot, ttlMs: grantTtl(values.ttl), recipients, everyone: values["allow-all-members"] === true } as const;
+  return { root, name: name.value, mode, snapshot: values.snapshot, ttlMs: grantTtl(values.ttl), recipients, everyone: values["allow-all-members"] === true,
+    keepRunning: values["keep-running"] === true } as const;
 }
 
 export async function publishExport(home: string, options: {
@@ -155,7 +157,8 @@ export async function publishExport(home: string, options: {
 
 export async function shareCommand(args: readonly string[], signal: AbortSignal, log = console.log) {
   signal.throwIfAborted();
-  const { root, name, mode, snapshot, ttlMs, recipients, everyone } = parseShareCommand(args);
+  const { root, name, mode, snapshot, ttlMs, recipients, everyone, keepRunning } = parseShareCommand(args);
+  if (!keepRunning) stopWithParent();
   const info = await stat(root).catch(error => {
     const code = errorCode(error);
     throw new UsageError(code === "ENOENT" ? `No such directory ${root}.` : errorMessage(error));
@@ -197,6 +200,19 @@ export async function withdrawExport(home: string, name: string, publicationId?:
     throw new UsageError(`The provider refused to remove ${JSON.stringify(name)}.`);
   }
   return true;
+}
+
+/** The directories this home's provider exports now, or the ones of the build behind `socket`. None without a provider. */
+export async function exportedDirectories(home: string, socket?: string): Promise<string[]> {
+  let response;
+  try { response = await requestControl(home, { method: "GET", path: "/exports", signal: AbortSignal.timeout(4_000) }, socket); }
+  catch (error) {
+    if (["ENOENT", "ECONNREFUSED"].includes(errorCode(error))) return [];
+    throw error;
+  }
+  const directories = field(await membershipReply(response, membershipWire.document, membershipBodyLimit), "directories");
+  if (!Array.isArray(directories) || !directories.every(path => typeof path === "string")) throw new Error("The provider did not list its exports.");
+  return directories;
 }
 
 /** Whether the export is gone: withdrawn now or earlier, or its provider no longer runs to serve it. */

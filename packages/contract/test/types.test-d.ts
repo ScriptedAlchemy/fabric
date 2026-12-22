@@ -2,6 +2,8 @@ import type {
   GuestJob,
   JobOutcome,
   ProcessJob,
+  JobOptions,
+  JobResult,
   ProcessReceipt,
   Receipt,
   WorkspacePath,
@@ -32,3 +34,17 @@ const guestObservations: Receipt = { ...processReceipt, placement: { onlineCpus:
 
 // @ts-expect-error A native process has no guest to mount an export into.
 const processMount: ProcessJob = { ...process, mounts: [{ export: "fixtures", at: "/work", mode: "ro" }] };
+
+const check: JobOptions = {
+  image: "node:26", setup: { script: "ci/setup.sh", files: ["pnpm-lock.yaml"] }, caches: ["pnpm"],
+  source: { git: "https://example.invalid/repo.git", commit: "0".repeat(40), repository: "." }, platform: "linux/arm64",
+};
+
+// @ts-expect-error A Git source names the commit.
+const branch: JobOptions = { ...check, source: { git: "https://example.invalid/repo.git" } };
+
+// @ts-expect-error A platform is one Fabric's guests run.
+const platform: JobOptions = { ...check, platform: "linux/386" };
+
+// @ts-expect-error Every result says why the job ended.
+const silent: JobResult = { exitCode: 1, stdout: new Uint8Array(), stderr: new Uint8Array(), clipped: { stdout: false, stderr: false } };

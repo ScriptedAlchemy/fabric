@@ -10,6 +10,8 @@ import { join } from "node:path";
 if (!process.env.FABRIC_TEST_HOME || process.env.FABRIC_HOME !== process.env.FABRIC_TEST_HOME) {
   const home = mkdtempSync(join(tmpdir(), "fabric-test-home-"));
   process.env.FABRIC_HOME = process.env.FABRIC_TEST_HOME = home;
+  // Fabric records every home it uses here.
+  process.env.XDG_STATE_HOME = join(home, "state");
   process.on("exit", () => rmSync(home, { recursive: true, force: true }));
 }
 

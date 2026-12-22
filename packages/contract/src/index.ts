@@ -63,6 +63,8 @@ export {
   parseProviderCapabilitiesJson,
   validateAgainstSchema,
 } from "./capabilities.ts";
+export { outcomes } from "./run.ts";
+export type { GitSource, JobOptions, JobResult, JobSetup, JobSink, Outcome } from "./run.ts";
 export { workspaceOwners } from "./placement.ts";
 export type { WorkspaceOwners, WorkspaceOwnership } from "./placement.ts";
 export { readLines } from "./streaming.ts";

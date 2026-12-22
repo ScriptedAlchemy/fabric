@@ -65,7 +65,8 @@ import { defaultRetireMs, supervisedBuild } from "./supervised.ts";
 import type { RetiredBuild, Turn } from "./supervised.ts";
 import { enrollmentRoutes, isTailAddress, tailscale } from "./fleet-config.ts";
 import { discoverMembership, localControl, locateSeed } from "./enrollment.ts";
-import { publicationIdHeader, validPublicationId } from "./share.ts";
+import { stopWithParent } from "./parent.ts";
+import { exportedDirectories, publicationIdHeader, validPublicationId } from "./share.ts";
 
 type Launch = { command: "up" | "join"; args: string[]; home: string };
 type OpenJobMount = (mount: NonNullable<GuestExecutionJob["mounts"]>[number], signal: AbortSignal) => ReturnType<typeof openPeerMount>;
@@ -268,14 +269,25 @@ async function withdrawFromRetired(home: string, builds: readonly RetiredBuild[]
   return false;
 }
 
+/** The directories that replaced builds still export. Fails when one cannot say. */
+async function retiredDirectories(home: string, builds: readonly RetiredBuild[]) {
+  return (await Promise.all(builds.map(({ pid }) => exportedDirectories(home, retiredSocket(pid))))).flat();
+}
+
 export async function localExportControl(request: IncomingMessage, response: ServerResponse, files: FileExports | undefined,
-  elsewhere: (path: string, publicationId: string | undefined) => Promise<boolean> = async () => false) {
+  elsewhere: (path: string, publicationId: string | undefined) => Promise<boolean> = async () => false,
+  directoriesElsewhere: () => Promise<string[]> = async () => []) {
   const path = request.url ?? "";
+  const list = request.method === "GET" && path === "/exports";
   const publish = request.method === "POST" && path === "/exports";
   const withdraw = request.method === "DELETE" && path.startsWith("/exports/");
-  if (!publish && !withdraw) return false;
+  if (!list && !publish && !withdraw) return false;
   try {
     if (!files) throw new MembershipError(503, "The provider is not serving exports yet");
+    if (list) {
+      membershipResponse(response, 200, { directories: [...files.directories(), ...await directoriesElsewhere()] });
+      return true;
+    }
     const publicationId = request.headers[publicationIdHeader];
     if (publicationId !== undefined && !validPublicationId(publicationId)) {
       throw new MembershipError(400, "Invalid export publication ID");
@@ -321,6 +333,7 @@ function retireTime(document: unknown) {
 async function launch({ command, args, home }: Launch) {
   using service = supervisedBuild();
   const { values, maxSeconds, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, connectionRate, name, workspaces, activityViewers } = parseProviderOptions(command, args);
+  if (!service && !values["keep-running"]) stopWithParent();
   limitGuestConnections(connectionRate);
   const allowGuestNetwork = values["allow-guest-network"] === true;
   const cpus = availableParallelism();
@@ -401,7 +414,8 @@ async function launch({ command, args, home }: Launch) {
         try { membershipResponse(response, 200, await service.handover(retireMs)); }
         catch (error) { membershipResponse(response, 409, { error: error instanceof Error ? error.message : String(error) }); }
       } else if (!await localExportControl(request, response, fileOwner,
-        (path, publicationId) => withdrawFromRetired(home, service?.retired() ?? [], path, publicationId))) {
+        (path, publicationId) => withdrawFromRetired(home, service?.retired() ?? [], path, publicationId),
+        () => retiredDirectories(home, service?.retired() ?? []))) {
         membershipResponse(response, 404, {});
       }
     } catch (error) {
@@ -410,7 +424,7 @@ async function launch({ command, args, home }: Launch) {
   });
   /** After a handover the replacement answers the control socket and passes on withdrawals of exports published here. */
   const retiredExports = createServer(async (request, response) => {
-    if (request.method !== "DELETE" || !await localExportControl(request, response, fileOwner)) membershipResponse(response, 404, {});
+    if (request.method === "POST" || !await localExportControl(request, response, fileOwner)) membershipResponse(response, 404, {});
   });
   await using _retiredExports = { [Symbol.asyncDispose]: () => closeListening(retiredExports) };
   await using _control = service ? { [Symbol.asyncDispose]: () => closeListening(control) } : await listenControl(control, home);
@@ -608,7 +622,7 @@ async function launch({ command, args, home }: Launch) {
     const sampleCpu = hostCpuSampler();
     const idle = idleCores(cpus);
     const gpu = process.platform === "linux" && process.arch === "arm64" && hasGb10() ? gpuReservation(home) : undefined;
-    const pressure = hostPressure();
+    const pressure = hostPressure(memoryFloorMiB);
     let pressureReason: string | undefined;
     let sampling = false;
     async function sampleLoad() {
@@ -617,7 +631,8 @@ async function launch({ command, args, home }: Launch) {
       try {
         const cpu = sampleCpu();
         idle.record(cpu);
-        const next = pressure(cpu, await readPressure());
+        const { peak, current } = gpu?.reservation() ?? { peak: 0, current: 0 };
+        const next = pressure(cpu, await readPressure(), Math.max(0, peak - current));
         if (next !== pressureReason) process.stderr.write(`Fabric admission: ${next ?? "host pressure cleared"}\n`);
         pressureReason = next;
       } finally {

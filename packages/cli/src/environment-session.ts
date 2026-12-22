@@ -193,7 +193,6 @@ export async function guestSession(home: string, path: string, record: Environme
 
 type Session = { run: OpenSpan["run"]; cache?: Record<string, string> | undefined; ended?: Promise<void>; provider?: string; close(): Promise<void> };
 
-export class EnvironmentRefused extends Error {}
 export class EnvironmentOutcomeUnknown extends Error {}
 
 function finishCommand(bytes: Buffer, job?: JobContext) {
@@ -546,8 +545,7 @@ export async function requestEnvironment(path: string, identity: string, action:
     if (isDetach()) return detached();
     signal.throwIfAborted();
     if (error instanceof EnvironmentOutcomeUnknown) throw error;
-    if (command && refused) throw new EnvironmentRefused(errorMessage(error), { cause: error });
-    if (command && sent) {
+    if (command && sent && !refused) {
       throw new EnvironmentOutcomeUnknown(`The environment could not confirm exit (${errorMessage(error)}). Check for side effects before retrying.`, { cause: error });
     }
     if (action !== "stop" && disconnected(error)) {

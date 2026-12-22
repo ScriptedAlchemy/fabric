@@ -166,7 +166,8 @@ type liveFixture struct {
 	clock   time.Time
 	offered int
 	members []string
-	host    hostLoad // What every machine reports about itself.
+	host    hostLoad       // What every machine reports about itself.
+	free    map[string]int // Memory for another guest on the machines that report it.
 }
 
 func newLiveFixture(t *testing.T) *liveFixture {
@@ -185,7 +186,11 @@ func (f *liveFixture) restart(c spanConfig, dir string) {
 	d.hosts = func() hostSnapshot {
 		machines := map[string]hostLoad{"": f.host}
 		for _, name := range f.members {
-			machines[name] = f.host
+			host := f.host
+			if free, known := f.free[name]; known {
+				host.FreeMemoryMiB = &free
+			}
+			machines[name] = host
 		}
 		return hostSnapshot{f.clock, machines}
 	}
@@ -235,14 +240,14 @@ func opened(t *testing.T, idle float64, availableMiB int) *liveFixture {
 }
 
 func TestMeasuredRoomDecidesHowManyRunnersStart(t *testing.T) {
-	f := opened(t, 20, 60000)
+	f := opened(t, 40, 60000)
 	f.step(liveTick, jobAvailable(slices.Collect(maps.Keys(map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true, 8: true, 9: true, 10: true, 11: true, 12: true}))...))
 	for _, member := range f.members {
 		if n := len(slices.DeleteFunc(slices.Clone(f.fake.started), func(r StartRequest) bool { return r.Member != member })); n != 5 {
 			t.Fatalf("%d runners on %s, want 5", n, member)
 		}
 	}
-	// Two members with 20 idle CPUs hold five new runners each until those show what they use.
+	// Two members with 40 idle CPUs hold five new runners each until those show what they use.
 	if len(f.fake.started) != 10 || f.github.set.Statistics.TotalAssignedJobs != 10 || f.offered != 10 {
 		t.Fatalf("started %d runners, took %d jobs and offered %d, want 10 each", len(f.fake.started), f.github.set.Statistics.TotalAssignedJobs, f.offered)
 	}
@@ -253,14 +258,14 @@ func TestMeasuredRoomDecidesHowManyRunnersStart(t *testing.T) {
 	for _, r := range f.fake.started {
 		f.github.take(r.ID)
 	}
-	f.fake.measure("span-1", 3.9, 60000)
+	f.fake.measure("span-1", 7.9, 60000)
 	f.step(2*settleTime, nil)
-	f.fake.measure("span-1", 20, reserveMemoryMiB+runnerMemoryMiB-1)
+	f.fake.measure("span-1", 40, reserveMemoryMiB+runnerMemoryMiB-1)
 	f.step(liveTick, nil)
 	if len(f.fake.started) != 10 {
 		t.Fatalf("started %d runners without room", len(f.fake.started))
 	}
-	f.fake.measure("span-1", 19, 60000)
+	f.fake.measure("span-1", 39, 60000)
 	f.step(liveTick, nil)
 	f.step(liveTick, nil)
 	if len(f.fake.started) != 12 {
@@ -469,6 +474,31 @@ func TestHandOver(t *testing.T) {
 	}
 }
 
+func TestASpanOpensOnTheMachinesWithRoom(t *testing.T) {
+	f := newLiveFixture(t)
+	c := f.next.Config
+	c.MemoryMiB = 32768
+	f.restart(c, f.dir)
+	f.free = map[string]int{"one": 32767, "two": 32768}
+	f.step(0, nil)
+	if got := f.fake.held[0].Members; !slices.Equal(got, []string{"two"}) {
+		t.Fatalf("opened on %v", got)
+	}
+	f.fake.measure("span-1", 20, 60000)
+	f.step(liveTick, nil)
+	// Moving to another single machine gains nothing.
+	f.free = map[string]int{"one": 40000, "two": 0}
+	f.step(rejoinAfter, nil)
+	if len(f.fake.held) != 1 || !f.up() {
+		t.Fatalf("%d Spans, up %t", len(f.fake.held), f.up())
+	}
+	f.free["two"] = 40000
+	f.step(heartbeat, nil)
+	if len(f.fake.held) != 2 || !slices.Equal(f.fake.held[1].Members, []string{"one", "two"}) {
+		t.Fatalf("with room on both: %+v", f.fake.held)
+	}
+}
+
 func TestASpanTakesNoJobItsProvidersMightEnd(t *testing.T) {
 	f := opened(t, 20, 60000)
 	f.step(replaceAfter, nil)
@@ -483,15 +513,35 @@ func TestASpanTakesNoJobItsProvidersMightEnd(t *testing.T) {
 	}
 }
 
+func TestAMemberThatWaitsForItsDiskTakesNoRunner(t *testing.T) {
+	f := opened(t, 40, 60000)
+	slow := func(waiting float64) {
+		for name, load := range f.fake.span("span-1").status.Loads {
+			load.Waiting, load.At = waiting, f.now()
+			f.fake.span("span-1").status.Loads[name] = load
+		}
+	}
+	slow(3)
+	f.step(0, jobAvailable(1, 2))
+	if len(f.fake.started) != 0 {
+		t.Fatalf("started %d runners on members with 3 of 20 CPUs waiting for the disk", len(f.fake.started))
+	}
+	slow(2)
+	f.step(0, nil)
+	if len(f.fake.started) != 2 {
+		t.Fatalf("started %d runners once the disk kept up, want 2", len(f.fake.started))
+	}
+}
+
 func TestAnOldSpanStillUsesTheMachinesItShares(t *testing.T) {
-	f := opened(t, 4, 60000)
+	f := opened(t, 8, 60000)
 	c := f.next.Config
 	c.Image = "second"
 	f.restart(c, f.dir)
 	f.step(reopenAfter, nil)
 	f.fake.measure("span-2", 20, 60000)
 	f.step(liveTick, jobAvailable(1, 2, 3, 4))
-	// The old guest keeps 16 of each machine's 20 CPUs busy, which leaves one runner's worth on each.
+	// The old guest keeps 12 of each machine's 20 CPUs busy, which leaves one runner's worth on each.
 	if len(f.fake.started) != 2 {
 		t.Fatalf("started %d runners beside a busy old Span, want 2", len(f.fake.started))
 	}
@@ -644,14 +694,14 @@ func TestOtherWorkOnAHostTakesRoom(t *testing.T) {
 		host hostLoad
 		want int
 	}{
-		{"idle", hostLoad{Cores: 20, HostCPUPercent: number(0), HostAvailableMiB: number(100000)}, 10},
-		{"busy", hostLoad{Cores: 20, HostCPUPercent: number(75)}, 2},
-		{"full", hostLoad{Cores: 20, HostCPUPercent: number(95)}, 0},
+		{"idle", hostLoad{Cores: 40, HostCPUPercent: number(0), HostAvailableMiB: number(100000)}, 10},
+		{"busy", hostLoad{Cores: 40, HostCPUPercent: number(75)}, 2},
+		{"full", hostLoad{Cores: 40, HostCPUPercent: number(95)}, 0},
 		{"short of memory", hostLoad{HostAvailableMiB: number(reserveMemoryMiB + 2*runnerMemoryMiB)}, 4},
 		{"under pressure or paused", hostLoad{Backends: []string{}}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := opened(t, 20, 60000)
+			f := opened(t, 40, 60000)
 			tc.host.State = "ready"
 			if tc.host.Backends == nil {
 				tc.host.Backends = []string{"native-vm"}
@@ -699,27 +749,48 @@ func TestABadRunnerFileStopsNothing(t *testing.T) {
 	}
 }
 
-func TestLivePoolsHaveTheirOwnScaleSets(t *testing.T) {
-	slots := (config{}).pools()
-	for i, p := range livePools() {
-		if p.label != "fabric-live-"+p.arch || p.platform != slots[i].platform || p.label == slots[i].label {
-			t.Fatalf("live pool %+v beside slot pool %+v", p, slots[i])
-		}
-		p.setID = 17
-		if verifySet(testSet(p), p) != nil || verifySet(testSet(p), slots[i]) == nil {
-			t.Fatal("a scale set passes for the wrong pool")
-		}
-	}
+func TestPrivateConfiguration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "live.json")
 	span := spanConfig{Fabric: "/bin/fabric", Home: "/home", Image: "sha256:" + strings.Repeat("a", 64), Origin: "origin", Members: []string{"one"}, CPUs: 4, MemoryMiB: 8192}
-	if err := writePrivate(path, liveConfig{Repository: "owner/repo", X64: &span}); err != nil {
-		t.Fatal(err)
+	valid := liveConfig{Repository: "owner/repo", X64: &span}
+	load := func(c liveConfig, provision bool) error {
+		t.Helper()
+		if err := writePrivate(path, c); err != nil {
+			t.Fatal(err)
+		}
+		_, err := loadLiveConfig(path, provision)
+		return err
 	}
-	if _, err := loadLiveConfig(path, true); err != nil {
+	if err := load(valid, true); err != nil {
 		t.Fatalf("before provisioning: %v", err)
 	}
-	if _, err := loadLiveConfig(path, false); err == nil {
+	if load(valid, false) == nil {
 		t.Fatal("ran without a scale set ID")
+	}
+	for _, change := range []func(*liveConfig, *spanConfig){
+		func(c *liveConfig, _ *spanConfig) { c.Repository = "../repo" },
+		func(c *liveConfig, _ *spanConfig) { c.Repository = "owner/.." },
+		func(c *liveConfig, _ *spanConfig) { c.X64 = nil },
+		func(_ *liveConfig, s *spanConfig) { s.Image = "latest" },
+		func(_ *liveConfig, s *spanConfig) { s.SetID = -1 },
+		func(_ *liveConfig, s *spanConfig) { s.Fabric = "fabric" },
+		func(_ *liveConfig, s *spanConfig) { s.Members = []string{"origin"} },
+	} {
+		broken, changed := valid, span
+		broken.X64 = &changed
+		change(&broken, &changed)
+		if load(broken, true) == nil {
+			t.Fatalf("accepted %+v with %+v", broken, changed)
+		}
+	}
+	if err := load(valid, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadLiveConfig(path, true); err == nil {
+		t.Fatal("accepted a configuration others can read")
 	}
 }
 
@@ -736,7 +807,7 @@ case "$2" in
   *status=in_progress*) echo '{"workflow_runs":[{"id":3},{"id":4}]}';;
   */runs/1/*) echo '{"jobs":[` + job("queued", "fabric-live-x64", old) + `,` + job("queued", "fabric-live-x64", old) + `]}';;
   */runs/2/*) echo '{"jobs":[` + job("queued", "fabric-live-x64", fresh) + `]}';;
-  */runs/3/*) echo '{"jobs":[` + job("in_progress", "fabric-live-x64", old) + `,` + job("queued", "fabric-jit-x64", old) + `]}';;
+  */runs/3/*) echo '{"jobs":[` + job("in_progress", "fabric-live-x64", old) + `,` + job("queued", "fabric-live-arm64", old) + `]}';;
   */runs/4/*) echo '{"jobs":[` + job("completed", "ubuntu-26.04", old) + `,` + job("queued", "fabric-live-x64", old) + `]}';;
 esac
 `
@@ -782,7 +853,7 @@ PATH="$FABRIC_HOME/bin:$PATH" exec "$@"
 // fakeTool stands in for what a member asks its kernel.
 const fakeTool = `#!/bin/sh
 case "$1" in
-  ^cpu) now=$(date +%s); echo "cpu  $now 0 0 $((now * 3)) 0 0 0 0"; for i in 0 1 2 3; do echo "cpu$i 0 0 0 0"; done;;
+  ^cpu) now=$(date +%s); echo "cpu  $now 0 0 $((now * 2)) $now 0 0 0"; for i in 0 1 2 3; do echo "cpu$i 0 0 0 0"; done;;
   *) echo "MemTotal:       16777216 kB"; echo "MemAvailable:   8388608 kB";;
 esac
 `
@@ -848,7 +919,7 @@ while [ ! -e "$FABRIC_HOME/$1.go" ]; do sleep 0.05; done; echo bye; exit "$(cat 
 		t.Fatal("ready before a member was measured")
 	}
 	name := held[0].name
-	if load := held[0].status.Loads["one"]; load.CPUs != 4 || load.Idle != 3 || load.MemoryMiB != 16384 || load.AvailableMiB != 8192 {
+	if load := held[0].status.Loads["one"]; load.CPUs != 4 || load.Idle != 2 || load.Waiting != 1 || load.MemoryMiB != 16384 || load.AvailableMiB != 8192 {
 		t.Fatalf("measured %+v", load)
 	}
 	args, err := os.ReadFile(filepath.Join(string(d), "args"))

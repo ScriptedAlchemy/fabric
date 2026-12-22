@@ -1,3 +1,5 @@
+// First, because it reads which process started this one.
+import "./src/parent.ts";
 import { benchUsage, commandUsage, fullHelp, isCommand, onboardingHelp } from "./src/help.ts";
 import type { Command } from "./src/help.ts";
 import { UsageError } from "./src/usage.ts";

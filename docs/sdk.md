@@ -201,7 +201,7 @@ console.log(result.exitCode, (await fabric.inspect(await job.id)).placement);
 
 `fabric.status()` lists enrolled machines and current capacity. `fabric.submit` returns the job ID before the command finishes. If the CLI fails before creating a job, `job.id` rejects and `result.id` is absent. Check `stderr` and `diagnostics` for the reason.
 
-Pass an `AbortSignal` as `signal` or call `job.cancel()` to cancel a submission. The local result rejects. A second client sharing the home can request cancellation with `fabric.cancel(id)`. Inspect the job to see its final state. Client disposal cancels outstanding submissions and closes owned sessions. Named environments and saved actors persist across clients.
+Pass an `AbortSignal` as `signal` or call `job.cancel()` to cancel a submission. The local result rejects. A second client sharing the home can request cancellation with `fabric.cancel(id)`. Inspect the job to see its final state. Client disposal cancels outstanding submissions and closes owned sessions. Named environments persist across clients.
 
 The project is mounted read-write at `/workspace` by default. With `placement: "fleet"` or `{ on: name }` the guest gets a [private copy](project-commands.md#copied-and-live-project-files) instead, and `live: true` mounts the directory itself. Pass `project: false` to omit it. Pass `placement: "project"` to use the [placement in `fabric.ts`](project-commands.md#choose-providers-for-a-repository), or choose `"local"`, `"fleet"`, `"distributed"`, `"auto"` or `{ on: name }` explicitly. Pass `requires: ["arm", "host=linux"]` to accept only providers that match those [requirement terms](placement.md#requirement-terms). `"portable"` starts a local Wasm guest with the stock filesystem and takes an explicit project directory to mount files. Set `network: "isolated"` (the default) or `"direct"`. [Direct networking](project-commands.md#choose-a-toolchain-and-network) requests outbound access for local, portable, fleet, distributed, image and root runs. Placement `"auto"` cannot be combined with `"direct"`. Fleet placement uses only providers that advertise direct networking, named and distributed placements require every selected provider to advertise it, and an operator enables that advertisement with `--allow-guest-network`. A provider without approval refuses a direct job before reserving it, allocating a work disk or booting. Job history records the requested network and guest receipts include it. These commands run in Linux guests. Host workspace commands use `fabric shell` or [`fabric on ... --workspace NAME`](placement.md#run-macos-tools-or-cuda-on-a-host) and require separate approval.
 
@@ -289,30 +289,6 @@ Use `{ live: ".", placement: "fleet" }` to work directly in the project or `{ gi
 With `from`, `create` copies the selected source into an owned workspace and accepts `idleTimeout` (a duration such as `"10m"`), `allowDispatch: true` and `network: "isolated" | "direct"` as well as placement, image, backend and size options. Direct networking requires the selected provider to advertise it with `--allow-guest-network`. `fabric.environments.list()` returns environments and snapshots with their IDs, configuration and current state. `fabric.environments.get(name)` reconnects by name. `exec` starts a stopped environment and later commands reuse the running guest. Use `env.submit` to get a job ID before the command finishes. Stopping retains the workspace. If a session is `interrupted`, the next `exec` or `start` releases its workspace export and boots a fresh guest without replaying commands. Call `env.stop()` first to read files before a new guest starts. `allowDispatch` lets an interactive CLI shell in the environment run `fabric on` checks. `allowCuda: { workspace: "train", image: "sha256:DIGEST" }` adds a [CUDA grant](environments.md#send-cuda-work-from-the-shell) and needs `allowDispatch: true`. `forward: ["5173", "8080:3000"]` saves [port forwards](environments.md#forward-a-guest-port) for interactive shells. `fromTask: { name: "repo.test", pin: "PUBLISHER@DIGEST" }` takes the guest settings from a [published task](remote-tasks.md#open-an-environment-from-a-task).
 
 Stop the environment before using its file methods, taking a snapshot or removing it. Paths are relative to the workspace. Parent directories must exist and paths cannot cross symlinks. `files.write(path, data)` takes text or bytes. `files.read(path)` returns a Buffer and `files.readText(path)` rejects invalid UTF-8. Both read up to 1 MiB. Use `files.stream(path, sink)` for larger files. Environment and file methods accept `{ signal }` in their options. If a change is interrupted, check the listing or the file contents before trying again.
-
-## Stateful actors
-
-An actor runs a command in a named environment for each message. Its worker reads one JSON object with `id`, `state` and `message` from stdin. It returns exactly one JSON object with `state` and `reply` on stdout. Diagnostics belong on stderr. Committed state and request IDs live in the caller’s Fabric home. Use an explicit call ID when you may need to reconnect.
-
-```ts
-const env = await fabric.environments.create("workers", { image: "node:24-bookworm", on: "beta" });
-await env.files.write("counter.mjs", [
-  'import { readFileSync } from "node:fs";',
-  'const { state, message } = JSON.parse(readFileSync(0, "utf8"));',
-  'const next = state + message;',
-  'console.log(JSON.stringify({ state: next, reply: next }));',
-].join("\n"));
-const counter = await fabric.actor("count", {
-  environment: env.name, command: ["node", "counter.mjs"], initialState: 0,
-});
-console.log(await counter.call(2, { id: "order-348" }));
-```
-
-Calls through one handle execute in order. A call from another handle encounters a busy actor while a message is outstanding. Each message, state and reply must fit 1 MiB, and the complete worker response must fit the output capture limit. Repeating a committed call ID with the same JSON serialization returns its saved reply. Preserve the order of object keys as emitted by `JSON.stringify`, including in nested objects.
-
-Pass `{ id, signal }` to `call`. Cancelling a queued message releases its caller immediately and leaves the actor’s state unchanged. A confirmed failure before dispatch, such as a missing named environment, releases the call ID so it can be submitted again. Once dispatched, a cancellation, lost process, invalid output or nonzero worker exit leaves an unresolved call and blocks later calls. Catch `ActorOutcomeUnknown` from `@fabric/cli/sdk` to get the call’s `id`, the original `cause` and the worker’s `jobId` when available.
-
-Reconnect with `await fabric.actor("count")` and read `await counter.status()`. If the worker's exit was unconfirmed, wait for the submitting CLI to exit and run `await env.stop()` to finish cleanup. Keep the environment stopped through recovery. When the worker confirmed its exit but returned an error or invalid reply, the session can stay running. Check for external effects, then call `await counter.recover(id, state, reply)` to commit your verified result. `await counter.remove()` deletes the actor and its request history. Remove the environment separately when its files are no longer needed.
 
 ## Coding agents
 
