@@ -623,11 +623,10 @@ func live(ctx context.Context, configPath, dir string) error {
 			}
 		})
 		pools = append(pools, d)
-		f := follower{pool: p, repo: c.Repository, owner: owner, every: liveTick, now: d.now, mu: &d.mu, scaler: d,
+		f := follower{pool: p, repo: c.Repository, owner: owner, every: liveTick, now: d.now, scaler: d,
 			attach: func(client *scaleset.Client, session listener.Client, max func(int)) {
 				d.client, d.session, d.max = client, session, max
 			},
-			down: func() {}, // Without a session the signal expires.
 		}
 		watch := &hostWatch{}
 		d.hosts = watch.read

@@ -7,7 +7,6 @@ import (
 	"log"
 	"os/exec"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/actions/scaleset"
@@ -47,10 +46,8 @@ type follower struct {
 	repo, owner string
 	every       time.Duration
 	now         func() time.Time
-	mu          *sync.Mutex // Held by the scaler while it handles a message.
 	scaler      listener.Scaler
 	attach      func(*scaleset.Client, listener.Client, func(int))
-	down        func()
 }
 
 func (s follower) listen(ctx context.Context) error {
@@ -90,7 +87,6 @@ func (s follower) runSession(ctx context.Context, run func(context.Context, list
 	go func() {
 		err := run(sessionCtx, s.scaler)
 		stop()
-		s.down()
 		result <- err
 	}()
 	ticker := time.NewTicker(s.every)
@@ -111,9 +107,6 @@ wait:
 		}
 	}
 	stop()
-	s.mu.Lock()
-	s.down()
-	s.mu.Unlock()
 	if result != nil {
 		<-result
 	}
