@@ -367,9 +367,10 @@ export function createFabric(options: { home?: string; project?: string; manifes
         let report: ReturnType<OpenSpan["close"]> | undefined;
         const close = () => report ??= (async () => {
           let closed: Awaited<ReturnType<OpenSpan["close"]>>;
-          try { await application.close(); }
+          let stopped: string | undefined;
+          try { stopped = await application.close(); }
           finally { closed = await span.close(); }
-          return closed;
+          return stopped === undefined ? closed : { ...closed, error: closed.error ? `${closed.error} ${stopped}` : stopped };
         })().finally(() => { sessions.delete(handle); });
         const workspace = span.workspace?.path;
         const handle: FabricSession = { close, members: span.members, ended: () => span.ended(),
