@@ -16,7 +16,6 @@ import { describe, openFleet, prepareFleetGuest, remainingAdmissionMs, recordSpa
 import type { Fleet } from "./fleet.ts";
 import { assertMembersBoot, eligibleMembers, guestCpuLimit, memberBootRefusal, runsNativeSpan, spanArchitecture } from "./placement.ts";
 import type { GuestRequest, GuestSize } from "./local.ts";
-import { runVitest, type VitestRun } from "./vitest-run.ts";
 import { guestOptions, parseGuestArguments, parseGuestSize, runReporter } from "./run.ts";
 import { publishExport } from "./share.ts";
 import { publishSpanSeed } from "./span-seed.ts";
@@ -304,15 +303,12 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
 
 /** Run the request's command on a span opened for it, and close the span when the command exits. */
 export async function runFleetSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
-  request: GuestRequest, options: FleetSpanOptions & { vitest?: VitestRun }, { signal, diagnostic, processLabel, ...io }: FleetSpanIo): Promise<SpanResult & { cleanup?: string }> {
+  request: GuestRequest, options: FleetSpanOptions, { signal, diagnostic, processLabel, ...io }: FleetSpanIo): Promise<SpanResult & { cleanup?: string }> {
   const span = await openFleetSpan(fleet, binaries, providers, origin, request, options,
     { signal, ...(diagnostic && { diagnostic }), ...(processLabel && { processLabel }) });
   const command = rootCommand(request);
-  const run = options.vitest
-    ? runVitest(span, command, io, options.vitest)
-    : span.run(command, io).then(result => result.exit);
-  const close = () => span.close();
-  const [ran, report] = await Promise.allSettled([run, options.vitest ? run.then(close, close) : close()]);
+  const run = span.run(command, io).then(result => result.exit);
+  const [ran, report] = await Promise.allSettled([run, span.close()]);
   if (ran.status === "rejected") throw ran.reason;
   if (report.status === "rejected") throw report.reason;
   return { exit: report.value.error ? { error: report.value.error } : ran.value, ...report.value };

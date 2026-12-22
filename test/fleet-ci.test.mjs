@@ -334,7 +334,7 @@ test("every job names a Fabric runner, and a fork starts none", () => {
   const field = (job, name) => jobs[job].match(new RegExp(`^    ${name}: (.+)$`, "m"))?.[1];
   assert.deepEqual(Object.fromEntries(Object.keys(jobs).map(job => [job, field(job, "runs-on")])), {
     checks: x64Label, "linux-helpers": armLabel, "mac-helper": "${{ github.event_name == 'pull_request' && 'fabric-macos-arm64' || 'fabric-macos-arm64-main' }}",
-    kernel: x64Label,
+    kernel: x64Label, "kernel-build": armLabel,
     smoke: `\${{ matrix.arch == 'x64' && '${x64Label}' || '${armLabel}' }}`,
     image: "${{ matrix.runner }}",
     preview: x64Label,
@@ -348,8 +348,11 @@ test("every job names a Fabric runner, and a fork starts none", () => {
   const handoff = readFileSync(new URL("../.github/workflows/disk-handoff.yml", import.meta.url), "utf8");
   assert.deepEqual([...handoff.matchAll(/^    runs-on: (.+)$/gm)].map(match => match[1]), [x64Label, armLabel]);
   // These run only after one of the jobs above, or on main.
-  assert.equal(field("smoke", "needs"), "kernel");
-  assert.match(field("preview", "if"), /^github\.ref == 'refs\/heads\/main' && /);
+  assert.equal(field("kernel-build", "needs"), "kernel");
+  assert.equal(field("kernel-build", "if"), "needs.kernel.outputs.wasm == 'skipped'");
+  assert.equal(field("smoke", "needs"), "[kernel, kernel-build]");
+  // Without a status check GitHub adds success(), and a skipped kernel-build would skip the preview.
+  assert.match(field("preview", "if"), /^\$\{\{ !cancelled\(\) && !failure\(\) && github\.ref == 'refs\/heads\/main' && \(/);
 });
 
 test("Mac CI jobs that run at once cannot read, signal or inspect each other or their owner, or write outside their directories", {
@@ -444,7 +447,7 @@ test("Linux CI runs in a fresh guest and no Linux job waits for the macOS helper
   assert.match(smoke, /if: matrix\.arch == 'arm'\n +run: \|\n +go -C native\/span test -race \.\/\.\.\.\n +go -C native\/bazel test -race \.\/\.\.\.\n/);
   assert.doesNotMatch(smoke, /--workspace|fabric on|--live|sudo|ssh /);
   assert.deepEqual([...workflow.matchAll(/^    needs: .*mac-helper.*$/gm)].map(match => match[0].trim()),
-    ["needs: [kernel, mac-helper, linux-helpers, image]"]);
+    ["needs: [kernel, kernel-build, mac-helper, linux-helpers, image]"]);
 });
 
 test("Linux checks report the architecture and verify runner isolation before checkout", () => {
@@ -487,11 +490,16 @@ test("the demo smokes keep their Fabric home on the runner's work disk", () => {
 });
 
 test("PR checks keep independent failure results", () => {
-  const kernel = workflow.split("\n  kernel:\n")[1].split("\n  smoke:\n")[0];
+  const kernel = workflow.split("\n  kernel:\n")[1].split("\n  kernel-build:\n")[0];
   assert.match(kernel, /wasm: \$\{\{ steps\.upload\.outcome \}\}/);
-  assert.match(kernel, /- id: upload\n +uses: actions\/upload-artifact@[^\n]+\n +with:\n +name: subtree-kernel/);
+  assert.match(kernel, /- id: upload\n +if: steps\.sources\.outputs\.seed == 'true' \|\| steps\.kernel-cache\.outputs\.cache-hit == 'true'\n +uses: actions\/upload-artifact@[^\n]+\n +with:\n +name: subtree-kernel/);
+  // A build that saved under another key than the lookup's would run again for every pull request.
+  assert.match(kernel, /key: kernel-pair-arm64-\$\{\{ steps\.sources\.outputs\.digest \}\}\n/);
+  assert.match(kernel, /digest: \$\{\{ steps\.sources\.outputs\.digest \}\}\n/);
+  assert.match(workflow.split("\n  kernel-build:\n")[1].split("\n  smoke:\n")[0],
+    /build-kernel\.sh\n[\s\S]*key: kernel-pair-arm64-\$\{\{ needs\.kernel\.outputs\.digest \}\}\n[\s\S]*name: subtree-kernel\n/);
   assert.match(workflow.split("\n  image:\n")[1], /^    if: .+\n    strategy:\n      fail-fast: false\n/);
-  assert.match(workflow, /smoke:\n    needs: kernel\n/);
+  assert.match(workflow, /smoke:\n    needs: \[kernel, kernel-build\]\n/);
   assert.match(workflow, /working-directory: scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.5\n +run: go test -mod=readonly -race/);
 });
 

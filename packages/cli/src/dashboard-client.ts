@@ -316,7 +316,7 @@ function details(job) {
   if (job.mode === "fleet" && receipt?.job) fact("Provider job", receipt.job)
   if (job.state === "cancelling") fact("Progress", "Cancellation requested. Waiting for the job to stop.")
   const mode = modeLabel(job)
-  if (mode) fact("Mode", mode === "Span" ? "Span · "+(job.vitest ? "test shards" : "distributed execution") : mode)
+  if (mode) fact("Mode", mode === "Span" ? "Span · distributed execution" : mode)
   if (!target || job.placement !== job.mode) fact(target ? "Target" : "Placement", [placement(job),receipt?.backend?.kind].filter(Boolean).join(" · "))
   const work = participation(job)
   if (work) fact("Participation", work)

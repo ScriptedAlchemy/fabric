@@ -9,10 +9,6 @@
       "types": "./dist/src/index.d.ts",
       "import": "./src/index.ts"
     },
-    "./browser": {
-      "types": "./dist/src/browser-cli.d.ts",
-      "import": "./src/browser-cli.ts"
-    },
     "./cli": {
       "types": "./dist/src/cli.d.ts",
       "import": "./src/cli.ts"
@@ -41,8 +37,7 @@
   "dependencies": {
     "@fabric/client": "0.0.0",
     "@fabric/contract": "0.0.0",
-    "@fabric/provider": "0.0.0",
-    "playwright": "1.66.1"
+    "@fabric/provider": "0.0.0"
   },
   "files": [
     "dist/src"

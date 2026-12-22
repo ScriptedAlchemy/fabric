@@ -81,7 +81,7 @@ flowchart LR
 
 Fabric keeps work on this machine, isolated from the network, until you ask for more.
 
-- **Placement is opt-in.** `fabric run` and `fabric dev` use this machine. A command goes elsewhere only with `--on NAME`, `--requires TERMS`, `--preset fleet`, `--distributed` or `--span`. `fabric dev` takes `--fleet`, `--span` or `--on`. The `placement` setting in `fabric.ts` applies only with `--placement project`. [Choose a machine](docs/placement.md)
+- **Placement is opt-in.** `fabric run` and `fabric dev` use this machine. A command goes elsewhere only with `--on NAME`, `--requires TERMS`, `--preset fleet` or `--distributed`. `fabric dev` takes `--fleet`, `--span` or `--on`. The `placement` setting in `fabric.ts` applies only with `--placement project`. [Choose a machine](docs/placement.md)
 - **A guest sees one directory.** It gets the project directory at `/workspace`, and a linked worktree's Git directories read-only. It sees no other host path unless you add `--mount`. `--dry-run` lists every mount. A host command in a provider's own worktree, with `fabric shell` or `fabric on ... --workspace NAME`, needs that provider to [approve you](docs/operators/workspace-shell.md#approve-the-caller).
 - **Native or portable.** `fabric doctor` reports `native-vm` when this machine can boot a KVM or Apple Virtualization guest. The default `local` preset uses it and falls back to the Wasm guest for stock commands. `--preset portable` always uses Wasm. Docker images, `--root` archives and guests above 2,048 MiB need a native VM.
 - **Networking is explicit.** Guests see only loopback. `--network direct` requests outbound access, and the provider must opt in with `--allow-guest-network` on `fabric up`, `fabric join` or `fabric service install`. `fabric status` then prints `direct network approved`. `--auto` cannot use direct networking. [Choose a toolchain and network](docs/project-commands.md#choose-a-toolchain-and-network)
@@ -264,7 +264,6 @@ The guide has the image, the three shares, `check.sh` in full, the placement rec
 - **Build or test one checkout several ways without collisions.** `fabric groups plan.json --image IMAGE --workspace DIR --out NEW_DIR` gives each group a private copy and publishes the outputs only when all succeed. [Groups](docs/operators/groups.md)
 - **Drive worktrees on several machines from one shell.** `fabric shell` runs each line as a host process on the machine that owns the worktree, with that machine's user and network. [Workspace shell](docs/operators/workspace-shell.md)
 - **Give guests a directory, or a fixed snapshot of one.** `fabric share ~/src --as src`, or add `--snapshot`. [Shares and snapshots](docs/operators/share-and-snapshots.md)
-- **Run Linux in a browser tab.** `fabric open`. [Browser guest](docs/operators/browser.md)
 - **Call Linux from Node or a Module Federation host.** [Node and Module Federation](docs/operators/node-and-federation.md)
 - **Request an iOS build from Linux.** Grant a VM or Span command one function on a Mac. [Host functions](docs/host-calls.md)
 - **Keep service state across calls.** [Application services](docs/operators/application-services.md)

@@ -48,7 +48,7 @@ sed -n 's/^fabric: receipt //p' receipt.txt
 | `span` | One guest, a wider guest, a span and independent fleet jobs |
 | `workspace` | One worktree owner with several |
 | `mount` | A guest beside an export with one on another provider |
-| `local`, `portable`, `browser` | The guests of this machine, and the browser guest in headless Chromium |
+| `local`, `portable` | The guests of this machine |
 | `speed` | Host ceilings, links, Fabric reads, root transfers and guest I/O |
 
 Try a mode first with two providers on this machine:
