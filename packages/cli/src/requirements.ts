@@ -52,9 +52,12 @@ export function requirements(tokens: readonly string[], host = false): Requireme
   return result;
 }
 
+export const avoids = ({ avoid }: Requirements, { id, name }: Pick<ProviderCapabilities, "id" | "name">) =>
+  !!avoid?.some(provider => provider === id || provider === name);
+
 export function matchesRequirements(needs: Requirements,
   provider: Pick<ProviderCapabilities, "id" | "name" | "platform" | "architecture" | "nativeAdmissionRefusal"> & { backends: readonly { kind: string }[] }) {
-  return !needs.avoid?.some(name => name === provider.name || name === provider.id) &&
+  return !avoids(needs, provider) &&
     (!needs.platform || provider.platform === needs.platform) &&
     (!needs.architecture || provider.architecture === needs.architecture) &&
     (!needs.backend || provider.backends.some(backend => backend.kind === needs.backend)) &&
