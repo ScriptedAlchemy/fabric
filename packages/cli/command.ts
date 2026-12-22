@@ -186,6 +186,7 @@ async function dispatch(command: Command, args: string[]): Promise<number> {
     case "quiet": return (await import("./src/quiet.ts")).quietCommand(args).catch(usageFromArguments);
     case "discover": return (await import("./src/status.ts")).discoverCommand(args).catch(usageFromArguments);
     case "status": return (await import("./src/status.ts")).statusCommand(args).catch(usageFromArguments);
+    case "uninstall": return (await import("./src/uninstall.ts")).uninstallCommand(args).catch(usageFromArguments);
     case "storage":
     case "clean": return (await import("./src/storage.ts")).storageCommand(command, args).catch(usageFromArguments);
     case "span": return (await import("./src/span.ts")).spanCommand(args, help).catch(usageFromArguments);

@@ -102,6 +102,7 @@ const usage = {
   env: environmentUsage,
   storage: "  fabric storage [--json]",
   clean: "  fabric clean [--dry-run] [--budget-mib N] [--older-than-days N] [--json]",
+  uninstall: "  fabric uninstall [--dry-run] [--yes]",
   ps: "  fabric ps [--json]",
   top: "  fabric top [--watch | --json]",
   logs: "  fabric logs JOB|last [--follow | --json]",
@@ -173,6 +174,7 @@ const guides: Record<Command, string> = {
   explain: "Show where a job ran, why it ran there, what it used and why it failed. Use last for the most recent job. A fleet receipt links the local and provider job IDs. A lost fleet job shows the last confirmed stage. Check for side effects before retrying.",
   storage: "Count disk blocks used in this Fabric home. Run fabric clean --dry-run to review eligible cache entries.",
   clean: "Remove expired and over-budget idle images, abandoned image builds and abandoned Span scratch. Use --dry-run first. A zero budget selects every eligible image. Leased images, environments and projects are protected.",
+  uninstall: "Remove Fabric from this machine for this user: the service, every home it recorded with its enrollment and environments, shared caches and the installation. It lists everything and asks first. It refuses while Fabric runs outside the installed service, and leaves files it did not make.",
   run: `fabric run COMMAND mounts this project read-write at /workspace in a Linux guest. Use --no-project to omit it.
 One fleet guest (--on, --requires, --preset fleet) gets a private copy. Writes disappear at exit.
 Use --output PATH to keep a file after success in artifacts/JOB in your Fabric home.

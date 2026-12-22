@@ -220,6 +220,23 @@ If a distributed command's submitting process dies, `fabric clean --dry-run` als
 
 A new independent distributed command also starts one bounded sweep for `span-run-*` scratch directories in `FABRIC_HOME/staging/span` and in [`FABRIC_HOME/span-scratch`](span.md#put-shared-files-on-a-data-volume). It removes only directories whose private owner record is intact, whose recorded PID is dead, whose identity and path have not changed, and whose owner record is at least `FABRIC_SCRATCH_DAYS` old. The default is seven days. Set `FABRIC_SCRATCH_DAYS=0` to expire verified dead owners immediately with no age grace. Invalid values prevent the command from starting. The sweep never touches named environment scratch, inventory or dry-run output. It keeps a directory when the provider does not confirm withdrawal within the shared sweep deadline. Explicit `fabric clean` keeps its existing behavior and waits for withdrawal without the automatic sweep deadline.
 
+## Remove Fabric from a machine
+
+```sh
+fabric uninstall --dry-run
+fabric uninstall
+```
+
+`fabric uninstall` lists what Fabric has on this machine for your user and asks before it removes anything: the installed service, every [recorded home](#review-disk-use) with its enrollment, environments and caches, the caches that homes share, the service log and an installation made by `install.sh`. Without a terminal it needs `--yes`. A line that says `WORK IS LOST` names environments, snapshots or published outputs that go with a home.
+
+- It refuses, and removes nothing, while any Fabric process runs outside the installed service. Stop those first. A provider in a systemd unit of your own has to be stopped and disabled there, and the unit file is yours to remove.
+- In a home it removes only the names that Fabric writes. Other files stay, and so does the directory that holds them. It does not follow a link such as `span-scratch` and prints where the link led.
+- A directory without a readable Fabric identity is not touched.
+- Homes that Fabric last used before it kept records are not found. Run `FABRIC_HOME=DIR fabric uninstall` for one of those.
+- If the service or a unit set `FABRIC_MACHINE_DIR`, `XDG_CACHE_HOME` or `XDG_STATE_HOME`, set the same value here.
+- The fabric's seed keeps listing the machine until you run the `fabric revoke` command that the list prints.
+- Docker's images, a global npm installation and `.fabric-cache` directories in projects stay.
+
 ## Keep existing scripts
 
 For a project command, put program arguments after the program name, as in `fabric run npm test -- --runInBand`. If you need a leading separator, choose access explicitly with `fabric run --project . -- npm test` or `fabric run --no-project -- uname -sm`. The portable preset and explicit mounts already omit the automatic project mount. Every run records a job, including commands with a leading separator. Add `--project DIR` to request one. Use `--no-project` for a tracked job without the project. [Trusted workspace shells](operators/workspace-shell.md) run as the provider's OS user and require separate approval. `fabric env shell NAME` opens a guest terminal.
