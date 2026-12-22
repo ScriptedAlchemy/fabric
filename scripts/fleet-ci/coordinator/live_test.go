@@ -533,6 +533,31 @@ func TestAnOldSpanMakesRoomForANewRecipe(t *testing.T) {
 	}
 }
 
+func TestAnOldSpanYieldsWhenItsReplacementCannotEvenOpen(t *testing.T) {
+	f := opened(t, 20, 60000)
+	c := f.next.Config
+	c.Image, c.MemoryMiB = "second", 32768
+	f.free = map[string]int{"one": 0, "two": 0}
+	f.restart(c, f.dir)
+	f.step(reopenAfter, nil)
+	f.step(yieldAfter-liveTick, nil)
+	if len(f.fake.held) != 1 || len(f.fake.drained) != 0 {
+		t.Fatalf("%d Spans, drained %v too early", len(f.fake.held), f.fake.drained)
+	}
+	f.step(liveTick, jobAvailable(1))
+	if !slices.Equal(f.fake.drained, []string{"span-1"}) || len(f.fake.started) != 0 {
+		t.Fatalf("drained %v, started %v", f.fake.drained, f.fake.started)
+	}
+	f.fake.end("span-1")
+	f.free = map[string]int{"one": 40000, "two": 40000}
+	f.step(liveTick, nil)
+	f.fake.measure("span-1", 20, 60000)
+	f.step(liveTick, nil)
+	if !f.up() || len(f.fake.started) != 1 {
+		t.Fatalf("up %t, started %v", f.up(), f.fake.started)
+	}
+}
+
 func TestASpanTakesNoJobItsProvidersMightEnd(t *testing.T) {
 	f := opened(t, 20, 60000)
 	f.step(replaceAfter, nil)
