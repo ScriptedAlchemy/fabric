@@ -520,9 +520,10 @@ int main(int argc, char **argv) {
     if (shutdown(CONTROL, SHUT_WR) < 0)
         die("finish control stream");
     pthread_join(receiver, NULL);
-    fprintf(stderr, "%s pager: pageBytes=%zu faults=%llu sent=%llu received=%llu "
+    fprintf(stderr, "%s pager: pageBytes=%zu faults=%llu requests=%llu upgrades=%llu sent=%llu received=%llu "
                     "discarded=%llu payloadBytes=%llu peakBackingBytes=%llu\n", argv[1], stats.page_size,
-            (unsigned long long)stats.faults, (unsigned long long)stats.pages_sent,
+            (unsigned long long)stats.faults, (unsigned long long)stats.requests,
+            (unsigned long long)stats.upgrades, (unsigned long long)stats.pages_sent,
             (unsigned long long)stats.pages_received, (unsigned long long)stats.discarded_pages,
             (unsigned long long)(stats.pages_sent * stats.page_size), (unsigned long long)(stats.peak_backed_pages * stats.page_size));
     return stop_status;

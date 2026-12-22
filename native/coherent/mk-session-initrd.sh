@@ -34,8 +34,6 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/r
 \$b mount -t tmpfs -o mode=1777 tmpfs /dev/shm
 \$b ip link set lo up
 cd /workspace
-# The agent binds its exec stub here.
-: >/.s
 # Setup stays on the primary. The other host's CPUs join before the session program starts.
 \$b taskset -p 1 \$\$ >/dev/null
 \$b stty -F /dev/ttyAMA0 raw -echo
