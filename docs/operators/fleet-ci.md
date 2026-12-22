@@ -77,11 +77,13 @@ The executable also accepts `serve` and `worker INSTANCE`. The coordinator calls
 
 ## Run jobs on a live Span
 
-`fabric-ci-coordinator live` keeps one Span open for each architecture and starts single-use runners on it as placed processes. It replaces the slots above once every job type has passed on it. Until then nothing in the workflow reads its signal, and it must not listen to a scale set the slot coordinator still serves.
+`fabric-ci-coordinator live` keeps one Span open for each architecture and starts single-use runners on it as placed processes. It replaces the slots above once every job type has passed on it. Until then nothing in the workflow reads its signal. It has scale sets of its own, `fabric-live-arm64` and `fabric-live-x64`, so both can run in one repository.
 
-- **No slots.** The dispatcher takes every job GitHub assigns. It starts a runner while the members' own kernels measure room for one: 4 idle CPUs, and 8 GiB available beyond a 4 GiB reserve. A new runner counts in full for its first minute. It runs on the member with the most room.
+- **No slots.** The dispatcher takes every job GitHub assigns. It starts a runner while a member has room for one: 4 idle CPUs, and 8 GiB available beyond a 4 GiB reserve. The member's own kernel and its machine's provider both measure this, and the lower reading counts, so other guests on the machine take room too. A machine that is paused or under pressure takes no new runner. A new runner counts in full for its first minute. It runs on the member with the most room.
 - **Origin.** The origin is a guest with 2 vCPUs and 2 GiB that runs no jobs. It needs a provider of its own, so enroll a second one on a machine of that architecture.
 - **Losses.** When the origin is lost, the dispatcher opens another Span at once and then waits longer after each failure, up to 10 minutes. A lost runner's job is never run again. Its registration is removed as soon as GitHub ends the job.
+- **Failed starts.** A member whose runner ends within 30 seconds without success gets no other for a minute, then one at a time after pauses that double up to 15 minutes. The same holds for every member while GitHub refuses registrations.
+- **Damaged state.** A runner or Span file that cannot be read is renamed to `NAME.json.bad` and logged. The dispatcher rebuilds what it needs from the name and from the Spans, and goes on.
 - **Restarts.** Each Span belongs to a holder process that outlives the dispatcher. A restarted dispatcher finds its Spans and runners under `~/.local/share/fabric-ci/live-state`.
 - **Replacement.** The dispatcher opens the next Span when its configuration or its own Span code changes, after 6.5 hours, or when a missing member has returned. New jobs go to the next Span once it is ready. The old one ends with its last job, or after 60 minutes. Members need a provider that allows 8-hour jobs. The next guest is admitted only while its full size is free beside the old one, so leave that much room when you choose `memoryMiB`. If it never fits, the old Span stops taking jobs an hour before the limit and the signal goes down until the next one opens.
 - **Slow disks.** Neither the dispatcher nor the origin needs a particular machine. Any enrolled Linux host will do, but choose one whose disk is not busy, such as gx10-dd3d or gx10-6a8d for ARM64 and ubuntu-main for x64. A slow state write delays only the next start. A runner's own output stays in memory, and its last 2,000 characters are logged if it fails.
@@ -92,15 +94,17 @@ Set `~/.config/fabric-ci-live.json`, mode 0600. Leave out an architecture to run
 {
   "repository": "ScriptedAlchemy/fabric",
   "arm64": {
-    "setId": 1, "fabric": "/opt/fabric/bin/fabric", "home": "/home/ci/.fabric", "image": "sha256:ARM64_IMAGE_ID",
+    "image": "sha256:ARM64_IMAGE_ID", "fabric": "/opt/fabric/bin/fabric", "home": "/home/ci/.fabric",
     "origin": "gx10-dd3d-origin", "members": ["acer", "gx10-6a8d", "gx10-dd3d"], "cpus": 20, "memoryMiB": 98304
   }
 }
 ```
 
-Install [the service](../../scripts/fleet-ci/fabric-ci-live.service) beside the coordinator binary. `systemctl --user stop fabric-ci-live` stops the dispatcher and leaves its Spans and jobs running. To end them too, run `pkill -f 'fabric-ci-coordinator span '` afterwards.
+Run `fabric-ci-coordinator provision-live` once. It finds or creates each scale set and saves its `setId` in this file. Then install [the service](../../scripts/fleet-ci/fabric-ci-live.service) beside the coordinator binary. `systemctl --user stop fabric-ci-live` stops the dispatcher and leaves its Spans and jobs running. To end them too, run `pkill -f 'fabric-ci-coordinator span '` afterwards.
 
-The dispatcher publishes one signal to `FABRIC_LIVE_SPAN` in the `fabric-ci-routing` environment every minute and on each change: `{"at": MILLISECONDS, "up": true}`. It is up while every configured Span can take work. A run checks it once and uses GitHub's runners if it is down, missing, or more than three minutes old.
+The dispatcher publishes one signal to `FABRIC_LIVE_SPAN` in the `fabric-ci-routing` environment every minute and on each change: `{"at": MILLISECONDS, "up": true}`. It is up while every configured Span can start jobs. It goes down when a Span is gone, when no member has had room for 5 minutes, or when queued jobs have seen no start for 5 minutes. A start brings it back. A GitHub failure shorter than 2 minutes does not change it. A run checks it once and uses GitHub's runners if it is down, missing, or more than three minutes old.
+
+A job cannot change its label once it is queued. Jobs that were queued before the signal went down start when their Span works again. If a pool has been unable to start jobs for 45 minutes, the dispatcher cancels the runs with a job queued for it that long, so they fail in sight. Start those runs again to use GitHub's runners. If the dispatcher itself is stopped, cancel them yourself. GitHub ends queued jobs after a day.
 
 ## Build the macOS helper on a trusted Mac
 

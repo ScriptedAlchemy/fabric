@@ -36,6 +36,7 @@ type fakeGitHub struct {
 	busy       map[string]bool
 	minted     int
 	registered []string
+	mintErr    error
 }
 
 func newFakeGitHub(p pool) *fakeGitHub {
@@ -53,6 +54,9 @@ func (f *fakeGitHub) AcquireJobs(_ context.Context, ids []int64) ([]int64, error
 
 func (f *fakeGitHub) GenerateJitRunnerConfig(_ context.Context, s *scaleset.RunnerScaleSetJitRunnerSetting, id int) (*scaleset.RunnerScaleSetJitRunnerConfig, error) {
 	f.minted++
+	if f.mintErr != nil {
+		return nil, f.mintErr
+	}
 	f.runners[s.Name] = f.minted
 	f.registered = append(f.registered, s.Name)
 	return &scaleset.RunnerScaleSetJitRunnerConfig{EncodedJITConfig: encodeEnvelope(jitFiles()),
@@ -154,11 +158,13 @@ type liveFixture struct {
 	clock   time.Time
 	offered int
 	members []string
+	host    hostLoad // What every machine reports about itself.
 }
 
 func newLiveFixture(t *testing.T) *liveFixture {
 	p := testPool()
-	f := &liveFixture{t: t, github: newFakeGitHub(p), clock: time.Unix(1_800_000_000, 0), members: []string{"one", "two"}}
+	f := &liveFixture{t: t, github: newFakeGitHub(p), clock: time.Unix(1_800_000_000, 0), members: []string{"one", "two"},
+		host: hostLoad{State: "ready", Backends: []string{"native-vm"}}}
 	f.fake = &fakeSpans{now: func() time.Time { return f.clock }}
 	f.restart(spanConfig{SetID: p.setID, Image: "first", Members: f.members}, t.TempDir())
 	return f
@@ -168,13 +174,19 @@ func newLiveFixture(t *testing.T) *liveFixture {
 func (f *liveFixture) restart(c spanConfig, dir string) {
 	d := newDispatcher(testPool(), c, dir, func() {})
 	d.spans, d.now = f.fake, func() time.Time { return f.clock }
-	d.ready = func(context.Context, spanConfig) ([]string, error) { return f.members, nil }
+	d.hosts = func() hostSnapshot {
+		machines := map[string]hostLoad{"": f.host}
+		for _, name := range f.members {
+			machines[name] = f.host
+		}
+		return hostSnapshot{f.clock, machines}
+	}
 	d.client, d.session, d.max = f.github, f.github, func(n int) { f.offered = n }
 	f.dispatcher = d
 }
 
-func (f *liveFixture) step(after time.Duration, msg *scaleset.RunnerScaleSetMessage) {
-	f.t.Helper()
+// pass moves the clock while every member keeps reporting its load.
+func (f *liveFixture) pass(after time.Duration) {
 	f.clock = f.clock.Add(after)
 	for _, s := range f.fake.held {
 		if s.status != nil {
@@ -184,6 +196,11 @@ func (f *liveFixture) step(after time.Duration, msg *scaleset.RunnerScaleSetMess
 			}
 		}
 	}
+}
+
+func (f *liveFixture) step(after time.Duration, msg *scaleset.RunnerScaleSetMessage) {
+	f.t.Helper()
+	f.pass(after)
 	if err := f.Scale(f.t.Context(), msg); err != nil {
 		f.t.Fatal(err)
 	}
@@ -251,7 +268,7 @@ func TestARunnerThatEndsIsForgottenAndUnregistered(t *testing.T) {
 	jobs[name] = job
 	f.github.finish(name)
 	f.step(liveTick, nil)
-	left, err := f.runners()
+	left, err := f.runners(f.fake.held)
 	if err != nil || len(left) != 0 || len(jobs) != 0 || len(f.github.runners) != 0 || len(f.fake.started) != 1 {
 		t.Fatalf("left state %v, jobs %v, registrations %v, %d starts, error %v", left, jobs, f.github.runners, len(f.fake.started), err)
 	}
@@ -262,6 +279,7 @@ func TestALostRunnerIsNeverReplacedWhileGitHubCountsItsJob(t *testing.T) {
 	f.step(liveTick, jobAvailable(1))
 	name := f.fake.started[0].ID
 	f.github.take(name)
+	f.step(provenAfter, nil)
 	jobs := f.fake.span("span-1").status.Jobs
 	jobs[name] = SpanJob{Member: jobs[name].Member, Done: true, Lost: true}
 	f.step(liveTick, nil)
@@ -461,6 +479,221 @@ func TestAFailedRunnerHoldsItsMember(t *testing.T) {
 	}
 }
 
+// endEvery makes each runner that a Span has end at once with the given status.
+func (f *liveFixture) endEvery(code int) {
+	for _, s := range f.fake.held {
+		for id, job := range s.status.Jobs {
+			job.Done, job.Code = true, code
+			s.status.Jobs[id] = job
+		}
+	}
+}
+
+// watch steps for a time and returns how long the signal was up and how often it changed.
+func (f *liveFixture) watch(span time.Duration, between func()) (up time.Duration, changes int) {
+	f.t.Helper()
+	last := f.up()
+	for range int(span / liveTick) {
+		f.step(liveTick, nil)
+		if f.up() {
+			up += liveTick
+		}
+		if f.up() != last {
+			last, changes = f.up(), changes+1
+		}
+		between()
+	}
+	return up, changes
+}
+
+func TestTheSignalGoesDownWhileNothingStarts(t *testing.T) {
+	broken := errors.New("HTTP 500")
+	for _, tc := range []struct {
+		name   string
+		mints  int // The most registrations one waiting job may cost in an hour.
+		cause  func(*liveFixture)
+		during func(*liveFixture)
+	}{
+		{"no memory", 0, func(f *liveFixture) { f.fake.measure("span-1", 20, 8000) }, func(*liveFixture) {}},
+		{"a launcher that exits 127", 16, func(*liveFixture) {}, func(f *liveFixture) { f.endEvery(127) }},
+		{"GitHub refuses registrations", 9, func(f *liveFixture) { f.github.mintErr = broken }, func(*liveFixture) {}},
+		{"the Span takes no starts", 16, func(f *liveFixture) { f.fake.mute = broken }, func(*liveFixture) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := opened(t, 20, 60000)
+			tc.cause(f)
+			f.step(liveTick, jobAvailable(1))
+			up, changes := f.watch(time.Hour, func() { tc.during(f) })
+			if up > patience+liveTick || changes != 1 || f.up() || f.github.minted > tc.mints {
+				t.Fatalf("up for %s with %d changes and %d registrations for one job", up, changes, f.github.minted)
+			}
+			// Once the cause is gone the waiting job starts, and that brings the signal back.
+			f.fake.measure("span-1", 20, 60000)
+			f.github.mintErr, f.fake.mute = nil, nil
+			f.watch(longestRetry+time.Minute, func() {})
+			if !f.up() {
+				t.Fatal("still down after the job started")
+			}
+		})
+	}
+}
+
+func TestTheSignalRecoversWithoutAJobToTryWith(t *testing.T) {
+	f := opened(t, 20, 60000)
+	f.step(liveTick, jobAvailable(1))
+	f.watch(30*time.Minute, func() { f.endEvery(127) })
+	f.github.set.Statistics.TotalAssignedJobs = 0
+	f.watch(longestRetry+2*heartbeat, func() {})
+	if !f.up() {
+		t.Fatal("down for good after the waiting job was cancelled")
+	}
+}
+
+func TestFullMachinesTurnNewRunsAway(t *testing.T) {
+	f := opened(t, 20, 60000)
+	f.fake.measure("span-1", 0, 60000)
+	if up, changes := f.watch(10*time.Minute, func() {}); up > patience || changes != 1 {
+		t.Fatalf("up for %s with %d changes while no member had room", up, changes)
+	}
+	f.fake.measure("span-1", 20, 60000)
+	f.step(liveTick, nil)
+	if !f.up() {
+		t.Fatal("down although the machines have room again")
+	}
+}
+
+func TestAShortGitHubFailureLeavesTheSignalAlone(t *testing.T) {
+	f := opened(t, 20, 60000)
+	statistics := f.github.set.Statistics
+	f.github.set.Statistics = nil
+	f.pass(heartbeat)
+	if err := f.Scale(t.Context(), nil); err == nil || !f.up() {
+		t.Fatalf("after one failed read: error %v, up %t", err, f.up())
+	}
+	f.pass(2 * heartbeat)
+	if f.up() {
+		t.Fatal("up without GitHub")
+	}
+	f.github.set.Statistics = statistics
+	f.step(liveTick, nil)
+	if !f.up() {
+		t.Fatal("down after GitHub came back")
+	}
+}
+
+func TestOtherWorkOnAHostTakesRoom(t *testing.T) {
+	number := func(n int) *int { return &n }
+	for _, tc := range []struct {
+		name string
+		host hostLoad
+		want int
+	}{
+		{"idle", hostLoad{Cores: 20, HostCPUPercent: number(0), HostAvailableMiB: number(100000)}, 10},
+		{"busy", hostLoad{Cores: 20, HostCPUPercent: number(75)}, 2},
+		{"full", hostLoad{Cores: 20, HostCPUPercent: number(95)}, 0},
+		{"short of memory", hostLoad{HostAvailableMiB: number(reserveMemoryMiB + 2*runnerMemoryMiB)}, 4},
+		{"under pressure or paused", hostLoad{Backends: []string{}}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := opened(t, 20, 60000)
+			tc.host.State = "ready"
+			if tc.host.Backends == nil {
+				tc.host.Backends = []string{"native-vm"}
+			}
+			f.host = tc.host
+			f.step(liveTick, jobAvailable(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
+			if len(f.fake.started) != tc.want {
+				t.Fatalf("started %d runners, want %d", len(f.fake.started), tc.want)
+			}
+		})
+	}
+}
+
+func TestABadRunnerFileStopsNothing(t *testing.T) {
+	f := opened(t, 20, 60000)
+	f.step(liveTick, jobAvailable(1))
+	running := f.fake.started[0].ID
+	f.github.take(running)
+	ended := newRunner(f.pool, f.clock).Name
+	f.github.runners[ended] = 99
+	stray := filepath.Join(f.dir, f.pool.label+"-notes.json")
+	for _, file := range []string{f.path(running), f.path(ended), stray} {
+		if err := os.WriteFile(file, []byte(`{"Name":`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// While the Span does not answer it may still have either runner.
+	s := f.fake.span("span-1")
+	status := s.status
+	s.status = nil
+	f.step(liveTick, nil)
+	if f.github.runners[ended] == 0 {
+		t.Fatal("removed a runner that may still run")
+	}
+	s.status = status
+	f.step(liveTick, jobAvailable(2))
+	left, err := f.runners(f.fake.held)
+	if err != nil || len(left) != 2 || len(f.fake.started) != 2 || f.github.runners[ended] != 0 || f.github.runners[running] == 0 {
+		t.Fatalf("runners %+v, %d starts, registrations %v, error %v", left, len(f.fake.started), f.github.runners, err)
+	}
+	for _, file := range []string{f.path(running), f.path(ended), stray} {
+		if data, err := os.ReadFile(file + ".bad"); err != nil || string(data) != `{"Name":` {
+			t.Fatalf("%s was not kept: %q, %v", file, data, err)
+		}
+	}
+}
+
+func TestLivePoolsHaveTheirOwnScaleSets(t *testing.T) {
+	slots := (config{}).pools()
+	for i, p := range livePools() {
+		if p.label != "fabric-live-"+p.arch || p.platform != slots[i].platform || p.label == slots[i].label {
+			t.Fatalf("live pool %+v beside slot pool %+v", p, slots[i])
+		}
+		p.setID = 17
+		if verifySet(testSet(p), p) != nil || verifySet(testSet(p), slots[i]) == nil {
+			t.Fatal("a scale set passes for the wrong pool")
+		}
+	}
+	path := filepath.Join(t.TempDir(), "live.json")
+	span := spanConfig{Fabric: "/bin/fabric", Home: "/home", Image: "sha256:" + strings.Repeat("a", 64), Origin: "origin", Members: []string{"one"}, CPUs: 4, MemoryMiB: 8192}
+	if err := writePrivate(path, liveConfig{Repository: "owner/repo", X64: &span}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadLiveConfig(path, true); err != nil {
+		t.Fatalf("before provisioning: %v", err)
+	}
+	if _, err := loadLiveConfig(path, false); err == nil {
+		t.Fatal("ran without a scale set ID")
+	}
+}
+
+func TestStrandedRunsAreThoseQueuedTooLongForThisPool(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	job := func(status, label, created string) string {
+		return fmt.Sprintf(`{"status":%q,"labels":[%q],"created_at":%q}`, status, label, created)
+	}
+	old, fresh := "2027-01-15T07:00:00Z", "2027-01-15T07:59:00Z"
+	script := `#!/bin/sh
+case "$2" in
+  *status=queued*) echo '{"workflow_runs":[{"id":1},{"id":2}]}';;
+  *status=in_progress*) echo '{"workflow_runs":[{"id":3},{"id":4}]}';;
+  */runs/1/*) echo '{"jobs":[` + job("queued", "fabric-live-x64", old) + `,` + job("queued", "fabric-live-x64", old) + `]}';;
+  */runs/2/*) echo '{"jobs":[` + job("queued", "fabric-live-x64", fresh) + `]}';;
+  */runs/3/*) echo '{"jobs":[` + job("in_progress", "fabric-live-x64", old) + `,` + job("queued", "fabric-jit-x64", old) + `]}';;
+  */runs/4/*) echo '{"jobs":[` + job("completed", "ubuntu-26.04", old) + `,` + job("queued", "fabric-live-x64", old) + `]}';;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := time.Parse(time.RFC3339, "2027-01-15T07:15:00Z")
+	runs, err := strandedRuns(t.Context(), "owner/repo", "fabric-live-x64", before)
+	if err != nil || !slices.Equal(runs, []int64{1, 4}) {
+		t.Fatalf("stranded runs %v, error %v", runs, err)
+	}
+}
+
 func TestTheSignalNeedsEverySpan(t *testing.T) {
 	a, b := opened(t, 20, 60000), opened(t, 20, 60000)
 	pools := []*dispatcher{a.dispatcher, b.dispatcher}
@@ -479,7 +712,8 @@ func TestTheSignalNeedsEverySpan(t *testing.T) {
 // fakeFabric stands in for the Fabric CLI. It runs the origin agent on this machine, where every member is a process.
 const fakeFabric = `#!/bin/sh
 if [ "$1" = status ]; then
-  echo '{"machines":[{"name":"origin","state":"ready"},{"name":"one","state":"ready"},{"name":"two","state":"unreachable"}]}'
+  echo '{"machines":[{"name":"origin","state":"ready","backends":["wasm","native-vm"]},
+    {"name":"one","state":"ready","backends":["native-vm"],"cores":20,"hostCpuPercent":0,"hostAvailableMiB":5000},{"name":"two","state":"ready","backends":[]}]}'
   exit
 fi
 printf '%s\n' "$@" > "$FABRIC_HOME/args"
@@ -516,7 +750,11 @@ func processSpan(t *testing.T, runner ...string) (spanDir, generation) {
 	}
 	c := spanConfig{SetID: 1, Fabric: filepath.Join(root, "cli"), Home: root, Image: "sha256:" + strings.Repeat("a", 64),
 		Origin: "origin", Members: []string{"one", "two"}, CPUs: 4, MemoryMiB: 8192}
-	members, err := readyMembers(t.Context(), c)
+	hosts, err := readHosts(t.Context(), c)
+	members := hosts.members(c, time.Now())
+	if one := hosts.machines["one"]; one.Cores != 20 || *one.HostCPUPercent != 0 || *one.HostAvailableMiB != 5000 {
+		t.Fatalf("read host load %+v", one)
+	}
 	if err != nil || !slices.Equal(members, []string{"one"}) {
 		t.Fatalf("ready members %v, error %v", members, err)
 	}

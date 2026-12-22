@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/rpc"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -62,7 +64,7 @@ var runnerCommand = []string{"/usr/local/bin/fabric-job", "--memory-mib", strcon
 func (c spanConfig) valid() bool {
 	names := append([]string{c.Origin}, c.Members...)
 	slices.Sort(names)
-	return c.SetID > 0 && filepath.IsAbs(c.Fabric) && filepath.IsAbs(c.Home) && imageID.MatchString(c.Image) &&
+	return filepath.IsAbs(c.Fabric) && filepath.IsAbs(c.Home) && imageID.MatchString(c.Image) &&
 		len(c.Members) > 0 && names[0] != "" && len(slices.Compact(names)) == len(c.Members)+1 &&
 		c.CPUs > 0 && c.MemoryMiB > 0
 }
@@ -364,7 +366,15 @@ func (d spanDir) list() ([]heldSpan, error) {
 		}
 		data, err := os.ReadFile(file)
 		if err != nil || json.Unmarshal(data, &s.generation) != nil {
-			return nil, errors.New("read a live Span's saved configuration")
+			// The holder has read it. Without a recipe the Span is replaced as soon as another can open.
+			opened, _ := time.Parse("20060102150405.000", s.name[5:19]+"."+s.name[19:])
+			s.generation = generation{Opened: opened}
+			if err := setAside(file); err != nil {
+				return nil, err
+			}
+			if err := writePrivate(file, s.generation); err != nil {
+				return nil, errors.New("save a live Span's configuration")
+			}
 		}
 		var status SpanStatus
 		if d.call(s.name, "Status", struct{}{}, &status) == nil {
@@ -418,23 +428,70 @@ func (d spanDir) forget(name, id string) error { return d.call(name, "Forget", i
 
 func (d spanDir) drain(name string) error { return d.call(name, "Drain", struct{}{}, new(struct{})) }
 
-// readyMembers names the configured members Fabric can reach now, or nil while the origin is not ready.
-func readyMembers(ctx context.Context, c spanConfig) ([]string, error) {
+// hostLoad is what a provider reports about its whole machine, other guests included.
+type hostLoad struct {
+	Name, State      string
+	Backends         []string
+	Cores            int
+	HostCPUPercent   *int
+	HostAvailableMiB *int
+}
+
+// open is false for a machine that is unreachable, paused or under pressure. Its provider then offers no backend.
+func (h hostLoad) open() bool { return h.State == "ready" && slices.Contains(h.Backends, "native-vm") }
+
+type hostSnapshot struct {
+	at       time.Time
+	machines map[string]hostLoad
+}
+
+// members names the configured members that can hold a guest now. There are none while the origin cannot.
+func (s hostSnapshot) members(c spanConfig, now time.Time) []string {
+	if now.Sub(s.at) >= hostMaxAge || !s.machines[c.Origin].open() {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(c.Members), func(name string) bool { return !s.machines[name].open() })
+}
+
+func readHosts(ctx context.Context, c spanConfig) (hostSnapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
+	at := time.Now()
 	data, err := fabricCommand(ctx, c, "status", "--json").Output()
-	var status struct {
-		Machines []struct{ Name, State string }
-	}
+	var status struct{ Machines []hostLoad }
 	if err != nil || json.NewDecoder(bytes.NewReader(data)).Decode(&status) != nil {
-		return nil, errors.New("Fabric status failed")
+		return hostSnapshot{}, errors.New("Fabric status failed")
 	}
-	ready := map[string]bool{}
+	machines := map[string]hostLoad{}
 	for _, machine := range status.Machines {
-		ready[machine.Name] = machine.State == "ready"
+		machines[machine.Name] = machine
 	}
-	if !ready[c.Origin] {
-		return nil, nil
+	return hostSnapshot{at, machines}, nil
+}
+
+// hostWatch keeps the last reading, so a slow provider never holds up the dispatcher.
+type hostWatch struct{ last atomic.Pointer[hostSnapshot] }
+
+func (w *hostWatch) read() hostSnapshot {
+	if last := w.last.Load(); last != nil {
+		return *last
 	}
-	return slices.DeleteFunc(slices.Clone(c.Members), func(name string) bool { return !ready[name] }), nil
+	return hostSnapshot{}
+}
+
+func (w *hostWatch) follow(ctx context.Context, c spanConfig) {
+	ticker := time.NewTicker(hostMaxAge / 4)
+	defer ticker.Stop()
+	for {
+		if snapshot, err := readHosts(ctx, c); err == nil {
+			w.last.Store(&snapshot)
+		} else if ctx.Err() == nil {
+			log.Print(err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }

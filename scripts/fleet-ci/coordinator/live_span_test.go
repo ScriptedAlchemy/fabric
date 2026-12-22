@@ -23,7 +23,7 @@ func TestRealSpan(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &c) != nil || !c.valid() {
 		t.Fatalf("invalid Span configuration, error %v", err)
 	}
-	pools := (config{}).pools()
+	pools := livePools()
 	p := pools[slices.IndexFunc(pools[:], func(p pool) bool { return p.platform == "linux/"+runtime.GOARCH })]
 	p.setID = c.SetID
 	github := newFakeGitHub(p)
@@ -44,9 +44,12 @@ touch ~/_work/file; test "$(stat -f -c %T ~/_work)" = ext2/ext3
 timeout 10 bash -c 'echo > /dev/tcp/github.com/443'
 echo "job ok as $(id -un)"; sleep `+seconds, "job")
 	}
+	watch := &hostWatch{}
+	go watch.follow(t.Context(), c)
 	start := func(c spanConfig, runner []string) *dispatcher {
 		d := newDispatcher(p, c, dir, func() {})
 		d.client, d.session, d.max = github, github, func(int) {}
+		d.hosts = watch.read
 		d.next = newGeneration(c, p.platform, runner)
 		return d
 	}
