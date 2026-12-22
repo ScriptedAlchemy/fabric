@@ -1,7 +1,7 @@
 FROM ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f AS actions
 FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS node
 # Exactly the version go.mod names. Any other makes Go download a toolchain in every job.
-FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS go
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS go
 # The guest images the unkernel package downloads on first use, so a test needs no network for them.
 FROM node AS unkernel
 ARG UNKERNEL_VERSION=0.3.0-261208-e33fa0c
