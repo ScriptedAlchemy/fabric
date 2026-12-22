@@ -92,10 +92,9 @@ test("project jobs capture receipts, actual files, binary logs and network selec
   assert.ok(stderr.includes(first.id));
   assert.doesNotMatch((await cli("inspect", first.id)).stdout, /test-unique/);
   assert.equal((await cli("logs", first.id)).stdout, stdout);
-  const plan = await cli("run", "--auto", "--dry-run", "--json", ...size, "--env", "SECRET=test-unique", "sh", "-ec",
+  const plan = await cli("run", "--dry-run", "--json", ...size, "--env", "SECRET=test-unique", "sh", "-ec",
     "cat input > output; cat /proc/net/dev");
   assert.equal(JSON.parse(plan.stdout).mode, "local");
-  assert.match(JSON.parse(plan.stdout).reason, /No local provider/);
   assert.doesNotMatch(plan.stdout, /test-unique/);
   assert.equal(JSON.parse((await cli("ps", "--json")).stdout).length, 1);
   const direct = await cli("run", "--network", "direct", ...size, "cat", "/proc/net/dev");
@@ -260,12 +259,11 @@ test("project exports reach the requested provider and span, then retire", { ski
   await assert.rejects(run("--on", "fleet-2", "--network", "direct", "touch", "unexpected"), /--allow-guest-network/);
   await assert.rejects(run("--on", "missing", "touch", "unexpected"), /No ready provider named missing/);
   await assert.rejects(readFile(join(project, "unexpected")), { code: "ENOENT" });
-  const automatic = () => run("--auto", "sh", "-ec", "echo invocation >> count; FABRIC_SPAN=remote /bin/cat input </dev/null");
-  assert.equal((await automatic()).stdout, "hello");
+  const command = ["sh", "-ec", "echo invocation >> count; FABRIC_SPAN=remote /bin/cat input </dev/null"];
+  assert.equal((await run(...command)).stdout, "hello");
   const [baseline] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
   assert.equal(baseline.mode, "local");
-  assert.match((await fleet.run(["explain", baseline.id])).stdout, /local baseline/);
-  assert.equal((await automatic()).stdout, "hello");
+  assert.equal((await run("--distributed", ...command)).stdout, "hello");
   const [trial] = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
   assert.equal(trial.mode, "span");
   assert.equal("remoteProcesses" in trial, false);
@@ -273,7 +271,6 @@ test("project exports reach the requested provider and span, then retire", { ski
   assert.ok(trial.resources.every(host => host.processes >= 1));
   assert.ok(trial.distribution.remoteProcesses > 0);
   const explanation = (await fleet.run(["explain", trial.id])).stdout;
-  assert.match(explanation, /local result/);
   assert.match(explanation, /2 of 2 providers.*2 online vCPUs/);
   assert.match(explanation, /1 on origin.*1 remote/);
   assert.match(explanation, /Direct output: 5 bytes/);

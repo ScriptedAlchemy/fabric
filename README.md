@@ -81,7 +81,7 @@ flowchart LR
 
 Fabric keeps work on this machine, isolated from the network, until you ask for more.
 
-- **Placement is opt-in.** `fabric run` and `fabric dev` use this machine. A command goes elsewhere only with `--on NAME`, `--requires TERMS`, `--preset fleet`, `--distributed`, `--span` or `--auto`. `fabric dev` takes `--fleet`, `--span` or `--on`. The `placement` setting in `fabric.ts` applies only with `--placement project`. [Choose a machine](docs/placement.md)
+- **Placement is opt-in.** `fabric run` and `fabric dev` use this machine. A command goes elsewhere only with `--on NAME`, `--requires TERMS`, `--preset fleet`, `--distributed` or `--span`. `fabric dev` takes `--fleet`, `--span` or `--on`. The `placement` setting in `fabric.ts` applies only with `--placement project`. [Choose a machine](docs/placement.md)
 - **A guest sees one directory.** It gets the project directory at `/workspace`, and a linked worktree's Git directories read-only. It sees no other host path unless you add `--mount`. `--dry-run` lists every mount. A host command in a provider's own worktree, with `fabric shell` or `fabric on ... --workspace NAME`, needs that provider to [approve you](docs/operators/workspace-shell.md#approve-the-caller).
 - **Native or portable.** `fabric doctor` reports `native-vm` when this machine can boot a KVM or Apple Virtualization guest. The default `local` preset uses it and falls back to the Wasm guest for stock commands. `--preset portable` always uses Wasm. Docker images, `--root` archives and guests above 2,048 MiB need a native VM.
 - **Networking is explicit.** Guests see only loopback. `--network direct` requests outbound access, and the provider must opt in with `--allow-guest-network` on `fabric up`, `fabric join` or `fabric service install`. `fabric status` then prints `direct network approved`. `--auto` cannot use direct networking. [Choose a toolchain and network](docs/project-commands.md#choose-a-toolchain-and-network)
@@ -113,7 +113,7 @@ fabric dashboard
 
 The second command lists the project on beta. The third starts a shell on the Span origin and asks the other guest to list the same files. Replace the shell command with `sh check.sh` to run your own script.
 
-Use `--local` to stay on this machine, `--no-project` to omit the directory, or `--auto` to choose from observed runs. `fabric run npm test` selects a Node image and needs Docker, a native guest and dependencies prepared for Linux. A [trusted host shell](docs/operators/workspace-shell.md) needs separate approval.
+Use `--local` to stay on this machine or `--no-project` to omit the directory. `fabric run npm test` selects a Node image and needs Docker, a native guest and dependencies prepared for Linux. A [trusted host shell](docs/operators/workspace-shell.md) needs separate approval.
 
 [Jobs and cleanup](docs/project-commands.md) · [Persistent environments](docs/environments.md) · [TypeScript and coding agents](docs/sdk.md) · [Module Federation](docs/module-federation.md) · [The dashboard](docs/federated-control.md)
 
