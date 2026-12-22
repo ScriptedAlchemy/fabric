@@ -362,13 +362,39 @@ for (const loss of ["member removal", "lease expiry"]) {
         t.mock.timers.tick(250);
         await immediate();
         assert.equal((await fs.getattr("/hello")).size, 5);
-        now += 250_000_000n;
+        // Past its deadline the mount waits for a fresh view, and it ends once none has come for 15 seconds.
+        now += 15_250_000_000n;
       }
       await assert.rejects(fs.getattr("/hello"), { code: "EACCES", message: loss === "member removal" ? /revoked/ : /lease expired/ });
     } finally {
       await fs.close();
       t.mock.timers.reset();
     }
+  });
+}
+
+for (const route of ["own provider", "pinned TLS peer"]) {
+  test(`a mount on the ${route} keeps its files after the exporting provider stalls past the lease deadline`, async t => {
+    let now = process.hrtime.bigint();
+    t.mock.method(process.hrtime, "bigint", () => now);
+    const fabric = await openFabric(t);
+    const member = route === "own provider" ? fabric.seedKey : await fabric.enroll("writer");
+    await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "rw", allow: "enrolled", ttlMs: 60_000 });
+    const grant = await fabric.post(member, "/v1/files/grants", { export: "fixtures", audience: member.id, job, mode: "rw" });
+    assert.equal(grant.status, 200, JSON.stringify(grant.body));
+    const fs = route === "own provider" ? await localMount(fabric, grant.body, t.signal) : await fabric.mount(member, grant.body);
+    try {
+      const held = await fs.open("/hello", { read: true, write: true, truncate: false, append: false });
+      now += 2_000_000_000n;
+      assert.equal((await fs.getattr("/hello")).size, 5);
+      await held.write(0, Buffer.from("world"));
+      assert.equal(Buffer.from(await held.read(0, 5)).toString(), "world");
+      await held.close();
+      now += 2_000_000_000n;
+      if (route === "own provider") return;
+      assert.equal(await fabric.authority.revoke(member.id), true);
+      await assert.rejects(fs.getattr("/hello"), { code: "EACCES", message: /revoked/ });
+    } finally { await fs.close(); }
   });
 }
 
