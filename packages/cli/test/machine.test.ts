@@ -56,7 +56,7 @@ test("a module's functions run in another process and answer with their values",
   assert.equal(await checks.leave(), "left");
   assert.equal(await checks.imitate(), "real");
   assert.equal(calls[0]!.image, "node:26");
-  assert.equal(calls[0]!.source, import.meta.dirname);
+  assert.equal(calls[0]!.source, false);
   assert.equal(await Promise.resolve(checks), checks);
   assert.deepEqual(await readdir(join(fabricHome(), "staging", "call")), []);
 });
@@ -134,9 +134,9 @@ test("a slow reader holds the generator back, and leaving the loop stops its job
 test("options can depend on the call, and with() overrides them for one use", async () => {
   const { connect, calls } = local();
   const checks = connect(call => ({ env: { CALL: call.name === "add" ? String(call.args[0]) : call.name }, timeout: "1m" }));
-  await Promise.all([checks.add(1, 2), checks.with({ timeout: "2m", source: false }).add(3, 4)]);
+  await Promise.all([checks.add(1, 2), checks.with({ timeout: "2m", source: "." }).add(3, 4)]);
   assert.deepEqual(calls.map(({ env, timeout, source }) => [env!.CALL, timeout, source]).sort(),
-    [["1", "1m", import.meta.dirname], ["3", "2m", false]]);
+    [["1", "1m", false], ["3", "2m", import.meta.dirname]]);
 });
 
 test("cancelling a call stops its function and rejects with the caller's reason", async () => {

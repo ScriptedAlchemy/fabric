@@ -70,7 +70,7 @@ export function machineOn(run: Run) {
       const nonce = randomUUID();
       // Written now, so that the caller can change its arguments while the call waits.
       const stdin = JSON.stringify({ nonce, name, args });
-      const { source = ".", inputs = {}, onStdout, ...rest } = {
+      const { source = false, inputs = {}, onStdout, ...rest } = {
         ...typeof options === "function" ? options({ name, args } as MachineCall<M>) : options, ...overrides,
       };
       const signal = rest.signal ? AbortSignal.any([rest.signal, stop]) : stop;
