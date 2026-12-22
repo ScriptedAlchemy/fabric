@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	protocol    = 11
+	protocol    = 12
 	controlName = "fabric.control"
 	maxFrame    = 1 << 20
 	chunk       = 32 << 10

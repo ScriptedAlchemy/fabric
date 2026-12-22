@@ -214,6 +214,12 @@ func limitCgroup(spec jobSpec) error {
 // limitDisk makes everything created below dir count against one limit on the filesystem of device. A job cannot move
 // its files out of the count: ext4 lets only the guest's own user namespace change a file's project.
 func limitDisk(device, dir string, project, mib int) error {
+	// The same share of the filesystem's inodes as of its bytes, read before a limit hides the totals.
+	var whole syscall.Statfs_t
+	if err := syscall.Statfs(dir, &whole); err != nil {
+		return err
+	}
+	inodes := whole.Files * (uint64(mib) << 20 / uint64(whole.Bsize)) / whole.Blocks
 	file, err := os.Open(dir)
 	if err != nil {
 		return err
@@ -242,7 +248,7 @@ func limitDisk(device, dir string, project, mib int) error {
 	quota := struct {
 		hard, soft, space, inodesHard, inodesSoft, inodes, blockTime, inodeTime uint64
 		valid                                                                   uint32
-	}{hard: uint64(mib) << 10, valid: 1}
+	}{hard: uint64(mib) << 10, inodesHard: inodes, valid: 1 | 4} // QIF_BLIMITS | QIF_ILIMITS
 	path, err := syscall.BytePtrFromString(device)
 	if err != nil {
 		return err
@@ -662,6 +668,9 @@ func jobInit(spec jobSpec) int {
 		loadEnvironment()
 	}
 	applyEnvironment(spec.Environment)
+	if err := installAttributeFilter(); err != nil {
+		return jobFailed(fmt.Errorf("keep the job's files in its disk limit: %w", err))
+	}
 	child := exec.Command(spec.Command[0], spec.Command[1:]...)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	child.Dir = spec.Cwd

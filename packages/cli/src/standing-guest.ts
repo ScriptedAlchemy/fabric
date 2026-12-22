@@ -43,6 +43,10 @@ export interface StandingGuestOptions {
   diagnostic?: (bytes: Buffer) => void;
   /** Called as soon as the guest can take no more jobs, before it is cleaned up. */
   onDown?: () => void;
+  /** Called when an open guest gives no sign of life. */
+  onSilent?: () => void;
+  /** The host paused the guest, or let it run again. Neither the guest nor a job's clock runs meanwhile. */
+  onPause?: (paused: boolean) => void;
   onResidentMemory?: (read: () => GuestMemory | undefined) => void;
 }
 
@@ -64,10 +68,18 @@ export interface StandingJob extends Omit<SpanRunOptions, "cwd"> {
  * apart from the others. Resolves once the guest takes jobs.
  */
 export async function openStandingGuest(options: StandingGuestOptions) {
-  const { provider, agent, root, cpus, memoryMiB, network, workDisk, startupMs, signal, diagnostic, onDown, onResidentMemory } = options;
+  const { provider, agent, root, cpus, memoryMiB, network, workDisk, startupMs, signal, diagnostic, onDown, onResidentMemory,
+    onSilent, onPause } = options;
   const mounts = Array.from({ length: mountCount }, jobFolders);
-  // One job cannot take the whole disk from the others. A disk its guest formats has no limits.
-  const jobDiskMiB = workDisk?.filesystem.madeBy === "host" ? Math.floor(workDisk.bytes / 2 / 1024 / 1024) : undefined;
+  // One job cannot take the whole disk from the others, and a sixteenth stays for what starts them. A disk its guest
+  // formats has no limits.
+  const jobDiskMiB = workDisk?.filesystem.madeBy === "host" ? Math.floor(workDisk.bytes * 15 / 32 / 1024 / 1024) : undefined;
+  let silence: ReturnType<typeof setTimeout> | undefined;
+  let paused = false;
+  const listen = () => {
+    clearTimeout(silence);
+    if (!paused && onSilent) silence = setTimeout(onSilent, silentMs);
+  };
   let started: StartedGuest | undefined;
   // The hub and agent of a Span run commands beside each other in a guest. A Span of one member sends nothing elsewhere.
   const hub = startSpan({
@@ -79,7 +91,13 @@ export async function openStandingGuest(options: StandingGuestOptions) {
           root, cpus, memoryMiB, signal: member.signal, timeoutMs: longestMs, maxOutputBytes: 0,
           ...(network && { network }), ...(workDisk && { workDisk }), ...(onResidentMemory && { onResidentMemory }),
           exportMounts: mounts.map(({ fs }, index) => ({ fs, guest: mountAt(index) })),
-          onEvent: event => { if (event.type === "started") started = event as unknown as StartedGuest; },
+          onEvent: event => {
+            if (event.type === "started") started = event as unknown as StartedGuest;
+            if (event.type !== "paused" && event.type !== "resumed") return;
+            paused = event.type === "paused";
+            if (silence) listen();
+            onPause?.(paused);
+          },
           onStdin(writer) {
             // A provider reports the links between members, and one member has none.
             void member.stdout(Buffer.concat(spanFrameParts({ t: "links-ready" })));
@@ -99,6 +117,12 @@ export async function openStandingGuest(options: StandingGuestOptions) {
   }
   const observed = started?.observed;
   let turn = 0;
+  // One command prints for as long as the guest lives. A guest that hangs stops printing, with or without jobs.
+  const beating = new AbortController();
+  const beat = runOnSpan(hub, "/bin/sh", ["-c", `while echo; do sleep ${beatSeconds}; done`], { onStdout: listen, signal: beating.signal }, true)
+    .catch(() => {}).finally(() => clearTimeout(silence));
+  listen();
+  const running = new Set<Promise<unknown>>();
 
   return {
     /** What the guest reported of its own size. */
@@ -108,31 +132,42 @@ export async function openStandingGuest(options: StandingGuestOptions) {
       const index = turn++ % mountCount;
       const mount = mounts[index]!;
       mount.show(id, folders.map(({ fs }) => fs));
-      try {
-        return await runOnSpan(hub, launcher, ["--memory-mib", String(memoryMiB), "--user", user,
-          ...(cpus === undefined ? [] : ["--cpus", String(cpus)]), ...(cwd === undefined ? [] : ["--cwd", cwd]),
-          ...(jobDiskMiB === undefined ? [] : ["--disk-mib", String(jobDiskMiB)]),
-          ...folders.flatMap(({ at, readOnly }, folder) => ["--bind", `${mountAt(index)}/${id}/${folder}:${at}${readOnly ? ":ro" : ""}`]),
-          "--", ...command], io, true);
-      } finally { mount.hide(id); }
+      const done = runOnSpan(hub, launcher, ["--memory-mib", String(memoryMiB), "--user", user,
+        ...(cpus === undefined ? [] : ["--cpus", String(cpus)]), ...(cwd === undefined ? [] : ["--cwd", cwd]),
+        ...(jobDiskMiB === undefined ? [] : ["--disk-mib", String(jobDiskMiB)]),
+        ...folders.flatMap(({ at, readOnly }, folder) => ["--bind", `${mountAt(index)}/${id}/${folder}:${at}${readOnly ? ":ro" : ""}`]),
+        "--", ...command], io, true);
+      running.add(done);
+      try { return await done; }
+      finally {
+        running.delete(done);
+        mount.hide(id);
+      }
     },
     /** Resolves when the guest is gone, for whatever reason. */
     ended: () => hub.ended(),
     /** Lets running jobs finish, then stops the guest. */
-    close: () => hub.close(),
+    async close() {
+      await Promise.allSettled(running);
+      beating.abort();
+      await beat;
+      return hub.close();
+    },
   };
 }
 
 /** A guest without jobs is stopped after this long. The next job opens another one. */
 const idleMs = 600_000;
-/**
- * A guest without jobs that holds more of the host's memory than this is stopped at once. Its host cannot give that
- * memory to anything else, and opening another guest takes half a second.
- */
-const idleResidentMiB = 1024;
 /** A cancelled or late job is confirmed gone by its guest within this long, or the guest is given up. */
 const giveUpMs = 10_000;
-const openingMs = 120_000;
+/** How often a guest shows that it runs, and how long it may stay silent before it is given up. */
+const beatSeconds = 2;
+const silentMs = 30_000;
+/**
+ * How long each attempt to open a guest may take. Opening takes under a second, so one that hangs is soon replaced. A
+ * loaded host gets the second, longer attempt. No job was sent to a guest that did not open.
+ */
+const openingMs = [10_000, 60_000];
 
 export interface StandingGuestsOptions extends Pick<StandingGuestOptions, "provider" | "cpus" | "memoryMiB"> {
   agent(): Promise<Uint8Array>;
@@ -165,6 +200,10 @@ export function standingGuests({ provider, agent, cpus, memoryMiB, root, workDis
   interface Entry {
     opening: Promise<StandingGuest>;
     jobs: number;
+    ready?: true;
+    paused?: boolean;
+    /** Hear of the host pausing this guest, one for each running job. */
+    pauses: Set<(paused: boolean) => void>;
     /** Ends this guest and every job in it. */
     kill: AbortController;
     /** Reads what the guest holds of the host's memory, and nothing once its VM is gone. */
@@ -180,11 +219,35 @@ export function standingGuests({ provider, agent, cpus, memoryMiB, root, workDis
     const image = root(sha256, job);
     if (!image) throw new Error("The requested root is no longer prepared on this provider");
     held.use(image);
-    const disk = await workDisk(stop.signal);
-    held.defer(() => releaseWorkDisk(disk));
-    const guest = await openStandingGuest({ provider, agent: await agent(), root: { image: image.image }, cpus, memoryMiB, network, workDisk: disk,
-      startupMs: openingMs, signal: AbortSignal.any([stop.signal, entry.kill.signal]), onDown: down,
-      onResidentMemory: read => { entry.memory = read; } });
+    const binary = await agent();
+    let guest: StandingGuest | undefined;
+    for (const [attempt, startupMs] of openingMs.entries()) {
+      // A VM takes its disk with it, so each attempt has its own.
+      const disk = await workDisk(stop.signal);
+      try {
+        guest = await openStandingGuest({ provider, agent: binary, root: { image: image.image }, cpus, memoryMiB, network, workDisk: disk,
+          startupMs, signal: AbortSignal.any([stop.signal, entry.kill.signal]),
+          onDown: () => { if (entry.ready) down(); },
+          onSilent: () => {
+            log(`the standing guest of ${sha256.slice(0, 12)} gave no sign of life for ${silentMs / 1000} s and is given up`);
+            down();
+            entry.kill.abort(new Error("The guest stopped answering"));
+          },
+          onPause: paused => {
+            entry.paused = paused;
+            for (const hear of entry.pauses) hear(paused);
+          },
+          onResidentMemory: read => { entry.memory = read; } });
+        held.defer(() => releaseWorkDisk(disk));
+        break;
+      } catch (error) {
+        await releaseWorkDisk(disk);
+        if (attempt === openingMs.length - 1 || stop.signal.aborted || entry.kill.signal.aborted) throw error;
+        log(`opening a standing guest failed, so another is tried: ${errorMessage(error)}`);
+      }
+    }
+    if (!guest) throw new Error("No standing guest opened");
+    entry.ready = true;
     const lease = held.move();
     const ended = guest.ended().then(() => {
       log(`the standing guest of ${sha256.slice(0, 12)} ended`);
@@ -199,10 +262,10 @@ export function standingGuests({ provider, agent, cpus, memoryMiB, root, workDis
     const found = guests.get(key);
     if (found) {
       // A VM that died a moment ago may not have been noticed yet, and a job sent to it would be lost unstarted.
-      if (!found.memory || found.memory()) return found;
+      if (!found.ready || !found.memory || found.memory()) return found;
       forget(found);
     }
-    const state = { jobs: 0, kill: new AbortController() };
+    const state = { jobs: 0, pauses: new Set<(paused: boolean) => void>(), kill: new AbortController() };
     const entry: Entry = Object.assign(state, { opening: open(state, sha256, network, job, () => forget(entry)) });
     guests.set(key, entry);
     const gone = () => forget(entry);
@@ -226,17 +289,27 @@ export function standingGuests({ provider, agent, cpus, memoryMiB, root, workDis
       const entry = guestFor(JSON.stringify([submitter, project]), job.root.sha256, network, id);
       entry.jobs++;
       clearTimeout(entry.idle);
+      // The job's clock is the provider's. It hears of a paused guest as it does for a job with a VM of its own.
+      const hear = (paused: boolean) => void onEvent({ type: paused ? "paused" : "resumed" });
+      entry.pauses.add(hear);
+      if (entry.paused) hear(true);
       let overdue: ReturnType<typeof setTimeout> | undefined;
+      // Also for a job that stops while its guest is still opening: a guest that is not open by then is given up.
       const stopping = () => {
         overdue = setTimeout(() => {
+          if (entry.paused) return stopping();
           log(`job ${id}: its guest did not confirm the job's end within ${giveUpMs / 1000} s, so the guest is given up`);
           forget(entry);
           entry.kill.abort(new Error("The guest stopped answering"));
         }, giveUpMs);
+        // An open guest has no more to confirm for a job it never got.
+        void entry.opening.then(() => { if (!sent) clearTimeout(overdue); }, () => clearTimeout(overdue));
       };
+      let sent = false;
+      signal.addEventListener("abort", stopping, { once: true });
       try {
         const guest = await untilAbort(() => entry.opening, signal);
-        signal.addEventListener("abort", stopping, { once: true });
+        sent = true;
         const began = performance.now();
         void onEvent({ type: "booted", backend: "native-vm" });
         const captured = captureOutput();
@@ -262,14 +335,13 @@ export function standingGuests({ provider, agent, cpus, memoryMiB, root, workDis
           timing: { bootMs: began - asked, execMs: performance.now() - began, stopMs: 0 } };
       } finally {
         signal.removeEventListener("abort", stopping);
-        clearTimeout(overdue);
+        entry.pauses.delete(hear);
+        if (sent) clearTimeout(overdue);
         if (!--entry.jobs) {
-          const retire = () => {
+          entry.idle = setTimeout(() => {
             forget(entry);
             void entry.opening.then(guest => guest.close()).catch(() => {});
-          };
-          if ((entry.memory?.()?.residentMiB ?? 0) > idleResidentMiB) retire();
-          else entry.idle = setTimeout(retire, idleMs).unref();
+          }, idleMs).unref();
         }
       }
     },

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
-export const nativeJobProtocol = 11;
+export const nativeJobProtocol = 12;
 
 const checkoutImages = "build/native-vm";
 

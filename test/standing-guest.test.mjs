@@ -1,12 +1,15 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
+import { openWorkDisks } from "@fabric/guest/work-disk";
 import { nodeFs } from "@fabric/guest/filesystem";
 import { probeNativeJob } from "@fabric/guest/native-job";
 import { prepareRoot } from "@fabric/guest/root-image";
@@ -14,7 +17,7 @@ import { openFleet } from "../packages/cli/src/fleet.ts";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { publishExport } from "../packages/cli/src/share.ts";
-import { openStandingGuest } from "../packages/cli/src/standing-guest.ts";
+import { openStandingGuest, standingGuests } from "../packages/cli/src/standing-guest.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { buildSpanProof, spanBuildUnavailable } from "../scripts/build-span.mjs";
 import { needsFederationBuild } from "./built-checkout.mjs";
@@ -46,7 +49,7 @@ async function prepare(t) {
     t.after(async () => { stop.abort(); await guest.ended(); });
     return { stop, guest };
   };
-  return { directory, open };
+  return { directory, agent, root, open };
 }
 const job = (id, script, options = {}) => ({ id, command: ["sh", "-c", script], user: "dev", memoryMiB: 256, ...options });
 
@@ -201,7 +204,7 @@ test("jobs sent to a provider run in the one guest it opened", {
   assert.notEqual(fresh.stdout, before);
 });
 
-test("one job cannot fill the disk, and an idle guest that holds much of its host's memory is stopped", {
+test("one job cannot fill the disk, in bytes or in files", {
   skip: unixSocketUnavailable || needsFederationBuild || (native.available ? false : native.reason), timeout: 300_000,
 }, async t => {
   const size = process.env.FABRIC_WORK_DISK_MIB;
@@ -211,19 +214,78 @@ test("one job cannot fill the disk, and an idle guest that holds much of its hos
   await using cluster = await startLoopbackFleet(t.signal);
   await using fleet = await openFleet({ home: cluster.home, signal: t.signal, roots: true });
   await fleet.attach({ archive: join(directory, "root.tar") });
-  const send = async script => {
-    const { outcome } = await fleet.schedule({ command: ["sh", "-c", script], size: { cpus: 1, memoryMiB: 3000 }, user: "dev", standing: "example" }, { signal: t.signal });
+  const send = async (script, io = {}) => {
+    const { outcome } = await fleet.schedule({ command: ["sh", "-c", script], size: { cpus: 1, memoryMiB: 1024 }, user: "dev", standing: "example" },
+      { signal: t.signal, ...io });
     assert.equal(outcome.status, "done", JSON.stringify(outcome));
     return outcome.stdout;
   };
-  const boot = "cat /proc/sys/kernel/random/boot_id";
-  const first = await send(boot);
-  assert.equal(await send(boot), first);
-  // The guest keeps the pages of what was written, and its host cannot have them back.
-  // A job may write at most half the disk, so one that fills its share leaves the job beside it room.
+  // A job that fills its share leaves the job beside it room, on the disks and in the overlay alike.
   const beside = send("sleep 3; head -c 100000000 /dev/zero > /tmp/mine && echo wrote");
   assert.equal(await send("head -c 3000000000 /dev/zero > /tmp/all 2>/dev/null || echo full; head -c 3000000000 /dev/zero > /home/dev/all 2>/dev/null || echo full"), "full\nfull\n");
   assert.equal(await beside, "wrote\n");
-  await send("head -c 1500000000 /dev/zero > /tmp/big");
-  assert.notEqual(await send(boot), first);
+  const full = Promise.withResolvers();
+  const files = send("i=0; while echo -n > /home/dev/$i; do i=$((i+1)); done 2>/dev/null; echo full; sleep 5",
+    { onEvent: event => { if (event.type === "output") full.resolve(); } });
+  await full.promise;
+  assert.equal(await send("echo mine > /tmp/one && cat /tmp/one"), "mine\n");
+  assert.equal(await files, "full\n");
+});
+
+/** The VMs whose files are below `directory`, without waiting, so that nothing else runs meanwhile. */
+function guestsNow(directory) {
+  return readdirSync("/proc").filter(name => /^\d+$/.test(name)).filter(pid => {
+    try {
+      const command = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+      return /qemu-system/.test(command.split("\0")[0]) && command.includes(directory);
+    } catch { return false; }
+  }).map(Number);
+}
+
+test("a provider keeps guests apart and replaces one that died or froze", { skip, timeout: 300_000 }, async t => {
+  const { directory, agent, root } = await prepare(t);
+  const disks = await openWorkDisks(join(directory, "work"));
+  const guests = standingGuests({ provider: { id: "a".repeat(64), name: "host" }, agent: async () => agent, cpus: 2, memoryMiB: 1024,
+    root: () => ({ image: root.image, receipt: { sha256: root.sha256, cache: "hit" }, async [Symbol.asyncDispose]() {} }),
+    workDisk: signal => disks.allocate(256, signal),
+    backend: { kind: "native-vm", cost: "native", hypervisor: probe.hypervisor, nativeLinuxImage: probe.imageDigest },
+    log: line => t.diagnostic(line) });
+  t.after(() => guests.close());
+  const send = (script, { submitter = "one", signal = t.signal, output } = {}) => guests.run(
+    { command: "sh", args: ["-c", script], cpus: 1, memoryMiB: 256, user: "dev", root: { image: root.image, sha256: root.sha256 },
+      standing: { project: "example", submitter } },
+    { id: randomUUID(), signal, onEvent: event => { if (event.type === "output") output?.(); } }, []);
+  const boot = async options => (await send("cat /proc/sys/kernel/random/boot_id", options)).stdout;
+  const stop = signal => {
+    const found = guestsNow(directory);
+    assert.ok(found.length, "No VM runs");
+    for (const pid of found) process.kill(pid, signal);
+  };
+
+  // Two submitters that use one project name never share a guest.
+  const first = await boot();
+  assert.notEqual(await boot({ submitter: "two" }), first);
+  assert.equal(await boot(), first);
+
+  // A job sent after its guest died, before this process can have heard of it, gets another guest.
+  stop("SIGKILL");
+  // A dead process has no command line. Nothing else runs here meanwhile, so the exit is not yet handled.
+  while (guestsNow(directory).length);
+  const second = await boot();
+  assert.notEqual(second, first);
+
+  // A guest that freezes while it opens is replaced, and the job that waited for it runs.
+  stop("SIGKILL");
+  const waiting = boot({ submitter: "three" });
+  while (!guestsNow(directory).length) await new Promise(resolve => setImmediate(resolve));
+  stop("SIGSTOP");
+  assert.match(await waiting, /^[0-9a-f-]{36}\n$/);
+
+  // A frozen guest is noticed without any deadline.
+  const up = Promise.withResolvers();
+  const hung = send("echo up; sleep 1000", { submitter: "three", output: up.resolve });
+  await up.promise;
+  stop("SIGSTOP");
+  await assert.rejects(hung);
+  assert.match(await boot({ submitter: "three" }), /^[0-9a-f-]{36}\n$/);
 });
