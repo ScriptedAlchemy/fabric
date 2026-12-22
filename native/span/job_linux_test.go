@@ -4,18 +4,25 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"syscall"
 	"testing"
 )
 
 func TestJobArguments(t *testing.T) {
-	got, err := parseJob([]string{"--memory-mib", "512", "--pids", "99", "--bind", "/data/in/:/in:ro", "--bind", "/data/out:/out", "--cwd", "/work", "--", "npm", "--user", "x"})
-	want := jobSpec{MemoryMiB: 512, Pids: 99, User: "runner", Binds: []jobBind{{"/data/in", "/in", true}, {"/data/out", "/out", false}}, Cwd: "/work", Command: []string{"npm", "--user", "x"}}
+	got, err := parseJob([]string{"--memory-mib", "512", "--pids", "99", "--bind", "/data/in/:/in:ro", "--bind", "/data/out:/out", "--disk", "/home/runner/_work/", "--cwd", "/work", "--", "npm", "--user", "x"})
+	want := jobSpec{MemoryMiB: 512, Pids: 99, User: "runner", Binds: []jobBind{{"/data/in", "/in", true}, {"/data/out", "/out", false}}, Disks: []string{"/home/runner/_work"}, Cwd: "/work", Command: []string{"npm", "--user", "x"}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	for _, args := range [][]string{{}, {"--"}, {"--memory-mib", "-1", "--", "true"}, {"--pids", "x", "--", "true"}, {"--cwd", "work", "--", "true"},
-		{"--bind", "/a", "--", "true"}, {"--bind", "a:/b", "--", "true"}, {"--bind", "/a:/", "--", "true"}, {"--bind", "/a:/b:rw", "--", "true"}, {"--unknown", "--", "true"}} {
+	limited := func(args ...string) []string { return append([]string{"--memory-mib", "64"}, args...) }
+	if spec, err := parseJob(limited("--", "true")); err != nil || spec.Pids != 8192 {
+		t.Fatalf("defaults: %+v, %v", spec, err)
+	}
+	for _, args := range [][]string{{}, {"--"}, {"--", "true"}, {"--memory-mib", "0", "--", "true"}, {"--memory-mib", "-1", "--", "true"},
+		limited(), limited("--pids", "x", "--", "true"), limited("--pids", "0", "--", "true"), limited("--cwd", "work", "--", "true"),
+		limited("--disk", "/", "--", "true"), limited("--disk", "work", "--", "true"), limited("--bind", "/a", "--", "true"),
+		limited("--bind", "a:/b", "--", "true"), limited("--bind", "/a:/", "--", "true"), limited("--bind", "/a:/b:rw", "--", "true"), limited("--unknown", "--", "true")} {
 		if spec, err := parseJob(args); err == nil {
 			t.Errorf("accepted %q as %+v", args, spec)
 		}
@@ -24,12 +31,15 @@ func TestJobArguments(t *testing.T) {
 
 func TestReapingSparesRunningAndNewJobs(t *testing.T) {
 	jobs := t.TempDir()
-	running, lock, err := newJobDir(jobs)
+	running, ids, lock, err := newJobDir(jobs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	abandoned, starting, other := filepath.Join(jobs, "job-1"), filepath.Join(jobs, "job-2"), filepath.Join(jobs, "keep")
+	if ids < idsPerJob || ids%idsPerJob != 0 || filepath.Base(running) != "job-"+strconv.Itoa(int(ids)/idsPerJob) {
+		t.Fatalf("%s got the IDs from %d", running, ids)
+	}
+	abandoned, starting, other := filepath.Join(jobs, "job-40001"), filepath.Join(jobs, "job-40002"), filepath.Join(jobs, "keep")
 	for _, dir := range []string{filepath.Join(running, "tmp"), filepath.Join(abandoned, "tmp"), starting, filepath.Join(other, "tmp")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)

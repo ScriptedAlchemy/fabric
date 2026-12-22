@@ -7,13 +7,20 @@ ok() { echo "ok $1"; }
 bad() { echo "not ok $1: ${2-}"; exit 1; }
 printf '%s' +memory > /sys/fs/cgroup/cgroup.subtree_control; printf '%s' +pids > /sys/fs/cgroup/cgroup.subtree_control
 # Start the launcher in a cgroup of its own, as a span member does.
-start() { local c; c=$(mktemp -d /sys/fs/cgroup/proof-XXXXXX); (echo "$c" > /tmp/last-cgroup; echo "$BASHPID" > "$c/cgroup.procs"; exec "$job" "$@"); }
+start() { case " $* " in *' --memory-mib '*) ;; *) set -- --memory-mib 512 "$@" ;; esac; local c; c=$(mktemp -d /sys/fs/cgroup/proof-XXXXXX); (echo "$c" > /tmp/last-cgroup; echo "$BASHPID" > "$c/cgroup.procs"; exec "$job" "$@"); }
 same() { [ "$2" = "$3" ] || bad "$1" "got '$2', want '$3'"; ok "$1"; }
 
 same status "$(start --user runner -- sh -c 'exit 7' > /dev/null 2>&1; echo $?)" 7
 same "a missing command" "$(start --user runner -- /no/such > /dev/null 2>&1; echo $?)" 127
 same "death by signal" "$(start --user runner -- sh -c 'kill -TERM $$' > /dev/null 2>&1; echo $?)" 143
-same "root when asked for" "$(start --user 0:0 -- sh -c 'id -u; echo x > /etc/proof; cat /etc/proof; ls /dev | grep -c ^vd' | tr '\n' ' ')$(ls /etc/proof 2>/dev/null)" '0 x 0 '
+same "a job without a memory limit is refused" "$("$job" -- true > /dev/null 2>&1; echo $?)" 2
+same "root when asked for" "$(start --user 0:0 -- sh -c 'id -u; echo x > /etc/proof; chown runner /etc/proof; stat -c %U /etc/proof; ls /dev | grep -c ^vd' | tr '\n' ' ')$(ls /etc/proof 2>/dev/null)" '0 runner 0 '
+same "the image's owners" "$(start --user 0:0 -- stat -c %U /etc/passwd "$(getent passwd runner | cut -d: -f6)" | tr '\n' ' ')" 'root runner '
+same "root changes to another user" "$(start --user 0:0 -- setpriv --reuid=runner --regid=runner --clear-groups id -un)" runner
+same "a namespace inside a job" "$(start --user runner -- unshare -Ur --mount sh -c 'mount -t tmpfs none /mnt && id -u')" 0
+same "the machine ID" "$(start --user runner -- sh -c 'tr -d - < /proc/sys/kernel/random/boot_id | cmp - /etc/machine-id && echo same')" same
+same "directories on the work disk" "$(start --user runner --disk /home/runner/_work/deep -- sh -c 'for d in /tmp /var/tmp /home/runner/_work/deep; do echo x > $d/x; stat -f -c %T $d; done; stat -c %U /home/runner/_work/deep' | tr '\n' ' ')" 'ext2/ext3 ext2/ext3 ext2/ext3 runner '
+same "its own output" "$(start --user runner -- sh -c 'echo again > /dev/stdout; echo and > /dev/stderr' 2>&1 | sort | tr '\n' ' ')" 'again and '
 same identity "$(start --user runner -- sh -c 'id -u; pwd; echo $HOME; grep -c . /proc/self/cgroup; sed -n "s/^NoNewPrivs:[[:space:]]*//p;s/^CapEff:[[:space:]]*//p" /proc/self/status; ulimit -n' | tr '\n' ' ')" \
   "$(id -u runner) $(getent passwd runner | cut -d: -f6) $(getent passwd runner | cut -d: -f6) 1 0000000000000000 1 65536 "
 same stdin "$(printf 'through a pipe' | start --user runner -- cat)" 'through a pipe'
@@ -21,7 +28,13 @@ same stdin "$(printf 'through a pipe' | start --user runner -- cat)" 'through a 
 # The secret is where a CI job has one: a file at home, a file in /tmp, /dev/shm, the environment and an argument.
 home=$(getent passwd runner | cut -d: -f6); mkfifo /span-local/ready /span-local/release; chmod 666 /span-local/ready /span-local/release
 exec 5<> /span-local/release 6<> /span-local/ready
-SECRET=environment-canary-7f3 start --user runner -- sh -c 'echo file-canary-7f3 > ~/.credentials; cp ~/.credentials /tmp/token; cp ~/.credentials /var/tmp/token; cp ~/.credentials /dev/shm/token; chmod 666 /tmp/token; echo up >&6; read x <&5; cat ~/.credentials' argument-canary-7f3 > /tmp/victim.out &
+cat > /usr/local/bin/keep-key <<'P'
+import ctypes, platform
+libc = ctypes.CDLL(None, use_errno=True)
+add = {"aarch64": 217, "x86_64": 248}[platform.machine()]
+for ring in (-3, -4): assert libc.syscall(add, b"user", b"ci-token", b"key-canary-7f3", 14, ring) > 0
+P
+SECRET=environment-canary-7f3 start --user runner --bind /usr/local/bin/keep-key:/keep-key:ro -- sh -c 'python3 /keep-key || echo no key; echo file-canary-7f3 > ~/.credentials; cp ~/.credentials /tmp/token; cp ~/.credentials /var/tmp/token; cp ~/.credentials /dev/shm/token; chmod 666 /tmp/token; echo up >&6; read x <&5; cat ~/.credentials' argument-canary-7f3 > /tmp/victim.out &
 victim=$!; read -r _ <&6
 cat > /usr/local/bin/spy <<'S'
 #!/bin/bash
@@ -33,11 +46,24 @@ grep -rs canary-7f3 /span-local /tmp /var/tmp /dev/shm /home /run
 for d in /dev/vd* /sys/block/vd*; do head -c 1M $d; done
 mount -t ext4 /dev/vdb /tmp; unshare -Ur mount -t ext4 /dev/vdb /tmp; ls -A /tmp/fabric-jobs | sed "s/^/listed /"
 nsenter -t 1 -m ls /; kill -9 -1; ipcs -a
+python3 - <<'P'
+import ctypes
+libc = ctypes.CDLL(None, use_errno=True)
+import platform
+call = {"aarch64": 219, "x86_64": 250}[platform.machine()]
+for ring in (-3, -4, -5):  # session, user and user-session keyrings
+    found = libc.syscall(call, 10, ring, b"user", b"ci-token", 0)
+    if found > 0:
+        data = ctypes.create_string_buffer(100); libc.syscall(call, 11, found, data, 100); print("key", data.value)
+P
+cat /proc/keys
 echo "saw $(ls -d /proc/[0-9]* | wc -l) processes"
 S
 chmod 755 /usr/local/bin/spy
-start --user runner --bind /usr/local/bin/spy:/spy:ro -- /spy > /tmp/spy.out || true
-grep -q '^saw [1-9]' /tmp/spy.out || bad "the spy did not run"
+for user in runner 0:0; do
+  start --user $user --bind /usr/local/bin/spy:/spy:ro -- /spy > /tmp/spy1 || true
+  grep -q '^saw [1-9]' /tmp/spy1 || bad "the spy did not run as $user"; cat /tmp/spy1 >> /tmp/spy.out
+done
 ! grep -a 'canary-7f3' /tmp/spy.out || bad "another job's secret" "$(grep -a canary-7f3 /tmp/spy.out | head -3)"
 ok "another job's secret stays unreadable"
 ! grep -a '^listed ' /tmp/spy.out || bad "other jobs' directories"; ok "other jobs' directories stay hidden"
@@ -56,6 +82,12 @@ cache=$(ls -d /opt/fabric-ci/downloads/npm)
 same "cache writes stay private" "$(start --user runner -- sh -c "echo mine > $cache/proof; cat $cache/proof")$(ls "$cache/proof" 2>/dev/null)" mine
 mkdir -p /data/in /data/out; echo given > /data/in/file; chmod 777 /data/out
 same binds "$(start --user runner --bind /data/in:/in:ro --bind /data/out:/deep/out -- sh -c 'cat /in/file; echo x 2>/dev/null > /in/file || echo refused; echo made > /deep/out/file; ls /data 2>/dev/null' | tr '\n' ' ')$(cat /data/out/file)" 'given refused made'
+# A read-only bind covers the mounts below it, and the job's root cannot lift it.
+mkdir -p /data/tree/below; mount -t tmpfs none /data/tree/below; chmod 777 /data/tree /data/tree/below
+same "read-only below a bind" "$(start --user 0:0 --bind /data/tree:/tree:ro -- sh -c 'touch /tree/below/x 2>/dev/null || echo refused; mount -o remount,rw /tree 2>/dev/null; mount -o remount,bind,rw /tree/below 2>/dev/null; touch /tree/below/x 2>/dev/null || echo refused; for f in /sys/fs/cgroup/cgroup.procs /sys/kernel/mm/transparent_hugepage/enabled; do echo 0 2>/dev/null > $f || echo refused; done' 2>/dev/null | tr '\n' ' ')$(ls /data/tree/below)" 'refused refused refused refused '
+# Another job's processes do not count against this one's limit for the user.
+start --user runner -- bash -c 'for i in $(seq 60); do sleep 4 & done; wait' & crowd=$!; sleep 1
+same "a user's process limit is the job's own" "$(start --user runner -- bash -c 'ulimit -u 40; sleep 0 & wait $! && echo started' 2>&1)" started; wait $crowd
 # Nothing outlives a job, not its daemons and not its files.
 start --user runner -- sh -c 'setsid sleep 987 > /dev/null 2>&1 & dd if=/dev/zero of=/tmp/big bs=1M count=64 2> /dev/null' > /dev/null
 ! pgrep -f 'sleep 987' > /dev/null || bad "a daemon outlived its job"; ok "a job's daemons end with it"

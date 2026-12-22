@@ -232,15 +232,16 @@ checks and reserves capacity under the member lock.
 Every native member has the launcher `/usr/local/bin/fabric-job`. It runs one command apart from the other jobs in that guest:
 
 ```sh
-FABRIC_SPAN_COST=cpu:10m fabric-job --memory-mib 8192 --pids 8192 --user runner -- /path/to/command </dev/null
+FABRIC_SPAN_COST=cpu:10m fabric-job --memory-mib 8192 --user runner --disk /home/runner/_work -- /path/to/command </dev/null
 ```
 
 - The job sees only its own processes, and System V IPC is private.
 - Its root is a private writable copy of the guest's whole image, so it can change shared caches without affecting others. The guest's mounts, disks and scratch directories are not in it.
 - `--bind SRC:DST[:ro]` adds a file or directory of the guest, such as one job's folder on an export.
 - It has its own network namespace, so two jobs can listen on the same port. In a guest with direct networking it reaches the internet and the guest's DNS server over IPv4. Private networks, the host, the guest and the other jobs are closed to it.
-- Past `--memory-mib` the kernel ends this job only. `--pids` bounds its processes and threads.
-- It runs as `--user`, by default `runner`, without privileges it could regain. Root could reach the disks and change the job's network address, so give `--user root` to trusted jobs only.
+- `/tmp`, `/var/tmp` and each `--disk DIR` are directories directly on the work disk. The rest of the root is an overlay.
+- Past the required `--memory-mib` the kernel ends this job only. `--pids` bounds its processes and threads.
+- It has its own user namespace. `--user` names a user of the image, by default `runner`, and `root` works like in a container: it has no power outside the job. Keyrings and per-user limits are the job's own. Files under `--bind` keep owners the job does not know, so it can write there only where others may.
 - Everything it started ends with it, and its files are removed. The next job removes the files of one whose launcher was killed.
 - The exit status is the command's, 128 plus the signal that ended it, 126 or 127 when it cannot start, 125 when the launcher fails and 2 for wrong arguments.
 

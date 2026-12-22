@@ -16,7 +16,8 @@ const skip = process.platform !== "linux" ? "needs Linux" : spanBuildUnavailable
 
 // Prints one line for each check. A connection is shown by what the listener says, a refusal by nothing.
 const script = String.raw`
-job() { /bin/fabric-job --user dev --bind /jobs:/jobs -- sh /jobs/run.sh "$@"; }
+# A span member starts the launcher in a cgroup of its own, which the launcher limits.
+job() { sh -c 'echo $$ > "$0/cgroup.procs"; exec /bin/fabric-job --memory-mib 256 --user dev --bind /jobs:/jobs -- sh /jobs/run.sh "$@"' "$(mktemp -d /sys/fs/cgroup/job-XXXXXX)" "$@"; }
 reach() { timeout 3 nc "$1" "$2" </dev/null 2>/dev/null || true; }
 listen() { while :; do echo "$2" | nc -l -p "$1"; done; }
 case "$1" in
@@ -44,6 +45,7 @@ client)
   exit ;;
 esac
 cp /work/span-proof /bin/fabric-job
+echo +memory > /sys/fs/cgroup/cgroup.subtree_control; echo +pids > /sys/fs/cgroup/cgroup.subtree_control
 mkdir -p /span-local /jobs; chmod 777 /jobs; cp /work/run.sh /jobs; cp /work/span-proof /jobs/probe; chmod 755 /jobs/run.sh /jobs/probe
 [ "$1" != alone ] || { job links; exit; }
 echo 0 > /proc/sys/net/ipv4/icmp_ratelimit # Otherwise only the first refusal in a second is heard.
