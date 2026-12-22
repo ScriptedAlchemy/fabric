@@ -1,7 +1,7 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -128,20 +128,25 @@ test("Mac CI jobs that run at once cannot read, signal or inspect each other or 
   const sandbox = root => ["-D", `HOME=${home}`, "-D", `JOBS=${jobs}`, "-D", `ROOT=${root}`, "-f", profile];
   const run = script => spawnSync("sandbox-exec", [...sandbox(mine), "/bin/sh", "-c", script], { cwd: mine, encoding: "utf8" });
   // A second job under the same profile, and a process of the owner's.
-  const wait = [process.execPath, "-e", "console.log('up'); setInterval(() => {}, 1000)"];
-  const env = { ...process.env, REGISTRATION: "private" };
+  const marker = `waiting-${randomUUID()}`, registration = `private-${randomUUID()}`;
+  const wait = [process.execPath, "-e", "console.log('up'); setInterval(() => {}, 1000)", marker];
+  const env = { ...process.env, REGISTRATION: registration };
   const running = [spawn("sandbox-exec", [...sandbox(other), ...wait], { cwd: other, env }), spawn(wait[0], wait.slice(1), { env })];
   t.after(() => { for (const child of running) child.kill("SIGKILL"); });
   for (const child of running) await once(child.stdout, "data");
   // The probe itself works on a process the caller may inspect.
-  for (const child of running) assert.match(execFileSync(probe, [String(child.pid)], { encoding: "utf8" }), /^REGISTRATION=private$/m);
+  for (const child of running) {
+    assert.equal(execFileSync(probe, [String(child.pid), registration], { encoding: "utf8" }), "KERN_PROCARGS environment\nKERN_PROCARGS2 environment\nKERN_PROC\n");
+  }
+  assert.equal(spawnSync("pgrep", ["-f", marker]).status, 0);
 
   const allowed = run("echo built > result && cat result && sleep 5 & kill -0 $! && wait $!; ls");
   assert.match(allowed.stdout, /^built$/m, allowed.stderr);
   for (const script of [`cat '${home}/secret'`, `ls '${home}'`, `echo x > '${home}/new'`, "ls /private/tmp", "ls /Volumes",
     `cat '${other}/secret'`, `ls '${other}'`, `echo x > '${other}/new'`, `ln '${other}/secret' linked && cat linked`,
     `cp -c '${other}/secret' cloned && cat cloned`, `mv '${other}/secret' moved`,
-    ...[process.pid, ...running.map(child => child.pid)].flatMap(pid => [`kill -0 ${pid}`, `./environment ${pid}`])]) {
+    ...[process.pid, ...running.map(child => child.pid)].flatMap(pid => [`kill -0 ${pid}`, `./environment ${pid} ${registration}`]),
+    `pgrep -f ${marker.slice(0, 20)}'${marker.slice(20)}'`]) {
     const refused = run(script);
     assert.notEqual(refused.status, 0, script);
     assert.equal(refused.stdout, "", script);

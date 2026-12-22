@@ -118,7 +118,8 @@ function jobEnvironment(root, jitConfig) {
 async function removeJob(root) {
   await run("chflags", ["-R", "nouchg", root]).catch(() => {});
   await run("chmod", ["-R", "u+rwX", root]).catch(() => {});
-  await rm(root, { recursive: true, force: true });
+  // A cancelled job can still be writing files as it exits.
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
 async function serveJob(advertise, stop) {
