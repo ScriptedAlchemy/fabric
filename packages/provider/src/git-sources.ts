@@ -77,6 +77,8 @@ export function gitSources(machine = machineDirectory(), {
 } = {}) {
   const stores = join(machine, "git"), scratch = join(machine, "checkouts");
   let opened: Promise<void> | undefined;
+  // A failed open is tried again, because a volume can come back.
+  const ready = () => opened ??= open().catch(error => { opened = undefined; throw error; });
 
   async function open() {
     for (const directory of [machine, stores, scratch]) await privateDirectory(directory);
@@ -87,22 +89,21 @@ export function gitSources(machine = machineDirectory(), {
     }
   }
 
+  /** Run in a new directory that is removed afterwards, unless `keep` is set and there is a result. */
   async function work<T>(signal: AbortSignal, run: (directory: string, signal: AbortSignal) => Promise<T>, keep = false): Promise<T> {
-    await (opened ??= open().catch(error => { opened = undefined; throw error; }));
-    signal.throwIfAborted();
     const directory = await mkdtemp(join(scratch, `${process.pid}-`));
-    let done = false;
+    let kept = false;
     try {
-      await using room = await watchRoom(machine, floorBytes, signal);
+      using room = await watchRoom(machine, floorBytes, signal);
       try {
         const result = await run(directory, room.signal);
-        done = true;
+        kept = keep && result !== undefined;
         return result;
       } catch (error) {
         room.signal.throwIfAborted();
         throw error;
       }
-    } finally { if (!done || !keep) await removeTree(directory); }
+    } finally { if (!kept) await removeTree(directory); }
   }
 
   const storeOf = (git: string, commit: string, submitter = "") =>
@@ -120,6 +121,8 @@ export function gitSources(machine = machineDirectory(), {
     return { git, base };
   }
 
+  type Borrowed = Awaited<ReturnType<typeof borrow>>;
+
   async function commitsIn(store: string) {
     const names = await readdir(join(store, "commits")).catch(absent) ?? [];
     const used = await Promise.all(names.filter(name => objectName.test(name)).map(async name =>
@@ -128,7 +131,7 @@ export function gitSources(machine = machineDirectory(), {
   }
 
   /** Let Git treat each commit as if it had no parents. The stores hold no history. */
-  const shallow = (base: string, commits: readonly string[]) => writeFile(join(base, "shallow"), commits.map(name => name + "\n").join(""));
+  const shallow = (base: string, commits: readonly string[]) => writeFile(join(base, "shallow"), lines(commits));
 
   /** Move the packs of a scratch repository into a store. */
   async function movePacks(base: string, store: string) {
@@ -153,9 +156,9 @@ export function gitSources(machine = machineDirectory(), {
   /** Every file of these commits is here. The hash of each object was checked when its pack arrived. */
   async function complete(git: Borrowed["git"], commits: readonly string[]) {
     // Git would follow a tag to its commit, and the job would get another commit than the one named.
-    const types = await git(["cat-file", "--batch-check=%(objecttype)"], commits.join("\n") + "\n");
+    const types = await git(["cat-file", "--batch-check=%(objecttype)"], lines(commits));
     if (types !== "commit\n".repeat(commits.length)) throw new GitSourceError(`${commits.length === 1 ? commits[0] : "An object"} is not a commit this machine has.`);
-    await git(["rev-list", "--objects", "--quiet", "--stdin"], commits.join("\n") + "\n");
+    await git(["rev-list", "--objects", "--quiet", "--stdin"], lines(commits));
   }
 
   /** Whether these commits are whole. A record alone proves nothing: a submitter's store counts on objects of the shared one. */
@@ -194,7 +197,7 @@ export function gitSources(machine = machineDirectory(), {
       const { git, base } = await borrow(directory, commits[0]?.name ?? "", [store], signal);
       await shallow(base, kept);
       // Objects of the shared store are not here. Whoever needs one finds it missing and has it sent again.
-      const joined = (await git(["pack-objects", "-q", "--revs", "--missing=allow-any", join(base, "objects/pack/pack")], kept.join("\n") + "\n")).trim();
+      const joined = (await git(["pack-objects", "-q", "--revs", "--missing=allow-any", join(base, "objects/pack/pack")], lines(kept))).trim();
       for (const { name, kept } of commits) if (!kept) await rm(join(store, "commits", name));
       await movePacks(base, store);
       for (const index of old) {
@@ -204,19 +207,11 @@ export function gitSources(machine = machineDirectory(), {
     });
   }
 
-  type Borrowed = Awaited<ReturnType<typeof borrow>>;
-
-  /** Hold a store while its objects are read, so that nothing is removed from it. */
-  const reading = (store: string, signal: AbortSignal) => lockStore(store, "read", signal);
-
   async function checkout(source: GitCommit, from: readonly string[], signal: AbortSignal): Promise<GitCheckout | undefined> {
     return work(signal, async (directory, signal) => {
       const { git, base } = await borrow(directory, source.commit, from, signal, false);
       await shallow(base, [source.commit]);
-      if (!await whole(git, [source.commit], from, signal)) {
-        await removeTree(directory);
-        return;
-      }
+      if (!await whole(git, [source.commit], from, signal)) return;
       await git(["-c", "checkout.workers=8", "checkout", "-q", "--detach", source.commit]);
       if (process.platform === "darwin" && await git(["status", "--porcelain", "-uno"])) {
         throw new GitSourceError("The commit has file names that this machine's disk cannot keep apart. Run the job on a Linux machine.");
@@ -245,10 +240,10 @@ export function gitSources(machine = machineDirectory(), {
       if (near.length > maxCommits || !near.every(name => objectName.test(name) && name.length === commit.length)) {
         throw new GitSourceError(`Name at most ${maxCommits} commits near the wanted one, each by its full object name.`);
       }
-      await privateDirectory(stores);
+      await ready();
       const shared = storeOf(git, commit), own = storeOf(git, commit, submitter);
-      using _shared = await reading(shared, signal);
-      using _own = await reading(own, signal);
+      using _shared = await lockStore(shared, "read", signal);
+      using _own = await lockStore(own, "read", signal);
       const has = async (store: string, name: string) => await stat(join(store, "commits", name)).catch(absent) !== undefined;
       const present = async () => await has(shared, commit) || await has(own, commit) ? checkout(source, [shared, own], signal) : undefined;
       const found = await present();
@@ -258,17 +253,16 @@ export function gitSources(machine = machineDirectory(), {
         // Jobs that need the same repository wait for one fetch, whichever provider of this machine makes it.
         using _fetching = await lockStore(shared, "write", signal);
         for (const wanted of [commit, ...near]) {
-          if (await has(shared, wanted)) { if (wanted === commit) break; continue; }
-          try { await fetch(source, shared, wanted, signal); }
-          catch (error) {
+          try {
+            if (!await has(shared, wanted)) await fetch(source, shared, wanted, signal);
+            if (wanted === commit) break;
+          } catch (error) {
             signal.throwIfAborted();
             if (!(error instanceof GitSourceError)) throw error;
             reason ||= error.message;
-            // Asking again for another commit does not help when the remote refuses this machine or cannot be reached.
+            // Asking for another commit does not help when the remote refuses this machine or cannot be reached.
             if (!/not our ref|unadvertised object/.test(error.message)) break;
-            continue;
           }
-          if (wanted === commit) break;
         }
       }
       const fetched = await present();
@@ -286,10 +280,10 @@ export function gitSources(machine = machineDirectory(), {
     /** Take a pack with what this machine lacks of a commit, for this submitter's jobs only. */
     async receive(named: GitCommit, submitter: string, pack: Readable, signal: AbortSignal) {
       const { git: address, commit } = checkCommit(named, protocol);
-      await privateDirectory(stores);
+      await ready();
       const shared = storeOf(address, commit), own = storeOf(address, commit, submitter);
-      using _shared = await reading(shared, signal);
-      using _own = await reading(own, signal);
+      using _shared = await lockStore(shared, "read", signal);
+      using _own = await lockStore(own, "read", signal);
       await work(signal, async (directory, signal) => {
         const { git, base } = await borrow(directory, commit, [shared, own], signal);
         await shallow(base, [commit]);
@@ -301,11 +295,16 @@ export function gitSources(machine = machineDirectory(), {
   };
 }
 
+const lines = (names: readonly string[]) => names.map(name => name + "\n").join("");
+
 function absent(error: unknown): undefined {
   if (field(error, "code") !== "ENOENT") throw error;
 }
 
-/** The lock's file stays beside its store for good. Removing it would let two owners hold it. */
+/**
+ * Readers keep a store's objects from being removed, and one writer fetches. The lock's file stays beside its store for
+ * good, because removing it would let two owners hold it.
+ */
 async function lockStore(store: string, mode: "read" | "write", signal: AbortSignal) {
   for (;;) {
     signal.throwIfAborted();
@@ -324,7 +323,7 @@ async function watchRoom(directory: string, floorBytes: number, signal: AbortSig
   };
   await check();
   const timer = setInterval(() => { check().catch(error => full.abort(error)); }, 250);
-  return { signal: AbortSignal.any([signal, full.signal]), async [Symbol.asyncDispose]() { clearInterval(timer); } };
+  return { signal: AbortSignal.any([signal, full.signal]), [Symbol.dispose]() { clearInterval(timer); } };
 }
 
 async function missingFiles(git: (args: readonly string[]) => Promise<string>) {

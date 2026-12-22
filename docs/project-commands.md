@@ -208,6 +208,8 @@ Cleanup checks file identities, build locks and leases before removal. It can re
 
 `fabric clean` also removes what killed commands left in `FABRIC_HOME/staging`, such as project copies and job inputs. Each directory there names the process that made it and goes once that process has ended. Builds from before December 2026 did not record a process, so their directories go after seven days without use. A directory stays while a provider still exports it, or while it holds the home of a provider that still answers. A running provider from before this check cannot say what it exports, so staging stays until that provider is updated. The preview lists each directory with its size, the reason it can go and when it was last used. `--budget-mib` and `--older-than-days` apply to cached images only.
 
+Providers keep Git objects for jobs in `~/.cache/unkernel-fabric/machine`, or in `FABRIC_MACHINE_DIR`. All Fabric homes of one user share it. `fabric clean` removes a repository there after seven days without a checkout, and the checkouts of providers that have ended. It skips a repository that a provider is reading.
+
 Small records that only save reading an archive or a workspace again, in `root-digests` and `group-archives`, go seven days after they were written.
 
 If a distributed command's submitting process dies, `fabric clean --dry-run` also lists its recorded temporary directories. Run `fabric clean` with the local provider available. Fabric verifies the original directory and checks that its publication has ended before deleting it. If it cannot confirm withdrawal, restore the provider and retry. For an interrupted named environment, use `fabric env stop NAME`.
