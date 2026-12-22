@@ -565,13 +565,12 @@ class SpanStreams {
           return;
         }
         if (!placed?.sealed || placed.terminal) throw new Error("Span terminal arrived before its output seal");
-        if (!placed.stubDone) {
-          if (frame.t === "exit" && "error" in frame && placed.killed) {
-            this.#guest.push({ t: "exit", id: frame.id, signal: 9, lost: true });
-          } else if (frame.t === "exit" && !("error" in frame) && hasUncreditedOutput(placed)) {
-            placed.pendingExit = frame;
-          } else this.#guest.push(frame);
-        }
+        // The origin agent counts the process until its exit, so that goes to it even after the stub has gone.
+        if (frame.t === "exit" && "error" in frame && placed.killed) {
+          this.#guest.push({ t: "exit", id: frame.id, signal: 9, lost: true });
+        } else if (frame.t === "exit" && !("error" in frame) && !placed.stubDone && hasUncreditedOutput(placed)) {
+          placed.pendingExit = frame;
+        } else this.#guest.push(frame);
         if (frame.t === "exit") this.#terminal(frame.id, placed);
         return;
       }
@@ -638,6 +637,8 @@ class SpanStreams {
         if (pending) pending.gone = true;
         if (placed) {
           placed.stubDone = true;
+          // No stub is left to return the credit the exit was waiting for.
+          if (placed.pendingExit) this.#guest.push(placed.pendingExit);
           if (placed.terminal) this.#retire(frame.id, placed);
         }
         return;

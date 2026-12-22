@@ -462,6 +462,7 @@ test("a stub lost before the placement reaches its provider never forks on the t
   const skipped = await take(beta, "skip", id);
   assert.equal(skipped.root, root.id);
   await beta.emit({ t: "exit", id, signal: 9 });
+  assert.equal((await take(alpha, "exit", id)).signal, 9);
   await alpha.emit({ t: "stats", id: root.id, ...usage }, { t: "exit", id: root.id, status: 0 });
   const report = await span.close();
   assert.deepEqual((await run).exit, { status: 0 });
@@ -575,9 +576,36 @@ for (const [finish, fd, outcome] of [
       await checkExitAfterRoundTrip([exit]);
     }
     await alpha.emit({ t: "stub-done", id });
-    await checkExitAfterRoundTrip(finish === "stub-done" ? [] : [exit]);
+    // The origin counts the process until it hears of its exit, whether or not a stub is left to take it.
+    await checkExitAfterRoundTrip([exit]);
     await close(finish === "credit" ? 6 : 5);
     if (finish === "closed") assert.ok(capture.outbound.some(is("closed", id, fd)));
+  });
+}
+
+for (const [name, outcome, arrives] of [
+  ["a kill", { signal: 9 }],
+  ["a kill that came after it ended", { status: 0 }],
+  ["a kill that lost its outcome", { error: "lost process" }, { signal: 9, lost: true }],
+]) {
+  test(`the origin hears how a placed process ended when its stub went first: ${name}`, async t => {
+    const { span, agents, capture } = await topology(t);
+    const [alpha, beta] = agents.values();
+    const run = span.run(command);
+    const root = await take(alpha, "spawn");
+    const id = randomUUID();
+    await alpha.emit({ ...command, t: "spawn", root: root.id, id, stdin: "null-device" });
+    await take(beta, "spawn", id);
+    // What the origin agent sends when its stub is killed.
+    await alpha.emit({ t: "signal", id, signal: 9 }, { t: "closed", id, fd: 1 }, { t: "closed", id, fd: 2 }, { t: "stub-done", id });
+    await take(beta, "closed", id, 2);
+    await beta.emit({ t: "stats", id, ...usage }, { t: "exit", id, ...outcome });
+    assert.deepEqual(await take(alpha, "exit", id), { t: "exit", id, ...(arrives ?? outcome) });
+    await alpha.emit({ t: "stats", id: root.id, ...usage }, { t: "exit", id: root.id, status: 0 });
+    assert.deepEqual((await run).exit, { status: 0 });
+    assert.equal((await span.close()).error, undefined);
+    assert.equal(alpha.inbox.filter(is("exit", id)).length, 0);
+    assert.equal(capture.outbound.filter(is("retire", id)).length, 1);
   });
 }
 
