@@ -540,22 +540,41 @@ func TestAMemberThatWaitsForItsDiskTakesNoRunner(t *testing.T) {
 	}
 }
 
-func TestJobsOfMainGoFirst(t *testing.T) {
+func TestMainAndShortJobsGoFirst(t *testing.T) {
 	f := opened(t, 20, 60000)
 	f.fake.measure("span-1", 0, 60000)
-	f.step(0, jobAvailable(1, 2))
-	for _, id := range []int64{3, 4} {
-		msg := jobAvailable(id)
-		msg.JobAvailableMessages[0].EventName = "push"
+	for i, job := range []struct{ event, name string }{{"pull_request", "smoke (arm)"}, {"push", "fleet"}, {"pull_request", "kernel"},
+		{"push", "image (arm64, fabric-live-arm64)"}, {"pull_request", "checks"}, {"pull_request", "linux-helpers"}} {
+		msg := jobAvailable(int64(i + 1))
+		msg.JobAvailableMessages[0].EventName, msg.JobAvailableMessages[0].JobDisplayName = job.event, job.name
 		f.step(0, msg)
 	}
-	f.step(0, jobAvailable(5))
 	var ids []int64
 	for _, o := range f.offers {
 		ids = append(ids, o.ID)
 	}
-	if want := []int64{3, 4, 1, 2, 5}; !slices.Equal(ids, want) {
+	if want := []int64{4, 2, 3, 6, 1, 5}; !slices.Equal(ids, want) {
 		t.Fatalf("jobs wait in the order %v, want %v", ids, want)
+	}
+}
+
+func TestAShortJobGivesItsCoresBack(t *testing.T) {
+	f := opened(t, 20, 60000)
+	f.step(liveTick, jobAvailable(1, 2, 3, 4, 5, 6))
+	if len(f.fake.started) != 4 {
+		t.Fatalf("started %d runners on two members of 20 cores, want 4", len(f.fake.started))
+	}
+	started := func(runner, name string) *scaleset.RunnerScaleSetMessage {
+		return &scaleset.RunnerScaleSetMessage{JobStartedMessages: []*scaleset.JobStarted{{RunnerName: runner,
+			JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 100, JobDisplayName: name}}}}
+	}
+	f.step(liveTick, started(f.fake.started[0].ID, "smoke (arm)"))
+	if len(f.fake.started) != 4 {
+		t.Fatalf("started %d runners beside four long jobs", len(f.fake.started))
+	}
+	f.step(liveTick, started(f.fake.started[1].ID, "image (arm64, fabric-live-arm64)"))
+	if len(f.fake.started) != 5 {
+		t.Fatalf("started %d runners once one job turned out to be short, want 5", len(f.fake.started))
 	}
 }
 
