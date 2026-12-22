@@ -79,6 +79,10 @@ total vCPUs 40
 
 `processes` counts the command itself on the origin, and the processes that ran there on every other guest.
 
+## Matching versions
+
+Every machine in a Span with more than one member must run a Fabric version with the same stream format. A machine with another format is refused before its guest starts, and Span names it. Update the providers and the client to one version. A Span on one machine has no such requirement.
+
 ## Where a process runs
 
 Span decides when a process calls `exec`. A placed process and its threads execute in one guest. The parent waits and signals through a stub with the original child PID.
