@@ -717,18 +717,18 @@ static napi_value register_handle(napi_env env, napi_callback_info info)
 
 static napi_value bind_mount(napi_env env, napi_callback_info info)
 {
-    napi_value args[5], result;
-    struct session *s = session(env, info, 5, args);
+    napi_value args[6], result;
+    struct session *s = session(env, info, 6, args);
     if (!s) return NULL;
     uint32_t scope, fd;
     bool writable;
-    uint64_t deadline;
+    uint64_t deadline, owners;
     char path[peer_path_max + 1];
     size_t length;
     if (!integer(env, args[0], 1, UINT32_MAX, &scope) || !integer(env, args[1], 0, INT32_MAX, &fd) ||
         napi_get_value_string_utf8(env, args[2], path, sizeof(path), &length) != napi_ok || path[0] != '/' ||
         !length || length >= peer_path_max || napi_get_value_bool(env, args[3], &writable) != napi_ok ||
-        !uint64(env, args[4], &deadline)) return throw_error(env, EINVAL);
+        !uint64(env, args[4], &deadline) || !uint64(env, args[5], &owners)) return throw_error(env, EINVAL);
     int root = path_openat(fd, ".", O_PATH | O_DIRECTORY | O_NOFOLLOW);
     if (root < 0) return throw_error(env, errno);
     struct stat stat;
@@ -744,7 +744,8 @@ static napi_value bind_mount(napi_env env, napi_callback_info info)
             struct native_mount *mount = &e->mounts[i];
             if (mount->scope && mount->root >= 0) continue;
             *mount = (struct native_mount){ .scope = scope, .root = root, .path = copy, .device = stat.st_dev,
-                .inode = stat.st_ino, .deadline = deadline, .writable = writable, .lock_owner = peer_locks_new_owner() };
+                .inode = stat.st_ino, .deadline = deadline, .writable = writable, .lock_owner = peer_locks_new_owner(),
+                .owners = owners };
             if (e->ready) link_wake(e);
             error = 0;
             break;
@@ -1105,6 +1106,63 @@ static napi_value release_file_locks(napi_env env, napi_callback_info info)
     return result;
 }
 
+static napi_value new_file_owners(napi_env env, napi_callback_info info)
+{
+    (void)info;
+    const uint64_t table = peer_owners_new();
+    if (!table) return throw_error(env, ENOMEM);
+    napi_value result;
+    napi_create_bigint_uint64(env, table, &result);
+    return result;
+}
+
+/* Read a table, then a device and inode when the call names a file, then a uid and gid when it names an owner. */
+static bool owner_arguments(napi_env env, napi_callback_info info, uint64_t *table, uint64_t *file, struct file_owner *owner)
+{
+    napi_value args[5];
+    size_t argc = 5, at = 1;
+    const size_t expected = 1 + (file ? 2 : 0) + (owner ? 2 : 0);
+    napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+    if (argc != expected || !uint64(env, args[0], table) || !*table) return false;
+    if (file && (!uint64(env, args[at], &file[0]) || !uint64(env, args[at + 1], &file[1]))) return false;
+    if (file) at += 2;
+    return !owner || (integer(env, args[at], 0, UINT32_MAX, &owner->uid) && integer(env, args[at + 1], 0, UINT32_MAX, &owner->gid));
+}
+
+static napi_value set_default_file_owner(napi_env env, napi_callback_info info)
+{
+    uint64_t table;
+    struct file_owner owner;
+    if (!owner_arguments(env, info, &table, NULL, &owner)) return throw_error(env, EINVAL);
+    peer_owners_default(table, owner);
+    return NULL;
+}
+
+static napi_value set_file_owner(napi_env env, napi_callback_info info)
+{
+    uint64_t table, file[2];
+    struct file_owner owner;
+    if (!owner_arguments(env, info, &table, file, &owner)) return throw_error(env, EINVAL);
+    if (!peer_owners_set(table, file[0], file[1], owner)) return throw_error(env, ENOMEM);
+    return NULL;
+}
+
+static napi_value remove_file_owner(napi_env env, napi_callback_info info)
+{
+    uint64_t table, file[2];
+    if (!owner_arguments(env, info, &table, file, NULL)) return throw_error(env, EINVAL);
+    peer_owners_remove(table, file[0], file[1]);
+    return NULL;
+}
+
+static napi_value release_file_owners(napi_env env, napi_callback_info info)
+{
+    uint64_t table;
+    if (!owner_arguments(env, info, &table, NULL, NULL)) return throw_error(env, EINVAL);
+    peer_owners_release(table);
+    return NULL;
+}
+
 NAPI_MODULE_INIT()
 {
     if (ibv_fork_init()) return throw_error(env, errno);
@@ -1114,6 +1172,11 @@ NAPI_MODULE_INIT()
         { .utf8name = "newLockOwner", .method = new_lock_owner },
         { .utf8name = "fileLock", .method = file_lock },
         { .utf8name = "releaseFileLocks", .method = release_file_locks },
+        { .utf8name = "newFileOwners", .method = new_file_owners },
+        { .utf8name = "setDefaultFileOwner", .method = set_default_file_owner },
+        { .utf8name = "setFileOwner", .method = set_file_owner },
+        { .utf8name = "removeFileOwner", .method = remove_file_owner },
+        { .utf8name = "releaseFileOwners", .method = release_file_owners },
     };
     napi_define_properties(env, exports, sizeof(methods) / sizeof(methods[0]), methods);
     napi_value descriptors;

@@ -306,6 +306,46 @@ test("a span's export and scratch directory go once its member jobs settle, with
   await open(true);
 });
 
+// Tools such as pnpm, Bazel and Git refuse a directory that their user does not own.
+const ownership = `
+own() { test "$(stat -c %u:%g "$1")" = "$2" || { echo "$1 is $(stat -c %u:%g "$1"), not $2" >&2; exit 1; }; }
+for base in "$1" /tmp /var/tmp; do
+  dir=$base/owned
+  own "$base" 0:0
+  mkdir "$dir" && echo data > "$dir/file" && ln -s file "$dir/link"
+  own "$dir" 0:0; own "$dir/file" 0:0; own "$dir/link" 0:0
+  chown 12:34 "$dir/file" && chown -h 56:78 "$dir/link"
+  own "$dir/file" 12:34; own "$dir/link" 56:78
+  tar -C "$dir" -cf "$dir/out.tar" file link && mkdir "$dir/unpacked" && tar -C "$dir/unpacked" -xf "$dir/out.tar"
+  own "$dir/unpacked/file" 12:34
+  cp -a "$dir/file" "$dir/copy" && own "$dir/copy" 12:34
+  mv "$dir/copy" "$dir/moved" && own "$dir/moved" 12:34
+done
+FABRIC_SPAN=remote /bin/sh -c 'stat -c %u:%g "$1/owned/file"; mkdir "$1/remote"' sh "$1" </dev/null
+own "$1/remote" 0:0`;
+
+for (const backend of ["wasm", "native-vm"]) {
+  const vm = backend === "native-vm" && process.arch === "arm64" ? await checkNative() : undefined;
+  test(`${backend} span guests own what they create on shared storage, and chown holds on both members`, {
+    skip: built || backend === "native-vm" && !vm?.available && "needs an ARM64 native guest",
+  }, async t => {
+    await using fleet = await startLoopbackFleet(t.signal);
+    await fleet.join("fleet-2");
+    const staging = join(fleet.home, "staging", "span");
+    {
+      await using span = await openSpan({ home: fleet.home, origin: "fleet-1", backend, cpus: 1, memoryMiB: 256, signal: t.signal });
+      const result = await span.run("/bin/sh", ["-ec", ownership, "sh", span.workspace.path]);
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.equal(result.stdout, "12:34\n", "the other member sees the owner");
+      assert.equal(result.processes.filter(({ provider }) => provider.name === "fleet-2").length > 0, true);
+      const [scratch] = await readdir(staging);
+      const file = await stat(join(staging, scratch, "shared", "workspace", "owned", "file"));
+      assert.equal(file.uid, process.getuid(), "the host's files stay its user's");
+    }
+    assert.deepEqual(await readdir(staging), [], "ownership leaves nothing that blocks cleanup");
+  });
+}
+
 for (const backend of ["wasm", "native-vm"]) {
   const skip = built || backend === "native-vm" && !kvm && "needs KVM";
   test(`one ${backend} span runs commands in turn, kills an aborted command and keeps a background process`, { skip }, async t => {

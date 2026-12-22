@@ -74,7 +74,7 @@ func runMember(args []string) int {
 	}
 	if *shared != "" || *workDisk {
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGQUIT, syscall.SIGHUP, syscall.SIGTERM)
-		err := sealRoot(ctx, *shared, user.home, *workDisk)
+		err := sealRoot(ctx, *shared, user, *workDisk)
 		cancel()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "fabric-span: member %s: %v\n", *name, err)

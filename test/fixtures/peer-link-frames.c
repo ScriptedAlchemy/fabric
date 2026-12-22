@@ -65,10 +65,57 @@ static void check_headers(const char *path)
     fclose(input);
 }
 
+static void check_owners(void)
+{
+    char root[] = "owners-XXXXXX", body[peer_path_page], file[64];
+    assert(mkdtemp(root));
+    snprintf(file, sizeof(file), "%s/file", root);
+    int fd = open(file, O_CREAT | O_RDWR, 0600), directory = open(root, O_PATH | O_DIRECTORY);
+    struct stat info, parent;
+    assert(fd >= 0 && directory >= 0 && !fstat(fd, &info) && !fstat(directory, &parent));
+    const uint64_t table = peer_owners_new(), other = peer_owners_new();
+    assert(table && other && table != other);
+    struct path_command commands[] = {
+        { .operation = path_getattr, .path = "file" }, { .operation = path_file_getattr, .handle = 1 },
+        { .operation = path_walk, .flags = 1, .path = "file" }, { .operation = path_open, .flags = 1, .path = "file" },
+    };
+    const char *expected[] = { NULL, "\"uid\":1000,\"gid\":1001,", "\"uid\":0,\"gid\":4294967295,", "\"uid\":1000,\"gid\":1001," };
+    for (unsigned state = 0; state < 4; state++) {
+        if (state == 1) peer_owners_default(table, (struct file_owner){ 1000, 1001 });
+        if (state == 2) {
+            assert(peer_owners_set(table, info.st_dev, info.st_ino, (struct file_owner){ 5, 5 }));
+            assert(peer_owners_set(table, info.st_dev, info.st_ino, (struct file_owner){ 0, UINT32_MAX }));
+        }
+        if (state == 3) peer_owners_remove(table, info.st_dev, info.st_ino);
+        for (unsigned i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+            struct path_result result = { .opened = -1, .owners = table };
+            assert(!path_execute(&commands[i], directory, fd, 1, 1, true, true, root, parent.st_dev, parent.st_ino, body, &result));
+            if (result.opened >= 0) {
+                path_opened(body, 2, &result);
+                close(result.opened);
+            }
+            assert(expected[state] ? strstr(body, expected[state]) != NULL : strstr(body, "\"uid\"") == NULL);
+        }
+        struct file_owner owner;
+        assert(!peer_owners_find(other, info.st_dev, info.st_ino, &owner));
+        assert(!peer_owners_find(0, info.st_dev, info.st_ino, &owner));
+    }
+    assert(peer_owners_set(table, info.st_dev, info.st_ino, (struct file_owner){ 0, 0 }));
+    peer_owners_release(table);
+    struct file_owner owner;
+    assert(!peer_owners_find(table, info.st_dev, info.st_ino, &owner));
+    peer_owners_release(other);
+    close(fd);
+    close(directory);
+    unlink(file);
+    rmdir(root);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
     check_headers(argv[1]);
+    check_owners();
     check_frame(lane_small, false, false, true);
     check_frame(lane_small, true, false, false);
     check_frame(lane_bulk, false, false, true);

@@ -32,7 +32,7 @@ func TestWriteSeedTreeKeepsModesAndLinks(t *testing.T) {
 	must(syscall.Mkfifo(filepath.Join(source, "pipe"), 0o600))
 	must(os.Chmod(source, 0o777|os.ModeSticky))
 	var archive bytes.Buffer
-	must(writeSeedTree(t.Context(), &archive, "tmp", source))
+	must(writeSeedTree(t.Context(), &archive, "tmp", source, func(string, *syscall.Stat_t) {}))
 	want := "{\"path\":\"tmp\",\"kind\":\"directory\",\"mode\":1023}\n" +
 		"{\"path\":\"tmp/nested\",\"kind\":\"directory\",\"mode\":365}\n" +
 		"{\"path\":\"tmp/nested/file\",\"kind\":\"file\",\"mode\":436,\"size\":7}\ncontent" +
@@ -59,7 +59,7 @@ func TestInitializeSharedSeedsSendsOneArchiveAcrossMembers(t *testing.T) {
 		published := filepath.Join(shared, "trees")
 		for range members {
 			workers.Go(func() {
-				path, err := initializeSharedSeeds(ctx, shared, dirs)
+				path, err := initializeSharedSeeds(ctx, shared, dirs, os.Getuid(), os.Getgid())
 				if err == nil && path != published {
 					t.Errorf("member found trees at %q, want %q", path, published)
 				}
@@ -103,8 +103,8 @@ func TestInitializeSharedSeedsSendsOneArchiveAcrossMembers(t *testing.T) {
 			}
 		}()
 		entries, err := os.ReadDir(shared)
-		if err != nil || len(entries) != 3 {
-			t.Fatalf("expected one claim, one archive and one published directory for %d members: %v, %v", members, entries, err)
+		if err != nil || len(entries) != 4 {
+			t.Fatalf("expected one claim, one archive, one published directory and one ownership marker for %d members: %v, %v", members, entries, err)
 		}
 	}
 }
@@ -119,7 +119,7 @@ func TestInitializeSharedSeedsWaitCanBeCancelled(t *testing.T) {
 	waiting := &waitingContext{Context: ctx, waiting: make(chan struct{})}
 	result := make(chan error, 1)
 	go func() {
-		_, err := initializeSharedSeeds(waiting, shared, [][2]string{{"tmp", source}})
+		_, err := initializeSharedSeeds(waiting, shared, [][2]string{{"tmp", source}}, os.Getuid(), os.Getgid())
 		result <- err
 	}()
 	<-waiting.waiting
@@ -146,11 +146,59 @@ func TestFailedInitializerDoesNotDeliverAPartialArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	dirs := [][2]string{{"tmp", source}, {"home", filepath.Join(source, "missing")}}
-	if _, err := initializeSharedSeeds(t.Context(), shared, dirs); !errors.Is(err, os.ErrNotExist) {
+	if _, err := initializeSharedSeeds(t.Context(), shared, dirs, os.Getuid(), os.Getgid()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing source returned %v", err)
 	}
 	entries, err := os.ReadDir(shared)
 	if err != nil || len(entries) != 1 || entries[0].Name() != ".seed-claim" {
 		t.Fatalf("failed initializer left more than the claim: %v, %v", entries, err)
+	}
+}
+
+func TestSharedSeedsKeepOwnersOtherThanTheCommandUser(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root to change owners")
+	}
+	shared, source := t.TempDir(), t.TempDir()
+	for name, uid := range map[string]int{"mine": 1000, "roots": 0, "link": 7} {
+		at := filepath.Join(source, name)
+		var err error
+		if name == "link" {
+			err = os.Symlink("mine", at)
+		} else {
+			err = os.WriteFile(at, nil, 0o600)
+		}
+		if err = errors.Join(err, os.Lchown(at, uid, uid)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(shared, ".seed-pending"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	others, err := deliverSharedSeeds(t.Context(), shared, [][2]string{{"home", source}}, 1000, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The host unpacks the archive as the command user's files.
+	published := filepath.Join(shared, "trees")
+	if err := errors.Join(os.Mkdir(published, 0o700), os.CopyFS(filepath.Join(published, "home"), os.DirFS(source))); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", "mine", "roots", "link"} {
+		if err := os.Lchown(filepath.Join(published, "home", name), 1000, 1000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := chownSeeds(t.Context(), published, others); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]uint32{"": 0, "mine": 1000, "roots": 0, "link": 7} {
+		info, err := os.Lstat(filepath.Join(published, "home", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stat := info.Sys().(*syscall.Stat_t); stat.Uid != want || stat.Gid != want {
+			t.Errorf("%q is owned by %d:%d, want %d", name, stat.Uid, stat.Gid, want)
+		}
 	}
 }
