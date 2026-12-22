@@ -405,7 +405,7 @@ node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
 
 `fabric up` and `fabric join` run in the foreground. For a service, start with [`fabric init` and `fabric add`](setup.md#enroll-a-second-machine). From a signed full npm preview, setup installs the private service runtime automatically.
 
-Use `fabric service install` from a managed installation or a checkout for custom provider options. It records the command and `FABRIC_HOME` and restarts the provider after a failure. A managed service runs its own Node runtime and CLI. A checkout's service runs the checkout. `fabric service restart` stops active jobs. Run it only when the provider is idle or use [a rolling update](setup.md#update-every-provider).
+Use `fabric service install` from a managed installation or a checkout for custom provider options. It records the command and `FABRIC_HOME` and restarts the provider after a failure. A managed service runs its own Node runtime and CLI. A checkout's service runs the checkout. `fabric service restart` starts the installed build beside the running one. New work goes to it at once, and [running jobs finish on the old one](setup.md#jobs-during-an-update).
 
 A provider runs guests concurrently while their CPUs and RAM fit. `--max-jobs`, `--memory-budget-mib` and `--memory-floor-mib` set the limits. Each native guest also needs room for its [work disk](#work-disks), which `--work-disk-mib` sizes. [Providers walkthrough](operators/providers.md#limit-what-a-provider-admits) · [Guest memory admission](../demos/fabric/MEMBERSHIP.md#guest-memory-admission)
 
