@@ -4,13 +4,14 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
 )
 
 // TestRealSpan runs harmless jobs through the job launcher on a real Span with a stand-in for GitHub. It needs
-// FABRIC_LIVE_SPAN_TEST to name a spanConfig file for x64 providers with an origin and two members.
+// FABRIC_LIVE_SPAN_TEST to name a spanConfig file for providers of this architecture with an origin and two members.
 // FABRIC_LIVE_SPAN_KILL, when set, is a shell command that ends the provider of the second member.
 func TestRealSpan(t *testing.T) {
 	path := os.Getenv("FABRIC_LIVE_SPAN_TEST")
@@ -22,7 +23,8 @@ func TestRealSpan(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &c) != nil || !c.valid() {
 		t.Fatalf("invalid Span configuration, error %v", err)
 	}
-	p := (config{}).pools()[1]
+	pools := (config{}).pools()
+	p := pools[slices.IndexFunc(pools[:], func(p pool) bool { return p.platform == "linux/"+runtime.GOARCH })]
 	p.setID = c.SetID
 	github := newFakeGitHub(p)
 	dir := t.TempDir()
