@@ -199,23 +199,46 @@ export interface StandingGuestsOptions extends Pick<StandingGuestOptions, "provi
 
 type StandingGuest = Awaited<ReturnType<typeof openStandingGuest>>;
 
-/** Takes the mark out of a job's standard error. Until it arrives, the command has not run. */
+/**
+ * Takes the launcher's two marks out of a job's standard error. The first says the command started, and until it
+ * arrives the command has not run. The second is the last thing the launcher writes, once the exit status is the
+ * command's own, so the last bytes of the stream wait until more follow or it ends.
+ */
 function startMark() {
   const line = `fabric-job: started ${randomUUID()}`;
   const mark = Buffer.from(`${line}\n`);
   let before: Buffer | undefined = Buffer.alloc(0);
+  let held = Buffer.alloc(0);
+  /** The end of the stream, for the reason when the launcher fails. */
+  let tail = Buffer.alloc(0);
+  /** Passes on all but the bytes that could still be the second mark. */
+  const hold = (data: Buffer) => {
+    tail = Buffer.concat([tail, data]).subarray(-2000);
+    held = Buffer.concat([held, data]);
+    const keep = Math.min(held.length, mark.length);
+    const out = held.subarray(0, held.length - keep);
+    held = held.subarray(held.length - keep);
+    return out.length ? out : undefined;
+  };
   return {
     line,
     /** What the launcher said, while the command has not started. */
     unstarted: () => before?.toString().slice(-2000).trim(),
     filter(data: Uint8Array): Uint8Array | undefined {
-      if (!before) return data;
+      if (!before) return hold(Buffer.from(data));
       before = Buffer.concat([before, data]);
       const at = before.indexOf(mark);
       if (at < 0) return;
       const rest = Buffer.concat([before.subarray(0, at), before.subarray(at + mark.length)]);
       before = undefined;
-      return rest.length ? rest : undefined;
+      return hold(rest);
+    },
+    /** Once the stream has ended: whether its status is the command's own, and the bytes still held. */
+    finish() {
+      const ended = !before && held.equals(mark);
+      const rest = ended ? Buffer.alloc(0) : held;
+      held = Buffer.alloc(0);
+      return { ended, rest: rest.length ? rest : undefined, said: tail.toString().trim() };
     },
   };
 }
@@ -394,7 +417,15 @@ export function standingGuests({ provider, agent, cpus, memoryMiB, root, workDis
         if (result.error !== undefined && !signal.aborted) throw new Error(result.error);
         // The launcher's own exit status is not the job's.
         const unstarted = mark.unstarted();
-        if (unstarted !== undefined && !signal.aborted) throw new Error(`The job's command did not run. ${unstarted}`);
+        const { ended, rest, said } = mark.finish();
+        if (rest) await keep(rest);
+        if (unstarted !== undefined && !signal.aborted) {
+          // The launcher runs within the job's memory limit, and the kernel ends it there without a word.
+          const killed = result.signal === null ? "" : ` The launcher was ended by ${signalName(result.signal)}${
+            result.signal === constants.signals.SIGKILL ? `, most likely past the job's ${job.memoryMiB} MiB of memory` : ""}.`;
+          throw new Error(`The job's command did not run.${killed} ${unstarted}`.trim());
+        }
+        if (!ended && !signal.aborted) throw new Error(`The job's launcher ended before it could say how the command ended. ${said}`);
         const { stdout, stderr, truncated } = captured.finish();
         return { exitCode: result.exitCode, signal: result.signal === null ? null : signalName(result.signal), stdout, stderr, truncated, backend,
           placement: { mode: "local", ...(guest.observed && { guest: guest.observed }) },

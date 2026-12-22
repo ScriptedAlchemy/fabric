@@ -388,6 +388,32 @@ test("a guest whose jobs used up its processes is still noticed when it freezes"
   assert.notEqual((await send(bootId)).stdout, first);
 });
 
+test("a large guest and its small jobs outlast jobs at their process limits, and no launcher's failure is a job's status", { skip, timeout: 600_000 }, async t => {
+  const { send } = await keeper(t, { memoryMiB: 8192 });
+  const first = (await send(`${bootId}; cat /proc/sys/kernel/threads-max`)).stdout.split("\n");
+  // The guest's first PID namespace has 32,768 numbers when it has up to 32 vCPUs, and every thread takes one. A job
+  // sees its own namespace's larger limit.
+  const numbers = Math.min(Number(first[1]), 32_768);
+  // The agent died now and then under this load, so it runs more than once.
+  for (let round = 0; round < 3; round++) {
+    let up = 0;
+    const full = Promise.withResolvers();
+    const hogs = Array.from({ length: 5 }, () => send("job-probe threads 8150 25", { memoryMiB: 1400, output: () => { if (++up === 5) full.resolve(); } })
+      .catch(error => { t.diagnostic(error.message); return undefined; }));
+    await Promise.race([full.promise, Promise.all(hogs)]);
+    for (let i = 0; i < 6; i++) {
+      // The command ran and said so, or the job is refused or lost: never done without its output.
+      const outcome = await send("echo ran").then(result => `${result.exitCode} ${result.stdout.trim()}`, error => { t.diagnostic(error.message); });
+      if (outcome !== undefined) assert.equal(outcome, "0 ran");
+    }
+    const started = (await Promise.all(hogs)).map(result => Number(/^(\d+) threads\n$/.exec(result?.stdout ?? "")?.[1] ?? 0));
+    const all = started.reduce((sum, count) => sum + count, 0);
+    t.diagnostic(`round ${round}: ${started.join(" + ")} = ${all} threads, ${numbers} numbers`);
+    assert.ok(all <= numbers - 1024, `${all} threads of ${numbers} numbers`);
+    assert.equal((await send(bootId)).stdout, `${first[0]}\n`);
+  }
+});
+
 test("a job cannot lift its core limit or its disk limit, and one that never ran is not an exit status", { skip, timeout: 200_000 }, async t => {
   const { send } = await keeper(t);
   // Two busy loops for three seconds get one core's time, not two, although the job widened the cores it may run on.
@@ -401,6 +427,10 @@ test("a job cannot lift its core limit or its disk limit, and one that never ran
   // What the launcher says before its command starts is not the command's.
   await assert.rejects(send("true", { memoryMiB: 1 }), /did not run/);
   assert.equal((await send("echo own >&2; exit 125")).stderr, "own\n");
+  // The launcher's marks are nowhere a job can read them, so it cannot claim a status that is not its own.
+  const seen = await send("tr '\\0' ' ' </proc/1/cmdline >&2; echo");
+  assert.equal(seen.exitCode, 0);
+  assert.doesNotMatch(seen.stderr, /started/);
 });
 
 test("idle guests stay few and inside the memory budget, and an idle one is closed in time", { skip, timeout: 300_000 }, async t => {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -57,5 +58,47 @@ func TestReapingSparesRunningAndNewJobs(t *testing.T) {
 	reapJobs(jobs)
 	if _, err := os.Stat(running); err == nil {
 		t.Error("an ended job's directory stayed")
+	}
+}
+
+// The first process's report decides whether an exit status is the command's own.
+func TestInitReport(t *testing.T) {
+	for _, c := range []struct {
+		script       string
+		code         int
+		started, own bool
+	}{
+		{"exit 3", 3, false, false},
+		// Started, then the first process failed before the command ended.
+		{"printf S >&3; exit 2", 125, true, false},
+		{"printf 'S\\007\\000\\000\\000' >&3; exit 0", 7, true, true},
+		// A command that could not be executed starts and ends in one message.
+		{"printf 'S\\176\\000\\000\\000' >&3; exit 0", 126, true, true},
+	} {
+		child := exec.Command("/bin/sh", "-c", c.script)
+		report, err := reportFrom(child, func() {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, _ := superviseInit(child, report.close)
+		status, own := report.result(code)
+		if status != c.code || own != c.own || report.ran != c.started {
+			t.Errorf("%s: status %d, own %v, started %v", c.script, status, own, report.ran)
+		}
+	}
+}
+
+// A command that cannot be executed gets the status a shell gives it.
+func TestStartFailureStatus(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "script")
+	if err := os.WriteFile(script, []byte("echo hi\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wait := func() syscall.WaitStatus { return 0 }
+	for name, want := range map[string]int{script: 126, filepath.Join(dir, "missing"): 127, dir: 126} {
+		if code, own := superviseJob(exec.Command(name), func(os.Signal) {}, wait); code != want || !own {
+			t.Errorf("%s: %d, %v", name, code, own)
+		}
 	}
 }

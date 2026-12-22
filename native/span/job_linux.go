@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -42,7 +43,8 @@ range of user IDs: its root has no power outside the job.
   --disk DIR           an empty directory of USER at DIR, directly on the work disk; repeatable. /tmp and /var/tmp are
                        like that already. The rest of the job's root is an overlay
   --cwd DIR            where COMMAND starts; default the home directory
-  --started-mark LINE  write LINE to standard error just before COMMAND starts; without it COMMAND never ran
+  --started-mark LINE  write LINE to standard error once COMMAND has started, and again as the last thing when its
+                       exit status is COMMAND's own; without the second, COMMAND's outcome is unknown
 
 A project's setup runs once, as root in a job of its own, and COMMAND starts on the image with what the setup changed.
   --setup SCRIPT       an executable of the project; it sees only itself and the files below, in /fabric/setup, and the network
@@ -338,28 +340,103 @@ func jobKeeper(spec jobSpec) int {
 	if err := shareCPUs(jobs, dir, spec.CPUs); err != nil {
 		return jobFailed(fmt.Errorf("choose the job's cores: %w", err))
 	}
-	child := initCommand(spec, ids)
+	child, report, err := initCommand(spec, ids)
+	if err != nil {
+		return jobFailed(err)
+	}
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
-	code, _ := superviseInit(child)
-	return code
+	code, _ := superviseInit(child, report.close)
+	status, ran := report.result(code)
+	// The second mark says that the status is the command's own. Nothing is written after it.
+	if ran && spec.Mark != "" {
+		fmt.Fprintln(os.Stderr, spec.Mark)
+	}
+	return status
+}
+
+// initReport is what the job's first process says of its command, on a pipe of its own: one byte once the command has
+// started, then the command's status. A job can only claim a status it could have exited with. When the first process
+// ends without the status, even after the command started, the command's outcome is unknown.
+type initReport struct {
+	writer *os.File
+	status chan int
+	ran    bool
+}
+
+// close lets go of the launcher's end of the pipe once the first process holds its own.
+func (r *initReport) close() { r.writer.Close() }
+
+// result returns the command's status and true, or a status of the launcher's own and false.
+func (r *initReport) result(code int) (int, bool) {
+	r.writer.Close()
+	if status, ok := <-r.status; ok {
+		return status, true
+	}
+	if r.ran {
+		return jobFailed(fmt.Errorf("the job's first process ended with %d before its command did", code)), false
+	}
+	return code, false
 }
 
 // initCommand is the job's first process, in namespaces of its own.
-func initCommand(spec jobSpec, ids jobIDs) *exec.Cmd {
-	// The job can read this command line, and where its layer is kept is none of its business.
+func initCommand(spec jobSpec, ids jobIDs) (*exec.Cmd, *initReport, error) {
+	// The job can read this command line, and where its layer is kept or what its marks are is none of its business.
 	spec.Layer = layerSpec{}
+	mark := spec.Mark
+	spec.Mark = ""
 	if spec.Tree != "" {
 		spec.Tree = "layer"
 	}
 	child := exec.Command("/proc/self/exe")
 	child.Args = jobStageArgs("init", spec)
 	child.SysProcAttr = ids.namespace(syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWIPC)
-	return child
+	report, err := reportFrom(child, func() {
+		if mark != "" {
+			fmt.Fprintln(os.Stderr, mark)
+		}
+	})
+	return child, report, err
+}
+
+// reportFrom gives child the write end of its report as descriptor 3 and reads the report as it comes. started runs
+// when the command has started, before the status can be known.
+func reportFrom(child *exec.Cmd, started func()) (*initReport, error) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	child.ExtraFiles = []*os.File{writer}
+	report := &initReport{writer: writer, status: make(chan int, 1)}
+	go func() {
+		defer reader.Close()
+		defer close(report.status)
+		var message [5]byte
+		if _, err := io.ReadFull(reader, message[:1]); err != nil || message[0] != initStarted {
+			return
+		}
+		report.ran = true
+		started()
+		if _, err := io.ReadFull(reader, message[1:]); err == nil {
+			report.status <- int(int32(binary.LittleEndian.Uint32(message[1:])))
+		}
+	}()
+	return report, nil
+}
+
+// initStarted is the byte the first process sends once the command has started. Its report is descriptor 3.
+const (
+	initStarted  = 'S'
+	initReportFD = 3
+)
+
+// reportToKeeper sends the keeper one part of the first process's report. The command never holds the pipe.
+func reportToKeeper(message []byte) {
+	syscall.Write(initReportFD, message)
 }
 
 // superviseInit returns the job's exit status and the last signal passed on to it.
 func superviseInit(child *exec.Cmd, started ...func()) (code int, received os.Signal) {
-	code = superviseJob(child, func(signal os.Signal) { received = signal; child.Process.Signal(signal) }, func() syscall.WaitStatus {
+	code, _ = superviseJob(child, func(signal os.Signal) { received = signal; child.Process.Signal(signal) }, func() syscall.WaitStatus {
 		for _, then := range started {
 			then()
 		}
@@ -612,20 +689,21 @@ func reapJobs(jobs string) {
 	}
 }
 
-// superviseJob starts child, passes on signals and returns its exit status, 128 plus the signal that ended it.
-func superviseJob(child *exec.Cmd, forward func(os.Signal), wait func() syscall.WaitStatus) int {
+// superviseJob starts child, passes on signals and returns its exit status, 128 plus the signal that ended it. The
+// status is the child's own, as a shell would give it, unless child could not be started for a reason of the launcher's.
+func superviseJob(child *exec.Cmd, forward func(os.Signal), wait func() syscall.WaitStatus) (code int, own bool) {
 	signals := make(chan os.Signal, 8)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2)
 	defer signal.Stop(signals)
 	if err := child.Start(); err != nil {
 		status := jobFailed(err)
 		if errors.Is(err, os.ErrNotExist) {
-			return 127
+			return 127, true
 		}
-		if errors.Is(err, os.ErrPermission) {
-			return 126
+		if errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.ENOEXEC) {
+			return 126, true
 		}
-		return status
+		return status, false
 	}
 	ended := make(chan struct{})
 	go func() {
@@ -641,15 +719,17 @@ func superviseJob(child *exec.Cmd, forward func(os.Signal), wait func() syscall.
 	status := wait()
 	close(ended)
 	if status.Signaled() {
-		return 128 + int(status.Signal())
+		return 128 + int(status.Signal()), true
 	}
-	return status.ExitStatus()
+	return status.ExitStatus(), true
 }
 
 // jobInit is the first process of the job's PID namespace, as root of the job's user namespace. The kernel ends whatever
 // is left there when it exits.
 func jobInit(spec jobSpec) int {
 	runtime.LockOSThread()
+	// The keeper's report pipe is for this process alone.
+	syscall.CloseOnExec(initReportFD)
 	if spec.Setup {
 		// Whatever the job that asked for the setup had open stays with that job. The setup can take any file this
 		// process still holds.
@@ -689,10 +769,10 @@ func jobInit(spec jobSpec) int {
 		child.Dir = user.home
 	}
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: user.cred}
-	if spec.Mark != "" {
-		fmt.Fprintln(os.Stderr, spec.Mark)
-	}
-	return superviseJob(child, func(signal os.Signal) { syscall.Kill(-child.Process.Pid, signal.(syscall.Signal)) }, func() syscall.WaitStatus {
+	started := false
+	code, own := superviseJob(child, func(signal os.Signal) { syscall.Kill(-child.Process.Pid, signal.(syscall.Signal)) }, func() syscall.WaitStatus {
+		reportToKeeper([]byte{initStarted})
+		started = true
 		// The first process of a PID namespace inherits every orphan and must collect it when it ends.
 		for {
 			var status syscall.WaitStatus
@@ -701,10 +781,19 @@ func jobInit(spec jobSpec) int {
 			} else if err != nil && err != syscall.EINTR {
 				// The command cannot be gone without its status having been collected here.
 				jobFailed(fmt.Errorf("wait for the command: %w", err))
-				return syscall.WaitStatus(125 << 8)
+				os.Exit(125)
 			}
 		}
 	})
+	if own {
+		// A command that could not be executed, as a shell says with 126 or 127, starts and ends in one message.
+		message := binary.LittleEndian.AppendUint32([]byte{initStarted}, uint32(code))
+		if started {
+			message = message[1:]
+		}
+		reportToKeeper(message)
+	}
+	return code
 }
 
 // closeInherited closes the files this process was started with beyond its standard three. The runtime's own are all

@@ -74,12 +74,19 @@ func delegateLimits(dir string) {
 
 // reserveThreads keeps the member itself able to start threads: everything its commands start together stays this far
 // below what the guest's kernel allows. Each command may have thousands, and the member dies when it can start none.
+// Every thread takes a number in this PID namespace too, and a guest with plenty of memory runs out of those first.
 func reserveThreads(base string) {
-	text, err := os.ReadFile("/proc/sys/kernel/threads-max")
-	if err != nil {
-		return
+	all := 0
+	for _, limit := range []string{"/proc/sys/kernel/threads-max", "/proc/sys/kernel/pid_max"} {
+		text, err := os.ReadFile(limit)
+		if err != nil {
+			continue
+		}
+		if n, err := strconv.Atoi(strings.TrimSpace(string(text))); err == nil && (all == 0 || n < all) {
+			all = n
+		}
 	}
-	if all, err := strconv.Atoi(strings.TrimSpace(string(text))); err == nil {
+	if all > 0 {
 		os.WriteFile(filepath.Join(base, "pids.max"), []byte(strconv.Itoa(all-max(1024, all/8))), 0)
 	}
 }
