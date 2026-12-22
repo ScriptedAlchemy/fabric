@@ -14,6 +14,13 @@ type account struct {
 	home string
 }
 
+func (a account) owner() (uid, gid int) {
+	if a.cred == nil {
+		return os.Getuid(), os.Getgid()
+	}
+	return int(a.cred.Uid), int(a.cred.Gid)
+}
+
 // lookupUser resolves NAME, UID, NAME:GID or UID:GID in the root's /etc/passwd, as the native agent resolves a job's
 // user. An empty spec is the member's own user.
 func lookupUser(spec string) (account, error) {

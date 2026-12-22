@@ -164,7 +164,7 @@ export type SpanSubmit = (provider: SpanProvider, io: {
   onStdin(writer: PeerJobWriter): void;
   stdout(bytes: Buffer): Promise<void>;
   stderr(bytes: Buffer): Promise<void>;
-}) => Promise<{ receipt: GuestReceipt } | { error: string; outcome?: "lost" | "unknown" }>;
+}) => Promise<{ receipt?: GuestReceipt } | { error: string; outcome?: "lost" | "unknown" }>;
 
 export interface SpanOptions {
   providers: readonly SpanProvider[];
@@ -701,7 +701,7 @@ export function startSpan(options: SpanOptions): Span {
         },
       });
       member.ended = true;
-      if ("receipt" in result) member.receipt = result.receipt;
+      if ("receipt" in result && result.receipt) member.receipt = result.receipt;
       if ("error" in result) memberEndedWithError(member, result.error, result.outcome === "lost" || result.outcome === "unknown");
       else {
         try { member.frames.finish(); }

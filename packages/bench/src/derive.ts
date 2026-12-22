@@ -16,6 +16,7 @@ export function median(values: readonly number[]): number | null {
   const sorted = [...values].sort((a, b) => a - b);
   const left = sorted[Math.floor((sorted.length - 1) / 2)]!;
   const right = sorted[Math.floor(sorted.length / 2)]!;
+  if (left < 0 && right > 0) return (left + right) / 2;
   return left + (right - left) / 2;
 }
 

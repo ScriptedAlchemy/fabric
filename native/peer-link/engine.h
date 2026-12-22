@@ -48,7 +48,7 @@ struct native_mount {
     /* Requests are admitted before the deadline, held until `lapse` later, and refused after that. */
     uint64_t deadline, lapse;
     bool writable, retiring;
-    uint64_t lock_owner;
+    uint64_t lock_owner, owners;
     struct handle *handles;
     bool expired;
 };

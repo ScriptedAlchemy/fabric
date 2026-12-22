@@ -88,6 +88,8 @@ When choosing [across enrollments](operators/fleet-jobs.md#use-providers-from-an
 
 Within one enrollment, Fabric first checks the requested resources and provider limits for an unpinned guest. When CPU samples are available, it prefers machines with enough estimated idle capacity for the guest, even if a busier provider already has the image. It multiplies unreserved cores by the host idle fraction. Within that group, a cached image takes priority and lower host CPU use breaks ties. Without a sample for the leading provider, Fabric keeps the capacity and cache ranking.
 
+Guests rarely use every vCPU they reserve. A provider first offers its unreserved cores. When its CPU has stayed partly idle for ten seconds, it also offers those idle cores, until guests have reserved twice the machine's cores. A new guest counts in full for 15 seconds, until its load shows in the readings. Memory is never shared this way. At 95% CPU for five seconds the provider stops taking new guests.
+
 CPU pressure includes other applications. The provider samples roughly once per second. A busy machine can still take a job when all eligible machines are busy. Explicit provider choices stay pinned and running guests stay in place.
 
 Fleet project jobs from one Fabric home take turns. When several projects wait for the same provider, the eligible project that provider served least recently goes first. A refused attempt rejoins the queue after its cooldown. Jobs from another submitting home compete for capacity without this order.

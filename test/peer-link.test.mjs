@@ -46,19 +46,22 @@ test("the native build publishes a verified peer engine", {
   await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
     fileURLToPath(new URL("./fixtures/peer-link-frames.c", import.meta.url)),
     fileURLToPath(new URL("../native/peer-link/path.c", import.meta.url)),
-    fileURLToPath(new URL("../native/peer-link/locks.c", import.meta.url)), ...verbs.trim().split(/\s+/),
+    fileURLToPath(new URL("../native/peer-link/locks.c", import.meta.url)),
+    fileURLToPath(new URL("../native/peer-link/owners.c", import.meta.url)), ...verbs.trim().split(/\s+/),
     ...(crypto.status === 0 ? crypto.stdout.trim().split(/\s+/) : ["-l:libcrypto.so.3"]), "-o", frameTest]);
   const schedulerTest = join(directory, "scheduler");
   await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-Wl,--wrap=preadv2", "-Wl,--wrap=tfind",
     fileURLToPath(new URL("./fixtures/peer-link-scheduler.c", import.meta.url)),
     fileURLToPath(new URL("../native/peer-link/path.c", import.meta.url)),
-    fileURLToPath(new URL("../native/peer-link/locks.c", import.meta.url)), ...verbs.trim().split(/\s+/),
+    fileURLToPath(new URL("../native/peer-link/locks.c", import.meta.url)),
+    fileURLToPath(new URL("../native/peer-link/owners.c", import.meta.url)), ...verbs.trim().split(/\s+/),
     ...(crypto.status === 0 ? crypto.stdout.trim().split(/\s+/) : ["-l:libcrypto.so.3"]), "-o", schedulerTest]);
   const completionTest = join(directory, "completion.node");
   await run("cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-shared", "-fPIC", "-I", nodeHeaders,
     ...["clock_gettime", "link_progress", "link_stop", "link_post", "link_take", "link_completion_fd", "link_completion_ready"]
       .map(name => `-Wl,--wrap=${name}`),
-    ...["./fixtures/peer-link-completion.c", "../native/peer-link/engine.c", "../native/peer-link/path.c", "../native/peer-link/locks.c"]
+    ...["./fixtures/peer-link-completion.c", "../native/peer-link/engine.c", "../native/peer-link/path.c", "../native/peer-link/locks.c",
+      "../native/peer-link/owners.c"]
       .map(path => fileURLToPath(new URL(path, import.meta.url))),
     ...verbs.trim().split(/\s+/), ...(crypto.status === 0 ? crypto.stdout.trim().split(/\s+/) : ["-l:libcrypto.so.3"]),
     "-o", completionTest]);
@@ -422,9 +425,9 @@ test("the native build publishes a verified peer engine", {
       const lease = engine.now() + 60_000_000_000n;
       const descriptor = await open(root, "r");
       try {
-        server.bindMount(11, descriptor.fd, root, false, lease, 0n);
-        server.bindMount(12, descriptor.fd, root, true, lease, 0n);
-        server.bindMount(13, descriptor.fd, root, true, lease, 0n);
+        server.bindMount(11, descriptor.fd, root, false, lease, 0n, 0n);
+        server.bindMount(12, descriptor.fd, root, true, lease, 0n, 0n);
+        server.bindMount(13, descriptor.fd, root, true, lease, 0n, 0n);
       }
       finally { await descriptor.close(); }
       const args = ["/regular", { read: true, write: false, truncate: false, append: false }];

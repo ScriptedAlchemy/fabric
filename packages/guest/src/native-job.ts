@@ -10,6 +10,7 @@ import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import type { Fs } from "./filesystem.ts";
 import { guestObservation } from "./kernel-info.ts";
+import { gateFrames, gateRequests, guestConnections } from "./connection-gate.ts";
 import { kvmUnavailable, parentBound, qemuArguments, qemuNetworkArguments } from "./linux-image.ts";
 import { nativeImageDirectory, nativeJobProtocol } from "./native-image.ts";
 import { serveNativeMount } from "./native-mount.ts";
@@ -174,10 +175,11 @@ const execute = promisify(execFile);
 const debugBoot = debuglog("fabric-native");
 export { nativeJobProtocol };
 /**
- * The descriptor layout unkernel-vz expects: control on 3 and 4, exports from 5. Its probe reports it as
+ * The descriptor layout unkernel-vz expects: control on 3 and 4, exports from 5, then a direct guest's connection
+ * gate. Its probe reports it as
  * nativeJobProtocol, and it changes only when that layout does, not with the agent's protocol.
  */
-const vzHelperLayout = 3;
+const vzHelperLayout = 4;
 /** The guest path a direct job's agent writes before attaching mounts. */
 export const directNetworkResolverPath = "/etc/resolv.conf";
 const maxFrame = 1 << 20;
@@ -258,7 +260,7 @@ export async function probeQemuNetworkSupport(executable: string, arch: string,
       signal?.throwIfAborted();
       throw baseError;
     }
-    return { supported: false, reason: `${executable} cannot attach a user-mode NIC: ${String(field(error, "message") ?? error)}` };
+    return { supported: false, reason: `${executable} cannot attach a limited user-mode NIC: ${String(field(error, "message") ?? error)}` };
   }
 }
 
@@ -444,7 +446,7 @@ export async function validateDisks(disks: readonly Disk[]): Promise<Disk[]> {
 }
 
 export function qemuJobArguments(arch: string, image: LocalImage, mounts: readonly TransportMount[] = [], ports: readonly string[] = []) {
-  const args = qemuArguments(arch, image);
+  const args = qemuArguments(arch, image, [ports.length + 4, ports.length + 5]);
   args.push("-chardev", "socket,id=control,fd=3", "-device", "virtserialport,chardev=control,name=fabric.control",
     "-object", "rng-random,id=rng,filename=/dev/urandom", "-device", "virtio-rng-pci,rng=rng",
     "-device", "virtio-balloon-pci,free-page-reporting=on");
@@ -463,7 +465,7 @@ export function qemuJobArguments(arch: string, image: LocalImage, mounts: readon
 export function vzJobArguments(image: LocalImage, mounts: readonly TransportMount[] = [], ports: readonly string[] = []) {
   return ["boot", "--job", "1", "--kernel", image.kernel, ...(image.initrd ? ["--initrd", image.initrd] : []), "--append", image.append,
     "--cpus", String(image.cpus), "--memory-mib", String(image.memoryMiB), "--shares", JSON.stringify(mounts),
-    "--disks", JSON.stringify(image.disks ?? []), "--exports", JSON.stringify(ports), ...(image.network === "direct" ? ["--network", "direct"] : [])];
+    "--disks", JSON.stringify(image.disks ?? []), "--exports", JSON.stringify(ports), ...(image.network === "direct" ? ["--network", "direct", "--gate", String(ports.length + 5)] : [])];
 }
 
 export function frame(kind: string, payload: Buffer = Buffer.alloc(0)) {
@@ -609,6 +611,8 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
   ], work);
   if (payload.length > maxFrame) throw new RangeError("Native job frame exceeds 1 MiB");
   const stdio: ("pipe" | number)[] = Array<"pipe">((vz ? 5 : 4) + exports.length).fill("pipe");
+  const gateFd = stdio.length;
+  if (image.network === "direct") stdio.push(...vz ? ["pipe" as const] : ["pipe" as const, "pipe" as const]);
   const vmArgs = vz
     ? vzJobArguments(image, mounts, ports)
     : parentBound("fabric-kvm", executable, ["-add-fd", `fd=${stdio.length},set=1`, ...qemuJobArguments(process.arch, image, mounts, ports)]);
@@ -620,6 +624,11 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
   const child = spawn(vz ? executable : "setpriv", vmArgs, { stdio,
     ...(vz && image.network === "direct" && { env: { ...process.env, GODEBUG: "netdns=cgo" } }),
   });
+  if (image.network === "direct") {
+    const [out, back] = child.stdio.slice(gateFd) as Duplex[];
+    if (vz) gateRequests(out!, guestConnections());
+    else gateFrames(out!, back!, guestConnections());
+  }
   if (!vz && child.pid) options.onResidentMemory?.(() => {
     if (child.exitCode !== null || child.signalCode !== null) return 0;
     try {

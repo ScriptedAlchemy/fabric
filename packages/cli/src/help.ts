@@ -70,7 +70,7 @@ fabric bench exits 0 when every arm passed, 1 when a run failed, 2 on a usage er
 and 3 when an arm was skipped. Speed exits 3 when it could make no measurement.
 The report gives the reason for a skip.`;
 
-const providerUsage = "[--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--publish-task FILE] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--max-runtime DURATION] [--no-announce] [--allow-guest-network] [--activity-viewer PROVIDER_ID]...";
+const providerUsage = "[--name NAME] [--listen IPv4:PORT] [--workspace NAME=DIR] [--application-host MODULE] [--publish-release DIR] [--publish-task FILE] [--memory-budget-mib N] [--memory-floor-mib N] [--work-disk-mib N] [--max-jobs N] [--max-runtime DURATION] [--no-announce] [--allow-guest-network] [--guest-connection-rate N] [--activity-viewer PROVIDER_ID]...";
 
 const usage = {
   build: "  fabric build [--wasm] [--json] [TASK_FILE ...]",

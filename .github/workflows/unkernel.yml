@@ -24,6 +24,10 @@ jobs:
   # A same-repository PR reaches Fabric's runners without first waiting for a hosted one.
   route:
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FABRIC_MAC_RUNNER || 'ubuntu-26.04' }}
+    permissions:
+      contents: read
+      # Routing counts the jobs that already wait for a Fabric runner.
+      actions: read
     environment:
       name: fabric-ci-routing
       deployment: false
@@ -79,6 +83,8 @@ jobs:
           LARGE_PAGES_READY: ${{ steps.large.outputs.hit }}
           X64_READY: ${{ steps.x64.outputs.hit }}
           FABRIC_RUNNERS: ${{ vars.FABRIC_RUNNER_CAPACITY }}
+          FABRIC_PLACES: ${{ vars.FABRIC_RUNNER_PLACES }}
+          GITHUB_TOKEN: ${{ github.token }}
           INTERNAL_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
           MAIN_FLEET: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
         run: node scripts/fleet-ci/routing.mjs
@@ -107,12 +113,20 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         if: runner.environment == 'github-hosted'
         with:
           go-version-file: native/vz/network/go.mod
           cache: false
+      - run: node scripts/go-download.mjs native/bazel native/vz/network scripts/fleet-ci/coordinator
+        env:
+          GOTOOLCHAIN: go1.27.5
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: runner.environment == 'github-hosted'
+        with:
+          path: ~/.cache/unkernel
+          key: unkernel-guests-${{ hashFiles('node_modules/unkernel/package.json') }}
+      - run: npm test
       - name: Test VZ networking with the race detector
         working-directory: native/vz/network
         run: go test -race ./...
@@ -120,7 +134,7 @@ jobs:
       - name: Test the Fabric CI coordinator with the race detector
         working-directory: scripts/fleet-ci/coordinator
         env:
-          GOTOOLCHAIN: go1.27.4
+          GOTOOLCHAIN: go1.27.5
         run: go test -mod=readonly -race ./...
 
   fleet:
@@ -158,6 +172,12 @@ jobs:
           go-version-file: native/vz/network/go.mod
           cache: false
       - run: npm ci --no-audit --no-fund
+      - run: node scripts/go-download.mjs native/bazel
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: runner.environment == 'github-hosted'
+        with:
+          path: ~/.cache/unkernel
+          key: unkernel-guests-${{ hashFiles('node_modules/unkernel/package.json') }}
       - run: npm test
       - name: Check the Linux Span and Bazel agents
         run: |
@@ -169,6 +189,10 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ${{ needs.route.outputs.kernel || 'ubuntu-26.04-arm' }}
     timeout-minutes: ${{ startsWith(needs.route.outputs.kernel, 'fabric-jit-') && 35 || 360 }}
+    permissions:
+      contents: read
+      # Routing counts the jobs that already wait for a Fabric runner.
+      actions: read
     environment:
       name: fabric-ci-routing
       deployment: false
@@ -245,6 +269,8 @@ jobs:
         if: ${{ !cancelled() && steps.upload.outcome == 'success' }}
         env:
           FABRIC_RUNNERS: ${{ vars.FABRIC_RUNNER_CAPACITY }}
+          FABRIC_PLACES: ${{ vars.FABRIC_RUNNER_PLACES }}
+          GITHUB_TOKEN: ${{ github.token }}
           INTERNAL_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
         run: node scripts/fleet-ci/routing.mjs --smoke
 
@@ -274,8 +300,14 @@ jobs:
       - if: matrix.arch == 'x64'
         run: |
           if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then npm exec -- playwright install-deps chromium; fi
-          npm exec -- playwright install chromium
+          npm exec -- playwright install --only-shell chromium
+      - run: node scripts/go-download.mjs native/bazel
       - run: npm run build
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: runner.environment == 'github-hosted'
+        with:
+          path: ~/.cache/unkernel
+          key: unkernel-guests-${{ hashFiles('node_modules/unkernel/package.json') }}
       - run: npm test
       - if: matrix.arch == 'x64'
         env:
@@ -387,6 +419,7 @@ jobs:
         with:
           name: subtree-kernel
           path: build
+      - run: node scripts/go-download.mjs native/bazel
       - run: npm run build
       - name: Collect every platform's helpers and guest images
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

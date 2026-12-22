@@ -119,7 +119,7 @@ test("overlapping withdrawals wait for a writer after its publication connection
     return hostMkdir(path, options);
   });
   syncBuiltinESMExports();
-  const writing = mount.execute({ op: "mkdir", args: ["/old-writer", 0o755] });
+  const writing = mount.execute({ op: "mkdir", args: ["/old-writer", 0o755, {}] });
   const writeResult = Promise.allSettled([writing]);
   let withdrawals;
   try {
@@ -127,7 +127,7 @@ test("overlapping withdrawals wait for a writer after its publication connection
     response.destroy();
     await ownerClosed.promise;
     assert.deepEqual(files.list(), []);
-    await assert.rejects(mount.execute({ op: "mkdir", args: ["/late", 0o755] }), { code: "EACCES" });
+    await assert.rejects(mount.execute({ op: "mkdir", args: ["/late", 0o755, {}] }), { code: "EACCES" });
     withdrawals = Promise.allSettled([withdrawExport(home, name, publicationId), withdrawExport(home, name, publicationId)]);
     await bothDeleting.promise;
     assert.equal(await withdrawExport(home, name, randomUUID()), false);

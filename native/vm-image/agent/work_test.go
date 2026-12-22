@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -46,6 +47,21 @@ func TestCheckExt4AcceptsOnlyTheFilesystemTheHostMade(t *testing.T) {
 		if err := checkExt4(refused.path, spec); err == nil || !strings.Contains(err.Error(), refused.want) {
 			t.Errorf("got %v, want an error containing %q", err, refused.want)
 		}
+	}
+}
+
+func TestEnableExtentsChangesOnlyThatFeature(t *testing.T) {
+	path := superblock(t, 0xef53, [16]byte{1}, 16384, 2)
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want[1024+0x60] |= 0x40
+	if err := enableExtents(path); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("the disk differs beyond the extents feature: %v", err)
 	}
 }
 
