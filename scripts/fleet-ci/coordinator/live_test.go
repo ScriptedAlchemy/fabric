@@ -240,14 +240,14 @@ func opened(t *testing.T, idle float64, availableMiB int) *liveFixture {
 }
 
 func TestMeasuredRoomDecidesHowManyRunnersStart(t *testing.T) {
-	f := opened(t, 20, 60000)
+	f := opened(t, 40, 60000)
 	f.step(liveTick, jobAvailable(slices.Collect(maps.Keys(map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true, 8: true, 9: true, 10: true, 11: true, 12: true}))...))
 	for _, member := range f.members {
 		if n := len(slices.DeleteFunc(slices.Clone(f.fake.started), func(r StartRequest) bool { return r.Member != member })); n != 5 {
 			t.Fatalf("%d runners on %s, want 5", n, member)
 		}
 	}
-	// Two members with 20 idle CPUs hold five new runners each until those show what they use.
+	// Two members with 40 idle CPUs hold five new runners each until those show what they use.
 	if len(f.fake.started) != 10 || f.github.set.Statistics.TotalAssignedJobs != 10 || f.offered != 10 {
 		t.Fatalf("started %d runners, took %d jobs and offered %d, want 10 each", len(f.fake.started), f.github.set.Statistics.TotalAssignedJobs, f.offered)
 	}
@@ -258,14 +258,14 @@ func TestMeasuredRoomDecidesHowManyRunnersStart(t *testing.T) {
 	for _, r := range f.fake.started {
 		f.github.take(r.ID)
 	}
-	f.fake.measure("span-1", 3.9, 60000)
+	f.fake.measure("span-1", 7.9, 60000)
 	f.step(2*settleTime, nil)
-	f.fake.measure("span-1", 20, reserveMemoryMiB+runnerMemoryMiB-1)
+	f.fake.measure("span-1", 40, reserveMemoryMiB+runnerMemoryMiB-1)
 	f.step(liveTick, nil)
 	if len(f.fake.started) != 10 {
 		t.Fatalf("started %d runners without room", len(f.fake.started))
 	}
-	f.fake.measure("span-1", 19, 60000)
+	f.fake.measure("span-1", 39, 60000)
 	f.step(liveTick, nil)
 	f.step(liveTick, nil)
 	if len(f.fake.started) != 12 {
@@ -514,14 +514,14 @@ func TestASpanTakesNoJobItsProvidersMightEnd(t *testing.T) {
 }
 
 func TestAnOldSpanStillUsesTheMachinesItShares(t *testing.T) {
-	f := opened(t, 4, 60000)
+	f := opened(t, 8, 60000)
 	c := f.next.Config
 	c.Image = "second"
 	f.restart(c, f.dir)
 	f.step(reopenAfter, nil)
 	f.fake.measure("span-2", 20, 60000)
 	f.step(liveTick, jobAvailable(1, 2, 3, 4))
-	// The old guest keeps 16 of each machine's 20 CPUs busy, which leaves one runner's worth on each.
+	// The old guest keeps 12 of each machine's 20 CPUs busy, which leaves one runner's worth on each.
 	if len(f.fake.started) != 2 {
 		t.Fatalf("started %d runners beside a busy old Span, want 2", len(f.fake.started))
 	}
@@ -674,14 +674,14 @@ func TestOtherWorkOnAHostTakesRoom(t *testing.T) {
 		host hostLoad
 		want int
 	}{
-		{"idle", hostLoad{Cores: 20, HostCPUPercent: number(0), HostAvailableMiB: number(100000)}, 10},
-		{"busy", hostLoad{Cores: 20, HostCPUPercent: number(75)}, 2},
-		{"full", hostLoad{Cores: 20, HostCPUPercent: number(95)}, 0},
+		{"idle", hostLoad{Cores: 40, HostCPUPercent: number(0), HostAvailableMiB: number(100000)}, 10},
+		{"busy", hostLoad{Cores: 40, HostCPUPercent: number(75)}, 2},
+		{"full", hostLoad{Cores: 40, HostCPUPercent: number(95)}, 0},
 		{"short of memory", hostLoad{HostAvailableMiB: number(reserveMemoryMiB + 2*runnerMemoryMiB)}, 4},
 		{"under pressure or paused", hostLoad{Backends: []string{}}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := opened(t, 20, 60000)
+			f := opened(t, 40, 60000)
 			tc.host.State = "ready"
 			if tc.host.Backends == nil {
 				tc.host.Backends = []string{"native-vm"}

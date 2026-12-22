@@ -2,9 +2,9 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -185,6 +185,32 @@ for (const held of [true, false]) {
     await until(t, () => !alive(before.pid));
   });
 }
+
+test("a service whose record reaches its installation through a link and names another Node hands over, and a broken record costs nothing", options, async t => {
+  const fleet = await managedProviderFixture(t);
+  const { installDir, record } = await fleet.installMember(shaA);
+  const before = await running(fleet.memberHome);
+  const link = join(fleet.root, "linked-cli");
+  await symlink(join(installDir, "app", "node_modules", "@fabric", "cli"), link);
+  const linked = { ...record, execPath: process.execPath, cli: join(link, "dist", "cli", "main.mjs") };
+  const save = next => writeFile(fleet.layout.recordPath, JSON.stringify(next));
+
+  await save(linked);
+  const next = await handOver(fleet.memberHome);
+  assert.notEqual(next.pid, before.pid);
+  // Run from the link, an update would swap the files under the build. Whether a wrong path resolves at all depends on
+  // how deep the home and the installation lie, so check where the build runs.
+  const { stdout: command } = spawnSync("ps", ["-ww", "-o", "args=", "-p", String(next.pid)], { encoding: "utf8" });
+  assert.ok(command.startsWith(`${process.execPath} ${join(fleet.memberHome, "builds")}/`), command);
+  assert.equal((await quick(fleet, "linked")).stdout, "linked\n");
+
+  for (const broken of [{ execPath: join(fleet.root, "no-node") }, { cli: join(fleet.root, "no-cli.mjs") }]) {
+    await save({ ...linked, ...broken });
+    await assert.rejects(handOver(fleet.memberHome), /The new build did not start/);
+    assert.equal((await running(fleet.memberHome)).pid, next.pid);
+    assert.equal((await quick(fleet, "still serving")).stdout, "still serving\n");
+  }
+});
 
 test("a service stopped while its first build prepares ends that build", { skip: options.skip, timeout: 60_000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), "fabric-service-stop-"));

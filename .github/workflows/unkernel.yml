@@ -18,7 +18,8 @@ permissions:
 
 concurrency:
   group: unkernel-${{ github.event.pull_request.number || github.ref }}-${{ inputs.publish_preview && github.run_id || 'checks' }}
-  cancel-in-progress: true
+  # Merges arrive faster than a run on main finishes, so a new one waits for it instead of cancelling it.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # A same-repository PR reaches Fabric's runners without first waiting for a hosted one.

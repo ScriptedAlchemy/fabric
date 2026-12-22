@@ -21,12 +21,12 @@ import (
 
 const (
 	liveTick = 5 * time.Second
-	// A member takes another runner while its kernel measures this much idle. A new runner counts in full until it
-	// has had time to show its use.
-	runnerCPUs       = 4
+	// A member takes another runner while its kernel measures as much idle as one runner may use. A new runner counts
+	// in full until its tests have had time to start.
+	runnerCPUs       = 8
 	runnerMemoryMiB  = 8192
 	reserveMemoryMiB = 4096
-	settleTime       = time.Minute
+	settleTime       = 3 * time.Minute
 	// A Span takes no job that its providers might end. The next one opens well before that.
 	stopAfter    = spanLifetime - finishWithin
 	replaceAfter = stopAfter - 2*spanStartup

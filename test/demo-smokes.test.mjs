@@ -20,7 +20,7 @@ test("closing a pull request cancels its branch's unfinished CI runs", () => {
   const read = name => readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
   const closing = read("cancel-closed-pr"), gate = read("unkernel");
   assert.match(closing, /^  pull_request:\n    types: \[closed\]$/m);
-  const group = workflow => workflow.match(/^concurrency:\n  group: (.+)\n  cancel-in-progress: true$/m)?.[1];
+  const group = workflow => workflow.match(/^concurrency:\n  group: (.+)\n(?:  #.*\n)*  cancel-in-progress: .+$/m)?.[1];
   assert.equal(group(closing), "unkernel-${{ github.event.pull_request.number }}-checks");
   assert.equal(group(gate), "unkernel-${{ github.event.pull_request.number || github.ref }}-${{ inputs.publish_preview && github.run_id || 'checks' }}");
   // Its only job is skipped, so it needs neither a runner nor a permission.
@@ -45,6 +45,11 @@ test("the smoke workflow checks stacked and retargeted pull requests without ski
     const guard = name === "smoke" ? "!cancelled() && needs.kernel.outputs.wasm == 'success'" : "!cancelled()";
     assert.equal(job.match(/^    if: (.+)$/m)?.[1], "${{ " + guard + " }}", `the ${name} job is not filtered by PR activity`);
   }
+});
+
+test("a new commit cancels a pull request's run and lets a run on main finish", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
+  assert.match(workflow, /^  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m);
 });
 
 test("Linux checks run the VZ network tests with the race detector", () => {
