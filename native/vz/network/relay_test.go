@@ -49,10 +49,10 @@ func TestDialRefusalAndDeadline(t *testing.T) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
-		if _, err := dialHost(t.Context(), "tcp", netip.MustParseAddrPort("127.0.0.1:80"), dial); err == nil || calls != 0 {
+		if _, err := dialHost(t.Context(), "tcp", netip.MustParseAddrPort("127.0.0.1:80"), dial, nil); err == nil || calls != 0 {
 			t.Fatal("loopback must be refused before dialing")
 		}
-		if _, err := dialHost(t.Context(), "tcp", remotePeer, dial); !errors.Is(err, context.DeadlineExceeded) || calls != 1 {
+		if _, err := dialHost(t.Context(), "tcp", remotePeer, dial, nil); !errors.Is(err, context.DeadlineExceeded) || calls != 1 {
 			t.Fatalf("dial error %v, calls %d", err, calls)
 		}
 	})
@@ -132,7 +132,7 @@ func TestUDPBoundariesAndIdleExpiry(t *testing.T) {
 					t.Errorf("unexpected dial %s %s", network, address)
 				}
 				return host, nil
-			})
+			}, nil)
 		}()
 		exchange := func(src, dst net.Conn, packet []byte) {
 			t.Helper()

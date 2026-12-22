@@ -46,6 +46,7 @@ import { defaultMemoryFloorMiB, hostMemorySampler } from "@fabric/provider/host-
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
 import { detectRdma, listenRdmaProbes, probeTransports } from "@fabric/guest/rdma";
+import { limitGuestConnections } from "@fabric/guest/connection-gate";
 import { DiskBackingError } from "@fabric/guest/disk-backing";
 import { openWorkDisks, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { RdmaHelper } from "@fabric/guest/rdma";
@@ -281,7 +282,8 @@ export async function localExportControl(request: IncomingMessage, response: Ser
 }
 
 async function launch({ command, args, home }: Launch) {
-  const { values, maxSeconds, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, name, workspaces, activityViewers } = parseProviderOptions(command, args);
+  const { values, maxSeconds, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, connectionRate, name, workspaces, activityViewers } = parseProviderOptions(command, args);
+  limitGuestConnections(connectionRate);
   const allowGuestNetwork = values["allow-guest-network"] === true;
   const cpus = availableParallelism();
   const concurrency = Math.min(cpus, maxJobs ?? cpus);

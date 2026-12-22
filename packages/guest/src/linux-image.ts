@@ -120,15 +120,25 @@ async function imagePath(source: ImageSource, staging: () => Promise<string>, na
   return path;
 }
 
-// Fabric boots a kernel directly. Minimal QEMU installations may omit the network boot ROM.
-export function qemuNetworkArguments(direct: boolean) {
-  return direct ? ["-nic", "user,model=virtio-net-pci", "-global", "virtio-net-pci.romfile="] : ["-nic", "none"];
+/**
+ * Fabric boots a kernel directly. Minimal QEMU installations may omit the network boot ROM.
+ * Everything the guest sends leaves through the first `gate` descriptor and reaches the host's sockets only once
+ * Fabric returns it on the second. Without descriptors, as in a probe, nothing the guest sends goes anywhere.
+ */
+export function qemuNetworkArguments(direct: boolean, gate?: readonly [out: number, back: number]) {
+  if (!direct) return ["-nic", "none"];
+  const channel = (id: string, fd?: number) => ["-chardev", fd === undefined ? `null,id=${id}` : `socket,id=${id},fd=${fd}`];
+  return ["-nic", "user,id=net,model=virtio-net-pci", "-global", "virtio-net-pci.romfile=",
+    ...channel("gate-out", gate?.[0]), ...channel("gate-in", gate?.[1]),
+    // QEMU runs these last to first. In the other order each returned frame would go out through the gate again.
+    "-object", "filter-redirector,id=gate-in,netdev=net,queue=rx,indev=gate-in",
+    "-object", "filter-redirector,id=gate-out,netdev=net,queue=rx,outdev=gate-out"];
 }
 
-export function qemuArguments(arch: string, image: LocalImage) {
+export function qemuArguments(arch: string, image: LocalImage, gate?: readonly [out: number, back: number]) {
   const { kernel, initrd, disks = [], cpus, memoryMiB, network } = image;
   const args = ["-no-user-config", "-nodefaults", "-display", "none",
-    ...qemuNetworkArguments(network === "direct"), "-monitor", "none",
+    ...qemuNetworkArguments(network === "direct", gate), "-monitor", "none",
     "-accel", "kvm", "-machine", arch === "arm64" ? "virt,gic-version=host" : "q35",
     "-cpu", "host", "-smp", String(cpus), "-m", String(memoryMiB), "-no-reboot",
     "-chardev", "stdio,id=console,signal=off", "-device", "virtio-serial-pci", "-device", "virtconsole,chardev=console",
