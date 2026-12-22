@@ -10,6 +10,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { openWorkDisks } from "@fabric/guest/work-disk";
+import { pausableClock } from "@fabric/guest/pausable-clock";
 import { nodeFs } from "@fabric/guest/filesystem";
 import { probeNativeJob } from "@fabric/guest/native-job";
 import { prepareRoot } from "@fabric/guest/root-image";
@@ -288,4 +289,53 @@ test("a provider keeps guests apart and replaces one that died or froze", { skip
   stop("SIGSTOP");
   await assert.rejects(hung);
   assert.match(await boot({ submitter: "three" }), /^[0-9a-f-]{36}\n$/);
+});
+
+test("a job's deadline stands still while the host has its standing guest paused", { skip, timeout: 120_000 }, async t => {
+  const { directory, agent, root } = await prepare(t);
+  let short = false;
+  const disks = await openWorkDisks(join(directory, "work"), { freeBytes: () => short ? 4096 : 100 * 2 ** 30 });
+  const guests = standingGuests({ provider: { id: "a".repeat(64), name: "host" }, agent: async () => agent, cpus: 2, memoryMiB: 1024,
+    root: () => ({ image: root.image, receipt: { sha256: root.sha256, cache: "hit" }, async [Symbol.asyncDispose]() {} }),
+    // Only a growing disk makes a host pause its guest.
+    workDisk: signal => disks.allocate(256, signal, { grows: true }),
+    backend: { kind: "native-vm", cost: "native", hypervisor: probe.hypervisor, nativeLinuxImage: probe.imageDigest },
+    log: line => t.diagnostic(line) });
+  t.after(() => guests.close());
+  // Runs one job against a deadline that pauses on its events, as a provider's does.
+  const send = async (script, heard) => {
+    const clock = pausableClock();
+    const late = new AbortController();
+    const clear = clock.timeout(() => late.abort(new Error("past the deadline")), 10_000);
+    const events = [];
+    try {
+      const result = await guests.run(
+        { command: "sh", args: ["-c", script], cpus: 1, memoryMiB: 256, user: "dev", root: { image: root.image, sha256: root.sha256 },
+          standing: { project: "example", submitter: "one" } },
+        { id: randomUUID(), signal: late.signal, onEvent: event => {
+          if (event.type === "paused") clock.pause();
+          if (event.type === "resumed") clock.resume();
+          if (event.type === "paused" || event.type === "resumed") events.push(event.type);
+          heard?.(event);
+        } }, []);
+      return { ...result, events };
+    } finally { clear(); }
+  };
+  assert.equal((await send("echo ready")).stdout, "ready\n");
+
+  let joined, lifted;
+  const first = send("echo up; sleep 4; echo finished", event => {
+    if (event.type === "output" && !lifted) {
+      short = true;
+      // Longer than the deadline, and lifted whether or not any job hears of the pause.
+      lifted = setTimeout(() => { short = false; }, 14_000);
+    }
+    if (event.type !== "paused" || joined) return;
+    // A job sent to a guest that is already paused is told so too.
+    joined = new Promise(setImmediate).then(() => send("echo joined"));
+  });
+  const result = await first;
+  assert.deepEqual([result.exitCode, result.stdout, result.events], [0, "up\nfinished\n", ["paused", "resumed"]]);
+  const second = await joined;
+  assert.deepEqual([second.exitCode, second.stdout, second.events], [0, "joined\n", ["paused", "resumed"]]);
 });
