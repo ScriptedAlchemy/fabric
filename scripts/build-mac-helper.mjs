@@ -1,11 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { downloadGoModules } from "./go-download.mjs";
 
 // Build and sign the macOS helper into ASSETS/darwin-arm64 and write ASSETS/NOTICES.txt for every platform package.
 //   node scripts/build-mac-helper.mjs ASSETS
 const output = resolve(process.argv[2]);
 mkdirSync(output, { recursive: true });
+const modules = ["native/vz/network", "native/vm-image/agent", "native/bazel"];
+await downloadGoModules(modules);
 execFileSync(process.execPath, ["scripts/build-native.mjs", "--helpers-only", join(output, "darwin-arm64")], { stdio: "inherit" });
 
 function go(cwd, ...args) {
@@ -16,9 +19,9 @@ const goroot = go(".", "env", "GOROOT");
 const compiler = go("native/vz/network", "env", "GOVERSION");
 const notices = new Map([[`Go (helper ${compiler}, guest agent go1.26.4)`,
   existsSync(join(goroot, "LICENSE")) ? goroot : join(goroot, "..")]]);
-for (const cwd of ["native/vz/network", "native/vm-image/agent", "native/bazel"]) {
-  const modules = go(cwd, "list", "-mod=readonly", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}}@{{.Version}} {{.Dir}}{{end}}{{end}}", ".");
-  for (const line of modules.split("\n")) {
+for (const cwd of modules) {
+  const packages = go(cwd, "list", "-mod=readonly", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}}@{{.Version}} {{.Dir}}{{end}}{{end}}", ".");
+  for (const line of packages.split("\n")) {
     const [name, ...parts] = line.split(" ");
     if (name) notices.set(name, parts.join(" "));
   }

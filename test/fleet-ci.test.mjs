@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -14,6 +14,7 @@ import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
 import slotLimits from "../scripts/fleet-ci/coordinator/slots.json" with { type: "json" };
 import { advertiser, serveSlots, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
+import { downloadGoModules } from "../scripts/go-download.mjs";
 import { chooseRunners, kernelRunner, placesTaken } from "../scripts/fleet-ci/routing.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
@@ -47,6 +48,51 @@ test("runner images hold the guest images the locked unkernel package asks for",
   assert.equal(check("1.0.0").status, 0);
   assert.match(check("1.0.1").stderr, /bakes the guest images of unkernel v1\.0\.0, but package-lock\.json locks v1\.0\.1/);
   assert.match(check("1.0.0", Buffer.from("other image")).stderr, /alpine\.erofs does not match/);
+});
+
+test("a stalled Go download is tried five times with growing pauses, and each directory is fetched once it arrives", async t => {
+  t.mock.method(console, "error", () => {});
+  const calls = [], pauses = [];
+  const pause = async milliseconds => { pauses.push(milliseconds); };
+  let stalls = 4;
+  await downloadGoModules(["first", "second"], { pause, run(cwd) { calls.push(basename(cwd)); if (stalls-- > 0) return "TLS handshake timeout"; } });
+  assert.deepEqual(calls, ["first", "first", "first", "first", "first", "second"]);
+  assert.deepEqual(pauses, [2000, 4000, 8000, 16000]);
+  calls.length = 0;
+  await assert.rejects(downloadGoModules(["first", "second"], { pause, run(cwd) { calls.push(basename(cwd)); return "TLS handshake timeout"; } }),
+    /^Error: first: TLS handshake timeout in 5 attempts\.$/);
+  assert.equal(calls.length, 5);
+});
+
+test("the macOS helper build downloads every module, past a stall, before it compiles", t => {
+  const directory = mkdtempSync(join(tmpdir(), "fabric-go-download-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const log = join(directory, "log"), go = join(directory, "go");
+  // The first download fails, and so does everything but a download, so the build stops as soon as it compiles.
+  writeFileSync(go, `#!/bin/sh\necho "$(basename "$PWD") $*" >> '${log}'\n[ "$1 $2" = "mod download" ] && [ "$(wc -l < '${log}')" -gt 1 ]\n`, { mode: 0o700 });
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const build = spawnSync(process.execPath, ["scripts/build-mac-helper.mjs", join(directory, "out")], { cwd: root, encoding: "utf8", env: { ...process.env, GO: go, PATH: `${directory}:${process.env.PATH}` } });
+  assert.notEqual(build.status, 0);
+  assert.deepEqual(readFileSync(log, "utf8").split("\n").slice(0, 4), ["network", "network", "agent", "bazel"].map(name => `${name} mod download`));
+});
+
+test("every CI job fetches its Go modules with retries before a step can need them", () => {
+  const jobs = Object.fromEntries([...workflow.matchAll(/^  ([a-z-]+):\n((?:    .*\n|\n)+)/gm)].map(([, name, body]) => [name, body]));
+  const needs = body => ["go test", "go -C", "run: npm test\n", "run: npm run build\n"].map(use => body.indexOf(use)).filter(at => at >= 0);
+  const users = Object.entries(jobs).filter(([, body]) => needs(body).length);
+  assert.deepEqual(users.map(([name]) => name), ["checks", "fleet", "smoke", "preview"]);
+  for (const [name, body] of users) {
+    const download = body.search(/- run: node scripts\/go-download\.mjs .*native\/bazel/);
+    assert.ok(download >= 0 && download < Math.min(...needs(body)), name);
+  }
+  // The coordinator pins a toolchain, which Go also downloads.
+  assert.match(jobs.checks, /go-download\.mjs native\/bazel native\/vz\/network scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.4\n/);
+});
+
+test("a pull request keeps its checked guest images in the cache and uploads none", () => {
+  const action = readFileSync(new URL("../.github/actions/pr-image/action.yml", import.meta.url), "utf8");
+  assert.match(action, /actions\/cache\/save@/);
+  assert.doesNotMatch(action, /upload-artifact/);
 });
 
 test("hosted runners restore those guest images before every full test run", () => {
