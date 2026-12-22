@@ -32,15 +32,17 @@ test("digest and workspace records go seven days after they were written", async
   const { home, write } = await fixture(t);
   const digest = await write("root-digests", `${name}.json`, 8);
   const index = await write("group-archives", `${name}.index`, 8);
-  const kept = [await write("root-digests", `${"b".repeat(64)}.json`, 6), await write("root-digests", "notes.json", 30),
+  const document = await write("image-documents", name, 8);
+  const partial = await write("image-documents", ".00000000-0000-4000-8000-000000000000.partial", 8);
+  const kept = [await write("root-digests", `${"b".repeat(64)}.json`, 6), await write("image-documents", "d".repeat(64), 6), await write("image-documents", "notes", 30), await write("root-digests", "notes.json", 30),
     await write("group-archives", `${name}.build.lock`, 30)];
   const link = join(home, "root-digests", `${"c".repeat(64)}.json`);
   await symlink(kept[1], link);
   const preview = await cleanStores(home, true, new Set());
-  assert.deepEqual(preview.map(item => item.path).sort(), [index, digest].sort());
+  assert.deepEqual(preview.map(item => item.path).sort(), [index, digest, document, partial].sort());
   assert.ok(await lstat(digest));
   assert.ok((await cleanStores(home, false, new Set())).every(item => item.action === "removed"));
-  for (const path of [digest, index]) await assert.rejects(lstat(path), { code: "ENOENT" });
+  for (const path of [digest, index, document, partial]) await assert.rejects(lstat(path), { code: "ENOENT" });
   for (const path of [...kept, link]) assert.ok(await lstat(path));
 });
 
