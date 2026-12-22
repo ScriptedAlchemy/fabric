@@ -295,7 +295,7 @@ test("another Mac's hook admits pull requests and never main", t => {
   for (const name of ["push", "workflow_dispatch"]) run(name, {}, { ...helper, GITHUB_REF: "refs/heads/main" }, /only pull requests/);
 });
 
-test("every job names a Fabric runner, except the preview, and a fork starts none", () => {
+test("every job names a Fabric runner, and a fork starts none", () => {
   const jobs = Object.fromEntries(workflow.split("\njobs:\n")[1].split(/\n(?=  [a-z-]+:\n)/).map(job => [job.match(/^ *([a-z-]+):\n/m)[1], job]));
   const field = (job, name) => jobs[job].match(new RegExp(`^    ${name}: (.+)$`, "m"))?.[1];
   assert.deepEqual(Object.fromEntries(Object.keys(jobs).map(job => [job, field(job, "runs-on")])), {
@@ -303,7 +303,7 @@ test("every job names a Fabric runner, except the preview, and a fork starts non
     kernel: armLabel,
     smoke: `\${{ matrix.arch == 'x64' && '${x64Label}' || '${armLabel}' }}`,
     image: "${{ matrix.runner }}",
-    preview: "ubuntu-26.04",
+    preview: x64Label,
   });
   const trusted = "${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}";
   for (const job of ["checks", "fleet", "kernel", "image", "linux-helpers", "mac-helper"]) assert.equal(field(job, "if"), trusted, job);
@@ -427,7 +427,7 @@ test("Linux checks report the architecture and verify runner isolation before ch
 
 test("a job that can run on a Fabric runner stops within the 35-minute job limit there", () => {
   const jobs = workflow.split("\njobs:\n")[1].split(/\n  (?=[a-z-]+:\n)/).map(job => job.replace(/^ +/, ""));
-  for (const job of jobs.filter(job => !job.startsWith("preview:"))) {
+  for (const job of jobs) {
     const timeout = job.match(/\n    timeout-minutes: (.+)/)?.[1];
     assert.ok(Number(timeout) >= 1 && Number(timeout) <= 35, job.split(":")[0] + " has timeout " + timeout);
   }
