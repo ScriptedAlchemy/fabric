@@ -5,7 +5,8 @@ import { parseGuestPlatform, parseMount } from "@fabric/contract";
 import type { GuestNetwork } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { openFleet, prepareFleetGuest, spanGuest } from "./fleet.ts";
-import { openFleetSpan, prepareSpanMembers, selectSpanAdmission, selectSpanProviders, spanRootFits, type SpanWorkspace } from "./span.ts";
+import { openCoherentSpan } from "./coherent-span.ts";
+import { openFleetSpan, prepareSpanMembers, readAgent, selectSpanAdmission, selectSpanProviders, spanRootFits, type SpanWorkspace } from "./span.ts";
 import { assertMembersBoot } from "./placement.ts";
 import type { SpanScratchOwner } from "./span-scratch.ts";
 import { guestAdmissionMs } from "./usage.ts";
@@ -22,6 +23,11 @@ export interface OpenSpanOptions {
   cpus?: number;
   /** Guest RAM of each member. At most 2048 MiB, or the smallest provider limit, when absent. */
   memoryMiB?: number;
+  /**
+   * Require one Linux guest whose threads share writable memory across hosts. Refused when this home has no backend that
+   * provides it. Without this, each member is a guest with memory of its own.
+   */
+  memory?: "coherent";
   /** Size each native guest from its provider's available CPU and RAM. */
   resources?: "available";
   backend?: "wasm" | "native-vm";
@@ -76,9 +82,14 @@ function defaultOrigin(providers: readonly SpanProvider[], exporter: string | un
 export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: SpanScratchOwner): Promise<OpenSpan> {
   const { providers: names, origin: originName, cpus, memoryMiB, backend, image, root, platform, mounts = [], home,
     onDiagnostic, agent, assetBase, network, resources } = options;
+  if (options.memory !== undefined && options.memory !== "coherent") throw new TypeError("memory must be coherent.");
   if (network !== undefined && network !== "direct" && network !== "isolated") throw new TypeError("network must be isolated or direct.");
   if (backend !== undefined && backend !== "wasm" && backend !== "native-vm") throw new TypeError("backend must be wasm or native-vm.");
   if (image !== undefined && root !== undefined) throw new TypeError("Pass an image or a root, not both.");
+  if (options.memory) {
+    if (scratchOwner) throw new TypeError('A named environment cannot use memory: "coherent".');
+    return openCoherentSpan(options, agent ?? await readAgent());
+  }
   const native = image !== undefined || root !== undefined;
   const deadlineAt = performance.now() + (options.deadlineMs ?? guestAdmissionMs(native));
   if (native && backend === "wasm") throw new TypeError("A span with an image or a root needs native-vm.");

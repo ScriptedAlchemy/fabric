@@ -407,7 +407,7 @@ int fabric_uart_mmio(struct fabric_uart *uart, uint64_t addr, uint8_t *data,
         uart->rx_head = (uart->rx_head + 1) % sizeof(uart->rx);
         --uart->rx_count;
     } else if (reg == FR) {
-        value = 0x80 | (uart->rx_count == 0 ? 0x10 : 0) |
+        value = 0x81 | (uart->rx_count == 0 ? 0x10 : 0) |
                 (uart->rx_count == sizeof(uart->rx) ? 0x40 : 0);
     } else if (reg == RIS) value = uart_raw(uart);
     else if (reg == MIS) value = uart_raw(uart) & uart->registers[IMSC / 4];
