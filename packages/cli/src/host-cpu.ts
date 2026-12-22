@@ -25,3 +25,17 @@ export function hostCpuSampler(read = counters, now = () => performance.now()) {
     return percent;
   };
 }
+
+const idleWindow = 10;
+
+/** Whole cores that stayed idle through the last ten one-second readings, or none until there are ten. */
+export function idleCores(cores: number) {
+  const readings: number[] = [];
+  return {
+    record(percent: number | undefined) {
+      if (percent === undefined) readings.length = 0;
+      else if (readings.push(percent) > idleWindow) readings.shift();
+    },
+    idle: () => readings.length < idleWindow ? 0 : Math.floor(cores * (100 - Math.max(...readings)) / 100),
+  };
+}
