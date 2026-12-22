@@ -241,6 +241,9 @@ test("the fleet runner hook admits main and same-repository pull requests only",
   const main = { GITHUB_REF: "refs/heads/main" };
   run("push", {}, main);
   run("workflow_dispatch", {}, main);
+  const handoff = { GITHUB_WORKFLOW_REF: repository + "/.github/workflows/disk-handoff.yml@refs/heads/main" };
+  run("workflow_dispatch", {}, { ...main, ...handoff });
+  run("workflow_dispatch", {}, { ...handoff, GITHUB_REF: "refs/heads/topic" }, /only on main/);
   run("pull_request", pullRequest(repository), { GITHUB_REF: "refs/pull/7/merge" });
   run("pull_request", pullRequest("fork/fabric"), {}, /fork\/fabric never reach the fleet/);
   run("pull_request", {}, {}, /unknown repository/);

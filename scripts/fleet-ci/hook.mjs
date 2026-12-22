@@ -13,8 +13,9 @@ function fleetJobRefusal(env, event, policy) {
     }
     return;
   }
-  if (!repository || !env.GITHUB_WORKFLOW_REF?.startsWith(`${repository}/.github/workflows/unkernel.yml@`)) {
-    return `workflow ${env.GITHUB_WORKFLOW_REF ?? "unknown"} is not this repository's unkernel.yml`;
+  const workflows = ["unkernel.yml", "disk-handoff.yml"];
+  if (!repository || !workflows.some(file => env.GITHUB_WORKFLOW_REF?.startsWith(`${repository}/.github/workflows/${file}@`))) {
+    return `workflow ${env.GITHUB_WORKFLOW_REF ?? "unknown"} is not this repository's ${workflows.join(" or ")}`;
   }
   // Branches from before route moved to the live Span still send it here.
   if (mac && !["route", "mac-helper"].includes(env.GITHUB_JOB)) {
