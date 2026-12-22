@@ -268,3 +268,28 @@ for (const loss of ["provider", "worker"]) {
     skip: unixSocketUnavailable, timeout: 120_000,
   }, t => runEnvironmentLossRegression(t, loss));
 }
+
+test("an environment start says once why it waits, then starts when its provider has room", {
+  skip: unixSocketUnavailable, timeout: 120_000,
+}, async t => {
+  await using fleet = await startLoopbackFleet(t.signal);
+  const { home } = fleet;
+  await run(home, ["create", "patient", "--backend", "wasm", "--cpus", "1", "--memory-mib", "256"], undefined, t.signal);
+  const quiet = when => promisify(execFile)(process.execPath, [mainModule, "quiet", when], { env: { ...process.env, FABRIC_HOME: home } });
+  await quiet("30m");
+  const start = spawn(process.execPath, [mainModule, "env", "start", "patient"],
+    { env: { ...process.env, FABRIC_HOME: home }, stdio: ["ignore", "ignore", "pipe"], signal: t.signal });
+  const closed = once(start, "close");
+  let said = "";
+  const waiting = Promise.withResolvers();
+  start.stderr.setEncoding("utf8").on("data", text => {
+    said += text;
+    if (said.includes("Waiting for capacity")) waiting.resolve();
+  });
+  await Promise.race([waiting.promise, closed.then(() => { throw new Error(`The start ended without waiting: ${said}`); })]);
+  await quiet("off");
+  assert.deepEqual(await closed, [0, null], said);
+  await run(home, ["stop", "patient"], undefined, t.signal);
+  assert.match(said, /^fabric: Waiting for capacity to start patient\. \S+: .*(?:paused|quiet).*\.$/m);
+  assert.equal(said.match(/Waiting for capacity/g).length, 1);
+});
