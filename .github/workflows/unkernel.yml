@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: unkernel-${{ github.workflow }}-${{ github.ref }}-${{ inputs.publish_preview && github.run_id || 'checks' }}
+  group: unkernel-${{ github.event.pull_request.number || github.ref }}-${{ inputs.publish_preview && github.run_id || 'checks' }}
   cancel-in-progress: true
 
 jobs:
