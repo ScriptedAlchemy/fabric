@@ -620,7 +620,7 @@ async function launch({ command, args, home }: Launch) {
     const sampleCpu = hostCpuSampler();
     const idle = idleCores(cpus);
     const gpu = process.platform === "linux" && process.arch === "arm64" && hasGb10() ? gpuReservation(home) : undefined;
-    const pressure = hostPressure();
+    const pressure = hostPressure(memoryFloorMiB);
     let pressureReason: string | undefined;
     let sampling = false;
     async function sampleLoad() {
@@ -629,7 +629,8 @@ async function launch({ command, args, home }: Launch) {
       try {
         const cpu = sampleCpu();
         idle.record(cpu);
-        const next = pressure(cpu, await readPressure());
+        const { peak, current } = gpu?.reservation() ?? { peak: 0, current: 0 };
+        const next = pressure(cpu, await readPressure(), Math.max(0, peak - current));
         if (next !== pressureReason) process.stderr.write(`Fabric admission: ${next ?? "host pressure cleared"}\n`);
         pressureReason = next;
       } finally {

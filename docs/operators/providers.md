@@ -84,6 +84,8 @@ Use [a checked plan](../project-commands.md#choose-where-to-run) to see how many
 
 Fabric reuses each host memory sample for 250 ms. On Linux it uses `MemAvailable`, capped by the provider's cgroup limit. On macOS it adds free, inactive and purgeable pages from `vm_stat`. macOS can reclaim some cached pages, so free pages alone understate available memory. Check Memory Pressure in Activity Monitor separately. A Mac under pressure can still report guest capacity. Raise the floor to reserve more for other work.
 
+A provider also stops taking new guests while its host is short of memory: when Linux tasks spend 10% of the time stalled on memory, when the host swaps out more than 1,024 pages a second for two seconds, or when macOS reports memory pressure. Running guests continue, and admission resumes after ten calm seconds. Linux can stall and swap while plenty of memory is free, because the free memory is in pieces too small for the request. So while available memory exceeds the floor by at least 5% of the host's memory (1 GiB on small hosts), swap-out does not count and stalls count from 40%. `Fabric admission:` lines in the provider's log give the reason.
+
 If the sample fails, the provider reports zero headroom and refuses new guest jobs with `Unknown available host memory` until a later sample succeeds. Running guests continue.
 
 ### Memory of running guests
