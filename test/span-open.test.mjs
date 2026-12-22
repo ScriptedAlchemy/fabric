@@ -23,7 +23,8 @@ const providerFloor = ["--memory-floor-mib", String(Math.max(0, Math.min(20_480,
 
 const built = unixSocketUnavailable || needsFederationBuild;
 const kvm = process.platform === "linux" && process.arch === "arm64" && !await kvmUnavailable();
-const native = kvm ? await checkNative() : undefined;
+// An x86-64 KVM host runs the native cases when it has a guest image.
+const native = kvm || process.platform === "linux" && process.arch === "x64" ? await checkNative() : undefined;
 
 test("a two-member span seeds a large image home without a guest create for each file", { skip: built || !native?.available && "needs KVM" }, async t => {
   readCurrentNativeImage(native.imageDir);
@@ -246,14 +247,17 @@ test("initial placement refreshes a timed-out discovery only when no usable offe
   assert.equal(probes, 6);
 });
 
-test("an unpinned span member on a non-ARM64 native provider runs in Wasm, a pinned native-vm span refuses it, and a root needs one platform", async () => {
+test("an unpinned span member on a provider of another architecture runs in Wasm, a pinned native-vm span refuses it, and a root needs one platform", async () => {
   const offers = [{ kind: "native-vm" }, { kind: "wasm" }];
   const selected = [{ capabilities: { id: "ARM", name: "arm", backends: offers, architecture: "arm64" } },
     { capabilities: { id: "X64", name: "x64", backends: offers, architecture: "amd64" } },
     { capabilities: { id: "PORTABLE", name: "portable", backends: [{ kind: "wasm" }], architecture: "arm64" } }];
-  const agent = new Uint8Array(1);
-  assert.deepEqual([...(await prepareSpanMembers(selected, undefined, agent)).wasmOnly], ["X64", "PORTABLE"]);
-  await assert.rejects(prepareSpanMembers(selected, "native-vm", agent), /needs an ARM64 guest\. Provider x64 runs linux\/amd64/);
+  const agent = async architecture => Buffer.from(architecture);
+  const unpinned = await prepareSpanMembers(selected, undefined, undefined, agent);
+  assert.deepEqual([[...unpinned.wasmOnly], String(unpinned.agent)], [["X64", "PORTABLE"], "arm64"]);
+  await assert.rejects(prepareSpanMembers(selected, "native-vm", undefined, agent), /This Span runs linux\/arm64 guests\. Provider x64 runs linux\/amd64/);
+  const x64 = await prepareSpanMembers([selected[1]], "native-vm", "amd64", agent);
+  assert.deepEqual([[...x64.wasmOnly], String(x64.agent)], [[], "amd64"]);
   // Every member boots the same root, so a root's platform must be every member's.
   assert.doesNotThrow(() => spanRootFits(selected, undefined));
   assert.throws(() => spanRootFits(selected, "arm64"), /Provider x64 runs linux\/amd64 guests and the span's root is linux\/arm64/);
@@ -307,7 +311,7 @@ test("a span's export and scratch directory go once its member jobs settle, with
 });
 
 for (const backend of ["wasm", "native-vm"]) {
-  const skip = built || backend === "native-vm" && !kvm && "needs KVM";
+  const skip = built || backend === "native-vm" && !kvm && !native?.available && "needs KVM";
   test(`one ${backend} span runs commands in turn, kills an aborted command and keeps a background process`, { skip }, async t => {
     if (backend === "native-vm") assert.ok(native?.available && native.hypervisor === "kvm", native?.reason);
     await using fleet = await startLoopbackFleet(t.signal);

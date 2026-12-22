@@ -4,11 +4,13 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
-import { cleanSpanScratch, createSpanScratch, parseSpanScratchDays } from "../src/span-scratch.ts";
+import { cleanSpanScratch, createSpanScratch, parseSpanScratchDays, releaseSpanScratch } from "../src/span-scratch.ts";
+import { storageOverview } from "../src/storage.ts";
+import { UsageError } from "../src/usage.ts";
 
 const dayMs = 24 * 60 * 60 * 1000;
 
@@ -38,8 +40,7 @@ const livePid = t => {
   return child.pid;
 };
 
-const makeCandidate = async (home, { pid, publicationId = randomUUID(), mtime, ageDays = 8 }) => {
-  const staging = join(home, "staging", "span");
+const makeCandidate = async (home, { pid, publicationId = randomUUID(), mtime, ageDays = 8, staging = join(home, "staging", "span") }) => {
   await mkdir(staging, { recursive: true, mode: 0o700 });
   const directory = join(staging, `span-run-${publicationId}`);
   await mkdir(directory, { mode: 0o700 });
@@ -231,4 +232,123 @@ test("invalid FABRIC_SCRATCH_DAYS is rejected before scratch creation", async t 
   t.mock.property(process, "env", { ...process.env, FABRIC_SCRATCH_DAYS: "bad" });
   await assert.rejects(createSpanScratch(home), /FABRIC_SCRATCH_DAYS/);
   await assert.rejects(lstat(join(home, "staging", "span")), { code: "ENOENT" });
+});
+
+test("a span-scratch link places new scratch on its volume and cleanup covers both locations", async t => {
+  const home = await makeHome(t), volume = await makeHome(t);
+  const dead = await deadPid();
+  // Spans that started before the link stay where they are.
+  const before = await makeCandidate(home, { pid: dead });
+  const running = await createSpanScratch(home);
+  await symlink(volume, join(home, "span-scratch"));
+  const provider = startProvider(home, t);
+
+  const { scratch } = await createSpanScratch(home);
+  assert.equal(dirname(scratch.directory), volume, "the recorded path is the real one");
+  await assert.rejects(lstat(before.directory), { code: "ENOENT" }, "a new span sweeps the location it no longer uses");
+  await writeFile(join(scratch.directory, "pack"), Buffer.alloc(256 * 1024, 1));
+  const row = (await storageOverview(home)).usage.find(({ name }) => name === "span-scratch");
+  assert.equal(row.path, volume);
+  assert.ok(row.bytes >= 256 * 1024, "storage reports what the link holds");
+
+  await releaseSpanScratch(home, scratch);
+  await releaseSpanScratch(home, running.scratch);
+  await assert.rejects(lstat(scratch.directory), { code: "ENOENT" });
+  await assert.rejects(lstat(running.scratch.directory), { code: "ENOENT" });
+
+  const abandoned = await makeCandidate(home, { pid: dead, staging: volume });
+  assert.deepEqual(await cleanSpanScratch(home, true), [{ path: abandoned.directory, action: "would remove" }]);
+  assert.ok((await lstat(abandoned.directory)).isDirectory());
+  assert.deepEqual(await cleanSpanScratch(home, false), [{ path: abandoned.directory, action: "removed" }]);
+  await assert.rejects(lstat(abandoned.directory), { code: "ENOENT" });
+  assert.ok(provider.calls.some(({ url }) => url === `/exports/span-tmp-run-${abandoned.publicationId}`));
+});
+
+test("cleanup follows a linked staging directory and lists a directory both locations name once", async t => {
+  const home = await makeHome(t), volume = await makeHome(t);
+  await mkdir(join(home, "staging"), { mode: 0o700 });
+  await symlink(volume, join(home, "staging", "span"));
+  await symlink(volume, join(home, "span-scratch"));
+  const old = await makeCandidate(home, { pid: await deadPid(), staging: volume });
+  startProvider(home, t);
+  assert.deepEqual(await cleanSpanScratch(home, false), [{ path: old.directory, action: "removed" }]);
+});
+
+test("an unusable span-scratch location is refused without falling back to the home's disk", async t => {
+  const home = await makeHome(t), volume = await makeHome(t);
+  const placed = join(home, "span-scratch");
+  const refused = async message => {
+    await assert.rejects(createSpanScratch(home), error => error instanceof UsageError && message.test(error.message));
+    await assert.rejects(lstat(join(home, "staging")), { code: "ENOENT" });
+  };
+  await symlink(join(volume, "unmounted"), placed);
+  await refused(/links to a directory that is not there/);
+  await assert.rejects(lstat(join(volume, "unmounted")), { code: "ENOENT" }, "the missing directory is not created");
+  const [action] = await cleanSpanScratch(home, true);
+  assert.equal(action.path, placed);
+  assert.equal(action.action, "skipped");
+  assert.match(action.reason, /Mount its volume/);
+  await rm(placed);
+  await writeFile(placed, "");
+  await refused(/is not a directory/);
+  await rm(placed);
+  await symlink(volume, placed);
+  await chmod(volume, 0o777);
+  await refused(/writable only by you/);
+});
+
+test("release uses the original scratch after the placement link is retargeted", async t => {
+  const home = await makeHome(t), original = await makeHome(t), next = await makeHome(t);
+  const placed = join(home, "span-scratch");
+  await symlink(original, placed);
+  const { name, scratch } = await createSpanScratch(home);
+  await rm(placed);
+  await symlink(next, placed);
+  const replacement = join(next, basename(scratch.directory));
+  await mkdir(replacement, { mode: 0o700 });
+  const provider = startProvider(home, t);
+
+  await releaseSpanScratch(home, scratch);
+  assert.deepEqual(provider.calls, [{ method: "DELETE", url: `/exports/${name}`, publication: scratch.publicationId }]);
+  await assert.rejects(lstat(scratch.directory), { code: "ENOENT" });
+  assert.ok((await lstat(replacement)).isDirectory());
+});
+
+test("release withdraws its export while the volume is missing and preserves its replacement", async t => {
+  const home = await makeHome(t), volume = await makeHome(t);
+  const parent = join(volume, "scratch");
+  const offline = join(volume, "offline");
+  await mkdir(parent, { mode: 0o700 });
+  await symlink(parent, join(home, "span-scratch"));
+  const { name, scratch } = await createSpanScratch(home);
+  const provider = startProvider(home, t);
+  await rename(parent, offline);
+
+  await assert.rejects(releaseSpanScratch(home, scratch), { code: "ENOENT" });
+  assert.deepEqual(provider.calls, [{ method: "DELETE", url: `/exports/${name}`, publication: scratch.publicationId }]);
+  await mkdir(parent, { mode: 0o700 });
+  await mkdir(scratch.directory, { mode: 0o700 });
+  await assert.rejects(releaseSpanScratch(home, scratch), /scratch staging changed/);
+  assert.ok((await lstat(scratch.directory)).isDirectory());
+  await rm(parent, { recursive: true });
+  await rename(offline, parent);
+  await releaseSpanScratch(home, scratch);
+  await assert.rejects(lstat(scratch.directory), { code: "ENOENT" });
+});
+
+test("cleanup does not inspect a writable scratch target", async t => {
+  const home = await makeHome(t), volume = await makeHome(t);
+  const placed = join(home, "span-scratch");
+  await symlink(volume, placed);
+  const old = await makeCandidate(home, { pid: await deadPid(), staging: volume });
+  await chmod(volume, 0o777);
+  const provider = startProvider(home, t);
+
+  const [action] = await cleanSpanScratch(home, false);
+  assert.equal(action.path, placed);
+  assert.equal(action.action, "skipped");
+  assert.match(action.reason, /writable only by you/);
+  await assert.rejects(createSpanScratch(home), /writable only by you/);
+  assert.ok((await lstat(old.directory)).isDirectory());
+  assert.deepEqual(provider.calls, []);
 });

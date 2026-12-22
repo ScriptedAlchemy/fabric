@@ -22,6 +22,7 @@ export type JobTransfer = DataTransfer & (
 );
 
 export interface SpanStreamBytes {
+  readonly stdin?: number;
   readonly stdout: number;
   readonly stderr: number;
   readonly credit: number;
@@ -30,11 +31,12 @@ export interface SpanStreamBytes {
 function streamBytesAt(value: unknown, path: string): ParseResult<SpanStreamBytes> {
   const record = recordAt(value, path);
   if (!record.ok) return record;
-  const extra = onlyFields(record.value, ["stdout", "stderr", "credit"], path);
+  const extra = onlyFields(record.value, ["stdin", "stdout", "stderr", "credit"], path);
   if (extra) return extra;
-  const { stdout, stderr, credit } = record.value;
+  const { stdin, stdout, stderr, credit } = record.value;
   const count = (bytes: unknown): bytes is number => typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0;
-  return count(stdout) && count(stderr) && count(credit) ? ok({ stdout, stderr, credit }) :
+  return (stdin === undefined || count(stdin)) && count(stdout) && count(stderr) && count(credit) ?
+    ok({ stdout, stderr, credit, ...(stdin !== undefined && { stdin }) }) :
     fail(path, "invalid-value", "Expected nonnegative Span stream byte counts.");
 }
 

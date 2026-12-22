@@ -7,8 +7,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { startSpan } from "@fabric/client/span";
 import { PeerJobClient } from "@fabric/client/peer-jobs";
-import { encodeSpanPeerOpen, SpanFrameReader, spanDataBytes, spanFrameParts, spanPeerControl, spanWindowBytes } from "@fabric/contract/span";
-import { parsePeerJobInput, peerJobControl, peerOperation } from "@fabric/contract/peer";
+import { EnrolledProviderPool } from "@fabric/client/provider-pool";
+import { encodeSpanPeerOpen, SpanFrameReader, spanDataBytes, spanFrameParts, spanPeerControl, spanWindowBytes, spanWire } from "@fabric/contract/span";
+import { encodePeerJobReply, parsePeerJobInput, peerJobControl, peerOperation } from "@fabric/contract/peer";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { providerFixture } from "./provider-fixture.mjs";
 
@@ -205,6 +206,66 @@ for (const separate of [false, true]) {
       assert.deepEqual(transfer.links, [{ sender: "127.0.0.1", receiver: "127.0.0.1" }]);
     }
     assert.ok(actualOutcomes.every(({ result }) => result.outcome?.stdout === ""));
+  });
+}
+
+for (const separate of [false, true]) {
+  test(`placed socket stdio carries input, credit and EOF for a ${separate ? "separate" : "colocated"} caller`, async t => {
+    const { span, agents, capture } = await topology(t, undefined, { separate });
+    const [alpha, beta] = agents.values();
+    const run = span.run(command);
+    const root = await take(alpha, "spawn");
+    const id = randomUUID();
+    await alpha.emit({ ...command, t: "spawn", root: root.id, id, stdin: "stream", sockets: 7 });
+    assert.equal((await take(beta, "spawn", id)).sockets, 7);
+    const data = Buffer.of(0, 128, 255);
+    await beta.emit({ t: "credit", id, fd: 0, bytes: data.length });
+    assert.equal((await take(alpha, "credit", id, 0)).bytes, data.length);
+    await alpha.emit({ t: "in", id, data }, { t: "in-end", id });
+    assert.deepEqual(Buffer.from((await take(beta, "in", id)).data), data);
+    await take(beta, "in-end", id);
+    await beta.emit({ t: "out", id, fd: 2, data }, { t: "out-end", id, fd: 2 }, { t: "in-end", id });
+    assert.deepEqual(Buffer.from((await take(alpha, "out", id, 2)).data), data);
+    await take(alpha, "out-end", id, 2);
+    await take(alpha, "in-end", id);
+    await alpha.emit({ t: "credit", id, fd: 2, bytes: data.length });
+    await take(beta, "credit", id, 2);
+    await beta.emit({ t: "out-end", id, fd: 1 }, { t: "stats", id, ...usage }, { t: "exit", id, status: 17 });
+    await take(alpha, "out-end", id, 1);
+    assert.equal((await take(alpha, "exit", id)).status, 17);
+    await alpha.emit({ t: "stub-done", id }, { t: "stats", id: root.id, ...usage }, { t: "exit", id: root.id, status: 0 });
+    assert.deepEqual((await run).exit, { status: 0 });
+    const caller = [...capture.submitter, ...capture.caller].filter(({ frame }) => frame.id === id);
+    assert.ok(caller.every(({ frame }) => ["spawn", "placed", "stats", "exit"].includes(frame.t)));
+    const report = await span.close();
+    assert.equal(report.error, undefined);
+    const [atOrigin, atTarget] = ["alpha", "beta"].map(name =>
+      report.members.find(member => member.provider.name === name).transfers.find(transfer => transfer.kind === "span-link"));
+    assert.equal(atOrigin.sent.stdin, data.length);
+    assert.equal(atTarget.received.stdin, data.length);
+    assert.equal(atOrigin.received.credit, 0);
+    assert.equal(atTarget.sent.credit, 0);
+    assert.equal(atOrigin.sent.credit, data.length);
+    assert.equal(atTarget.received.credit, data.length);
+  });
+}
+
+for (const [name, sender, frames, error] of [
+  ["input beyond credit", 0, id => [{ t: "in", id, data: Buffer.of(1) }], /input exceeded its Span credit/],
+  ["input in the output direction", 1, id => [{ t: "in", id, data: Buffer.of(1) }], /Invalid target Span agent frame in/],
+  ["output after EOF", 1, id => [{ t: "out-end", id, fd: 1 }, { t: "out", id, fd: 1, data: Buffer.of(1) }], /sent data after EOF/],
+]) {
+  test(`a placed socket stream refuses ${name}`, async t => {
+    const { span, agents } = await topology(t);
+    const [alpha, beta] = agents.values();
+    const run = span.run(command);
+    const root = await take(alpha, "spawn");
+    const id = randomUUID();
+    await alpha.emit({ ...command, t: "spawn", root: root.id, id, stdin: "stream", sockets: 7 });
+    await take(beta, "spawn", id);
+    await [alpha, beta][sender].emit(...frames(id));
+    assert.match((await run).exit.error, error);
+    await span.ended();
   });
 }
 
@@ -633,3 +694,32 @@ test("a missing final pair acknowledgement fails close on an otherwise live sess
   release.resolve();
   for (const fixture of fixtures.values()) assert.equal(fixture.server.active.size, 0);
 });
+
+for (const [build, sizing] of [["older", "fixed"], ["updated", "fixed"], ["older", "maximum"], ["updated", "maximum"]]) {
+  test(`a ${sizing}-size member meets a Span stream format from an ${build} build once and starts no guest`, async t => {
+    let submissions = 0, started = 0;
+    const fixture = await providerFixture(t, { startGuest() { started++; return {}; },
+      observePeer(_session, header, _body, _signal, handle) {
+        if (header.operation !== peerOperation.job || header.handle !== peerJobControl.start) return handle();
+        submissions++;
+        // A build from before the format had a number refuses the field it does not know, in these words.
+        return build === "updated" ? handle() : { body: encodePeerJobReply({ refused: { status: 400, name: "BadRequest",
+          message: "$.span.wire: Field is not valid here.", host: "beta" } }) };
+      } });
+    const { capabilities, offer } = await fixture.view();
+    if (sizing === "maximum") capabilities.backends.push({ kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "b".repeat(64) });
+    const registry = { refresh: async () => {}, list: () => [{ state: "ready", capabilities, offer: { ...offer, at: Date.now() } }], target: () => fixture.address };
+    const pool = new EnrolledProviderPool(registry, { grant: async () => fixture.token }, fixture.key);
+    const id = randomUUID();
+    const [result] = await pool.schedule([{ isolation: "guest", where: { kind: "provider", id: fixture.key.id }, command: "agent", cpus: 1, memoryMiB: 256,
+      ...(sizing === "maximum" && { backend: "native-vm" }) }], {
+      deadlineMs: 5_000, signal: t.signal, onStdin() {},
+      ...(sizing === "maximum" && { maxSpanResources: async () => ({ cpus: 1, memoryMiB: 256 }) }),
+      span: { jobs: [{ provider: fixture.key.id, job: id }, { provider: `SHA256:${"b".repeat(64)}`, job: randomUUID() }], agentBytes: 1,
+        wire: build === "updated" ? spanWire + 1 : spanWire } });
+    assert.equal(result.outcome.status, "refused");
+    assert.match(result.outcome.reason.providers[0].why, /Fabric version relays Span streams in another format/);
+    assert.equal(submissions, 1, "waiting cannot change a provider's build");
+    assert.equal(started, 0);
+  });
+}

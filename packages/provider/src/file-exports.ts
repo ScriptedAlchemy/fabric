@@ -171,6 +171,9 @@ const codedError = (message: string, code: string) => Object.assign(new Error(me
  */
 export const mountTeardownMs = 30_000;
 
+/** How long a mount waits for a fresh membership view after its lease lapses, one peer keepalive interval. */
+const mountLapseNs = 15_000_000_000n;
+
 export async function createFileExports(options: {
   readonly exporter: ProviderId;
   readonly home: string;
@@ -217,7 +220,7 @@ export async function createFileExports(options: {
     readonly endStream: () => void;
     endNative?: () => Promise<void>;
     access?: FilesystemAccess;
-    admit?: () => void;
+    admit?: () => Promise<void> | undefined;
   };
   type State = { lastStream: number; handle: number; ticket: number; pageCount: number; mounts: Map<number, Binding> };
   const sessions = new WeakMap<PeerSession, State>();
@@ -273,7 +276,8 @@ export async function createFileExports(options: {
     return released;
   }
 
-  async function authorize(binding: MountScope | Binding, grant: MountGrant, recipient: ProviderId, renew: (deadline: bigint) => void) {
+  async function authorize(binding: MountScope | Binding, grant: MountGrant, recipient: ProviderId, renew: (deadline: bigint) => void,
+    lapseLimitNs?: bigint) {
     const issued = grants.get(hash(grant.token));
     const entry = published.get(grant.export);
     if (!entry) throw filesystemAccessError(404, "unknown export");
@@ -292,14 +296,16 @@ export async function createFileExports(options: {
     checkGrantDeadline();
     if (!issued) throw invalid();
     binding.export = entry;
-    const lease = await leases.bind(recipient, binding.stop.signal, renew).catch(error => {
+    const lease = await leases.bind(recipient, binding.stop.signal, renew, lapseLimitNs).catch(error => {
       throw filesystemAccessError(403, error instanceof Error ? error.message : "Mount membership unavailable");
     });
     binding.lease = lease;
-    const check = (admissions?: LeaseAdmissions) => {
+    const check = (admissions?: LeaseAdmissions): Promise<void> | undefined => {
       if (closing || published.get(entry.name) !== entry) {
         throw filesystemAccessError(403, "The mount export was withdrawn");
       }
+      const lapsed = lease.ready();
+      if (lapsed) return lapsed.then(() => check(admissions));
       try {
         if (admissions) lease.admit(admissions);
         else lease.check();
@@ -307,7 +313,7 @@ export async function createFileExports(options: {
         throw filesystemAccessError(403, error instanceof Error ? error.message : "Mount lease ended");
       }
     };
-    check();
+    await check();
     checkGrantDeadline();
     lease.signal.addEventListener("abort", () => abandon(binding, lease.signal.reason), { once: true });
     const access = { scope: binding.scope, mode: issued.mode, check };
@@ -322,7 +328,8 @@ export async function createFileExports(options: {
     let mounted = false;
     const { entry, lease, check, access } = await authorize(binding, asked.value, session.peer, deadline => {
       if (mounted) native?.renewMount(stream, deadline);
-    });
+      // The native engine enforces the deadline itself and ends the mount there.
+    }, native ? undefined : mountLapseNs);
     binding.admit = () => check(session.admissions);
     if (native) {
       const { descriptor, path } = await entry.openRoot();
@@ -441,7 +448,7 @@ export async function createFileExports(options: {
           signal.throwIfAborted();
           const bytes = current.pages.get(frame.handle);
           if (!bytes || body.length) throw filesystemAccessError(400, "Unknown peer filesystem page");
-          try { current.admit?.(); }
+          try { await current.admit?.(); }
           catch (error) {
             if (current.pages.delete(frame.handle)) state.pageCount--;
             throw error;
@@ -458,7 +465,7 @@ export async function createFileExports(options: {
           }
           const handle = String(frame.handle);
           const offset = Number(frame.offset);
-          current.admit?.();
+          await current.admit?.();
           return entry.execute(operation === peerOperation.read ? { op: "read", args: [handle, offset, frame.requested] }
             : { op: "write", args: [handle, offset, body] }, access);
         }
@@ -466,7 +473,7 @@ export async function createFileExports(options: {
           let command;
           try { command = decodePeerPath(body); }
           catch (error) { throw codedError(String(error), "EINVAL"); }
-          current.admit?.();
+          await current.admit?.();
           return encodePeerPathResult(command.op, await entry.execute(command, access));
         }
         if (!pages) throw filesystemAccessError(400, "Invalid peer filesystem operation");
@@ -476,7 +483,7 @@ export async function createFileExports(options: {
         if (requested === "read" || requested === "write" || isPeerPathOperation(requested)) {
           throw filesystemAccessError(400, "Invalid peer filesystem command");
         }
-        current.admit?.();
+        await current.admit?.();
         return entry.execute(command.value, access);
       })();
       current.pending.add(run);
@@ -543,7 +550,7 @@ export async function createFileExports(options: {
       bindings.add(binding);
       const abort = () => abandon(binding, signal.reason);
       signal.addEventListener("abort", abort, { once: true });
-      const opening = authorize(binding, grant, options.exporter, () => {});
+      const opening = authorize(binding, grant, options.exporter, () => {}, mountLapseNs);
       binding.pending.add(opening);
       try {
         const { entry, access } = await opening;

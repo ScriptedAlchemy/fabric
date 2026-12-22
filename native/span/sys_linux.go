@@ -8,7 +8,7 @@ import (
 	"io"
 	"math"
 	"os"
-	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -18,14 +18,7 @@ import (
 // Linux prctl options are architecture-independent; syscall omits this one on amd64.
 const prSetNoNewPrivs = 38
 
-// The arm64 user ABI, which the Wasm kernel also reports to seccomp.
 const (
-	sysSeccomp       = 277
-	sysMemfdCreate   = 279
-	nrExecve         = 221
-	nrExecveat       = 281
-	auditArchAarch64 = 0xC00000B7
-
 	seccompSetModeFilter   = 1
 	filterFlagNewListener  = 1 << 3
 	filterFlagWaitKillable = 1 << 5
@@ -74,7 +67,7 @@ func execFilter() []sockFilter {
 	const ldAbs, jeq, ret = 0x20, 0x15, 0x06
 	return []sockFilter{
 		{ldAbs, 0, 0, 4}, // seccomp_data.arch
-		{jeq, 1, 0, auditArchAarch64},
+		{jeq, 1, 0, auditArch},
 		{ret, 0, 0, retAllow},
 		{ldAbs, 0, 0, 0}, // seccomp_data.nr
 		{jeq, 2, 0, nrExecve},
@@ -321,6 +314,88 @@ func placedStdin(tid int) StdinMode {
 	return placedInputFD(tid, 0)
 }
 
+// relayableSocketStdio recognizes the anonymous stream socket pairs used for subprocess
+// pipes. The peer credential ties the pair to this process's parent. Named
+// sockets and inherited connection sockets keep their original kernel.
+func relayableSocketStdio(tid int, targets [3]string) int {
+	if !slices.ContainsFunc(targets[:], func(target string) bool {
+		return strings.HasPrefix(target, "socket:")
+	}) {
+		return 0
+	}
+	parent, err := taskStatusField(tid, "PPid")
+	if err != nil || parent <= 0 {
+		return 0
+	}
+	pidfd, err := pidfdOpen(tid, pidfdThread)
+	if err != nil {
+		return 0
+	}
+	defer syscall.Close(pidfd)
+	var sockets int
+	names := make(map[string]bool, 3)
+	for fd, name := range targets {
+		if !strings.HasPrefix(name, "socket:") {
+			continue
+		}
+		if names[name] {
+			return 0 // Duplicated fds must keep a single shared file description.
+		}
+		names[name] = true
+		// A duplicate has its own close-on-exec flag, so read the task's. The exec closes such a descriptor.
+		if flags, err := descriptorFlags(tid, fd); err != nil || flags&syscall.O_CLOEXEC != 0 {
+			continue
+		}
+		dup, _, errno := syscall.Syscall(sysPidfdGetfd, uintptr(pidfd), uintptr(fd), 0)
+		if errno == 0 {
+			if parentSocket(int(dup), parent) {
+				sockets |= 1 << fd
+			}
+			syscall.Close(int(dup))
+		}
+	}
+	return sockets
+}
+
+// descriptorFlags reads a task's own descriptor flags, close-on-exec included.
+func descriptorFlags(tid, fd int) (uint64, error) {
+	info, err := os.ReadFile("/proc/" + strconv.Itoa(tid) + "/fdinfo/" + strconv.Itoa(fd))
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(string(info), "\n") {
+		if v, ok := strings.CutPrefix(line, "flags:"); ok {
+			return strconv.ParseUint(strings.TrimSpace(v), 8, 64)
+		}
+	}
+	return 0, errors.New("descriptor has no flags")
+}
+
+func parentSocket(fd, parent int) bool {
+	flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFL, 0)
+	if errno != 0 || flags != syscall.O_RDWR {
+		return false
+	}
+	kind, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_TYPE)
+	if err != nil || kind != syscall.SOCK_STREAM {
+		return false
+	}
+	if !unnamedUnixAddress(fd, syscall.SYS_GETSOCKNAME) || !unnamedUnixAddress(fd, syscall.SYS_GETPEERNAME) {
+		return false
+	}
+	cred, err := syscall.GetsockoptUcred(fd, syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+	return err == nil && int(cred.Pid) == parent
+}
+
+func unnamedUnixAddress(fd int, call uintptr) bool {
+	var addr syscall.RawSockaddrUnix
+	size := uint32(unsafe.Sizeof(addr))
+	_, _, errno := syscall.Syscall(call, uintptr(fd), uintptr(unsafe.Pointer(&addr)), uintptr(unsafe.Pointer(&size)))
+	// A Linux unnamed Unix address consists of sa_family_t alone. A leading
+	// NUL with a longer address instead identifies an abstract socket.
+	return errno == 0 && addr.Family == syscall.AF_UNIX && size == uint32(unsafe.Offsetof(addr.Path))
+}
+
 func placedInputFD(tid, fd int) StdinMode {
 	task := "/proc/" + strconv.Itoa(tid)
 	num := strconv.Itoa(fd)
@@ -338,42 +413,42 @@ func placedInputFD(tid, fd int) StdinMode {
 	default:
 		return ""
 	}
-	info, err := os.ReadFile(task + "/fdinfo/" + num)
-	if err != nil {
+	flags, err := descriptorFlags(tid, fd)
+	// fdinfo uses the kernel's flag, not libc's O_LARGEFILE (zero on 64-bit).
+	// Only a plain read descriptor is mirrored. Do not change O_NONBLOCK, O_PATH, or close-on-exec
+	// into a blocking descriptor that the program inherits. O_LARGEFILE is transparent here.
+	if err != nil || flags&^kernelLargeFile != syscall.O_RDONLY {
 		return ""
 	}
-	for _, line := range strings.Split(string(info), "\n") {
-		if v, ok := strings.CutPrefix(line, "flags:"); ok {
-			flags, err := strconv.ParseUint(strings.TrimSpace(v), 8, 64)
-			// fdinfo uses the kernel's flag, not libc's O_LARGEFILE (zero on 64-bit).
-			largeFile := uint64(0o400000) // arm64, including the Wasm guest
-			if runtime.GOARCH == "amd64" {
-				largeFile = 0o100000
-			}
-			// Only a plain read descriptor is mirrored. Do not change O_NONBLOCK, O_PATH, or close-on-exec
-			// into a blocking descriptor that the program inherits. O_LARGEFILE is transparent here.
-			if err != nil || flags&^largeFile != syscall.O_RDONLY {
-				return ""
-			}
-			if st.Mode&syscall.S_IFMT == syscall.S_IFCHR {
-				return StdinNull
-			}
-			if name, err := os.Readlink(task + "/fd/" + num); err == nil && strings.HasPrefix(name, "pipe:") && drainedPipe(tid, fd) {
-				return StdinEOF
-			}
-			return ""
-		}
+	if st.Mode&syscall.S_IFMT == syscall.S_IFCHR {
+		return StdinNull
+	}
+	if name, err := os.Readlink(task + "/fd/" + num); err == nil && strings.HasPrefix(name, "pipe:") && drainedPipe(tid, fd) {
+		return StdinEOF
 	}
 	return ""
 }
 
-// sameNamespace reports whether a task is in this process's namespace of the given kind.
-func sameNamespace(tid int, kind string) bool {
-	var ours, theirs syscall.Stat_t
-	if syscall.Stat("/proc/self/ns/"+kind, &ours) != nil || syscall.Stat("/proc/"+strconv.Itoa(tid)+"/ns/"+kind, &theirs) != nil {
-		return false
+// namespaceKinds are the entries of /proc/TID/ns. The two for_children entries name the namespaces a task's children start
+// in: after unshare(CLONE_NEWPID) the caller keeps its own PID namespace and only its children get the new one.
+var namespaceKinds = [...]string{"mnt", "pid", "pid_for_children", "net", "ipc", "uts", "cgroup", "time", "time_for_children", "user"}
+
+// foreignNamespace names the first kind of namespace a task, or a child it would fork, does not share with this process,
+// or is empty when it shares them all. A kind this kernel does not have is shared. One that cannot be read is not.
+func foreignNamespace(tid int) string {
+	for _, kind := range namespaceKinds {
+		var ours, theirs syscall.Stat_t
+		if err := syscall.Stat("/proc/self/ns/"+kind, &ours); err == syscall.ENOENT {
+			continue
+		} else if err != nil {
+			return kind
+		}
+		// A new PID namespace whose first process has not been forked has no entry to read.
+		if syscall.Stat("/proc/"+strconv.Itoa(tid)+"/ns/"+kind, &theirs) != nil || ours.Dev != theirs.Dev || ours.Ino != theirs.Ino {
+			return kind
+		}
 	}
-	return ours.Dev == theirs.Dev && ours.Ino == theirs.Ino
+	return ""
 }
 
 // taskFlags reads a task's PF_* flags, the ninth field of /proc/TID/stat.
@@ -440,17 +515,8 @@ func inheritsDescriptor(tid int) bool {
 		if err != nil || n <= 2 {
 			continue
 		}
-		info, err := os.ReadFile(dir + "/fdinfo/" + e.Name())
-		if err != nil {
+		if flags, err := descriptorFlags(tid, n); err != nil || flags&syscall.O_CLOEXEC == 0 {
 			return true
-		}
-		for _, line := range strings.Split(string(info), "\n") {
-			if v, ok := strings.CutPrefix(line, "flags:"); ok {
-				flags, _ := strconv.ParseUint(strings.TrimSpace(v), 8, 64)
-				if flags&syscall.O_CLOEXEC == 0 {
-					return true
-				}
-			}
 		}
 	}
 	return false

@@ -174,3 +174,40 @@ test("an older out-of-order view cannot revive a revocation or replace a newer e
     manager.close();
   }
 });
+
+for (const outcome of ["the member is still enrolled", "the member was removed", "no fresh view arrives"]) {
+  test(`a lease that lapsed while its process stalled holds operations until ${outcome}`, async () => {
+    let now = 0n;
+    let members: ReadonlySet<typeof a> | undefined = new Set([a]);
+    const manager = new MembershipLeases(() => {
+      if (!members) throw new Error("seed stopped");
+      return members;
+    }, () => now);
+    const audit = new LeaseAdmissions();
+    try {
+      const lease = await manager.bind(a, new AbortController().signal, () => {}, 15n * second);
+      assert.equal(lease.ready(), undefined);
+      if (outcome === "the member was removed") members = new Set([b]);
+      if (outcome === "no fresh view arrives") members = undefined;
+      now = 3n * second;
+      const held = lease.ready();
+      assert.ok(held, "a lapsed lease holds operations");
+      assert.throws(() => lease.admit(audit), /expired/, "a lapsed lease admits nothing");
+      assert.equal(audit.stats().lateAdmissions, 0);
+      if (outcome === "no fresh view arrives") {
+        await manager.refresh();
+        assert.equal(lease.signal.aborted, false);
+        now = 16n * second;
+        await manager.refresh();
+      }
+      await held;
+      if (outcome === "the member is still enrolled") {
+        assert.equal(lease.ready(), undefined);
+        assert.equal(lease.deadline, 4n * second);
+        lease.admit(audit);
+      } else assert.throws(() => lease.check(), outcome === "the member was removed" ? /revoked/ : /expired/);
+    } finally {
+      manager.close();
+    }
+  });
+}

@@ -13,6 +13,8 @@ import { adoptProviderRelease, namedProvider, providerManifest } from "./remote-
 
 export interface FabricReleaseOptions {
   readonly pins: FabricRemotesOptions["pins"];
+  /** Local sealed Module Federation directories for session imports, keyed by artifact manifest digest. */
+  readonly directories?: Readonly<Record<string, string>>;
   readonly cache?: string;
   readonly beforeCall?: BeforeTaskCall;
   readonly beforeDispatch?: BeforeDispatch;
