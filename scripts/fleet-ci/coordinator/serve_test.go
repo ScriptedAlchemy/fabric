@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/actions/scaleset"
@@ -15,7 +16,7 @@ import (
 
 func testPool() pool {
 	p := (config{}).pools()[0]
-	p.setID = 17
+	p.setID, p.limit = 17, 4
 	return p
 }
 
@@ -133,7 +134,7 @@ func TestScaleSetDemandAndPartialAcquisition(t *testing.T) {
 
 func TestScaleSetServesFreshDemandDuringUncertainHold(t *testing.T) {
 	p := (config{}).pools()[1]
-	p.setID = 4
+	p.setID, p.limit = 4, 2
 	f := newFakeScaleSet(p)
 	dir := t.TempDir()
 	m := marker{Name: p.label + "-aaaaaaaaaaaaaaaaaaaaaaaa", Phase: "dispatch", FabricID: fabricTestID,
@@ -187,7 +188,7 @@ func TestScaleSetForgetsClearedAssignment(t *testing.T) {
 	for _, changed := range []string{"marker", "activity", "session"} {
 		t.Run(changed, func(t *testing.T) {
 			p := (config{}).pools()[1]
-			p.setID = 4
+			p.setID, p.limit = 4, 2
 			f := newFakeScaleSet(p)
 			dir := t.TempDir()
 			path := filepath.Join(dir, "x64-1.json")
@@ -339,19 +340,76 @@ func TestPublishingDoesNotRefreshOldOffers(t *testing.T) {
 		pools = append(pools, newFakeScaleSet(p).scaler(p, t.TempDir()))
 	}
 	arm, x64 := pools[0], pools[1]
-	arm.updateReady(4, now.Add(-heartbeat))
-	x64.updateReady(2, now)
+	arm.updateReady(4, 3, now.Add(-heartbeat))
+	x64.updateReady(2, 0, now)
 	check := func(at time.Time, stop bool, stamp time.Time, a, x int) {
 		t.Helper()
-		got := snapshotAt(pools, at, stop)
+		got := snapshotAt(pools, at, stop, func(r readiness) int { return r.free })
 		want := capacitySnapshot{stamp.UnixMilli(), map[string]int{arm.pool.label: a, x64.pool.label: x}}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("got %+v, want %+v", got, want)
 		}
 	}
 	check(now, false, now.Add(-heartbeat), 4, 2)
+	queue := snapshotAt(pools, now, false, func(r readiness) int { return r.queue })
+	if want := (capacitySnapshot{now.Add(-heartbeat).UnixMilli(), map[string]int{arm.pool.label: 3, x64.pool.label: 0}}); !reflect.DeepEqual(queue, want) {
+		t.Fatalf("queue %+v, want %+v", queue, want)
+	}
 	check(now, true, now, 0, 0)
 	check(now.Add(heartbeat), false, now, 0, 2)
 	check(now.Add(2*heartbeat), false, now.Add(2*heartbeat), 0, 0)
 	check(now.Add(-time.Second), false, now.Add(-heartbeat), 4, 0)
+}
+
+func TestFailedPublishRetriesOnceBeforeTheNextHeartbeat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*heartbeat+time.Second)
+		defer cancel()
+		started := time.Now()
+		var at []time.Duration
+		publishLoop(ctx, nil, func(force, stopping bool) error {
+			at = append(at, time.Since(started))
+			if time.Since(started) <= heartbeat {
+				return errors.New("HTTP 502")
+			}
+			return nil
+		})
+		want := []time.Duration{0, publishRetryAfter, heartbeat, heartbeat + publishRetryAfter, 2 * heartbeat, 2*heartbeat + time.Second}
+		if !reflect.DeepEqual(at, want) {
+			t.Fatalf("published at %v, want %v", at, want)
+		}
+	})
+}
+
+func TestJobsQueueOnlyBehindRunningCIJobs(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	slots := func(running, held int) []slotState {
+		all := make([]slotState, 4)
+		for i := range all {
+			all[i].name = string(rune('a' + i))
+			all[i].occupied = i < running+held
+			if i >= running && i < running+held {
+				all[i].heldDispatch = &observation{}
+			}
+		}
+		return all
+	}
+	for _, tc := range []struct {
+		name                                   string
+		running, held, free, assigned, waiting int
+		start, queue                           int
+	}{
+		{"every slot runs a job", 4, 0, 0, 4, 0, 0, 4},
+		{"two jobs already wait", 4, 0, 0, 4, 2, 0, 2},
+		{"the queue is full", 4, 0, 0, 4, 9, 0, 0},
+		{"other work fills the fleet", 0, 0, 0, 0, 0, 0, 0},
+		{"a job waits for other work", 1, 0, 0, 1, 1, 0, 0},
+		{"an uncertain slot promises nothing", 0, 2, 0, 2, 0, 0, 0},
+		{"a job starting now counts as running", 1, 0, 2, 2, 0, 1, 2},
+	} {
+		got := planSlots(slots(tc.running, tc.held), tc.free, tc.assigned, tc.assigned+tc.waiting, now)
+		if len(got.start) != tc.start || got.queue != tc.queue {
+			t.Errorf("%s: started %d with %d places, want %d and %d", tc.name, len(got.start), got.queue, tc.start, tc.queue)
+		}
+	}
 }
