@@ -284,6 +284,7 @@ function xml(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+/** Without a ProcessType launchd throttles CPU and I/O, which delays every file call a guest makes to its provider. */
 export function launchdPlist(record: ServiceRecord, recordPath: string): string {
   const args = serviceArgv(record, recordPath).map(arg => `    <string>${xml(arg)}</string>`).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -302,6 +303,8 @@ ${serviceEnvironment(record).map(([key, value]) => `    <key>${key}</key>\n    <
   </dict>
   <key>WorkingDirectory</key>
   <string>${xml(record.cwd)}</string>
+  <key>ProcessType</key>
+  <string>Interactive</string>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>

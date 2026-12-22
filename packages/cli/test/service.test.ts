@@ -206,6 +206,7 @@ test("install loads a launchd agent without calling the host service manager", a
   const plist = readFileSync(paths.plistPath, "utf8");
   assert.match(plist, /<key>KeepAlive<\/key>/);
   assert.match(plist, /<key>RunAtLoad<\/key>/);
+  assert.match(plist, /<key>ProcessType<\/key>\n {2}<string>Interactive<\/string>/, "launchd throttles a job that names no type");
   const removed = callsOf();
   assert.equal(await uninstallService({ run: removed.run, paths }), "Removed the Fabric service.");
   assert.deepEqual(removed.calls, [{ file: "launchctl", args: ["bootout", `gui/501`, paths.plistPath] }]);
