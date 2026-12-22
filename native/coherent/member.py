@@ -51,7 +51,8 @@ def addresses():
         except OSError:
             continue
         if speed > 0:
-            found += [{"address": a["local"], "prefix": a["prefixlen"], "mbps": speed} for a in link["addr_info"]]
+            found += [{"address": a["local"], "prefix": a["prefixlen"], "mbps": speed,
+                       "rocev2": (device / "device/infiniband").exists()} for a in link["addr_info"]]
     return found
 
 

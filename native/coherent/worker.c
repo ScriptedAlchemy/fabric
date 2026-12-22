@@ -480,6 +480,9 @@ int main(int argc, char **argv) {
     if (fabric_coherence_open(&memory, vm.vm_fd, 0, FABRIC_RAM_BASE, bytes, numa.primary_bytes, RAM_LINK, primary) < 0)
         die("coherent RAM");
     close(RAM_LINK);
+    /* The controller reads this line before the guest's console, which uses the same descriptor. */
+    if (dprintf(STDOUT_FILENO, "FABRIC_COHERENT_RAM %s\n", fabric_coherence_rocev2(memory) ? "rocev2" : "stream") < 0)
+        die("report RAM transport");
     struct fabric_board_boot board = {0};
     if (primary)
         board_check(fabric_board_load(fabric_coherence_ram(memory), bytes, argv[2],

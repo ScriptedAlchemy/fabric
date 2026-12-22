@@ -126,13 +126,13 @@ class Member:
 
 
 def shared_link(first, second):
-    """The fastest pair of addresses on one subnet, or None when the hosts share no network."""
+    """The best pair of addresses on one subnet, or None when the hosts share no network. RoCEv2 comes before speed."""
     pairs = []
     for a in first["addresses"]:
         for b in second["addresses"]:
             network = ipaddress.ip_interface(f"{a['address']}/{a['prefix']}").network
             if a["prefix"] == b["prefix"] and a["address"] != b["address"] and ipaddress.ip_address(b["address"]) in network:
-                pairs.append((min(a["mbps"], b["mbps"]), a["address"], b["address"]))
+                pairs.append((a["rocev2"] and b["rocev2"], min(a["mbps"], b["mbps"]), a["address"], b["address"]))
     return max(pairs, default=None)
 
 
@@ -151,7 +151,7 @@ async def join(args, primary, peer, workers, cleanup):
     first_cpus, second_cpus = shared_cores(primary.host, peer.host, args)
     link = shared_link(primary.host, peer.host)
     if link:
-        mbps, first, second = link
+        _, mbps, first, second = link
         await primary.tell({"cpus": first_cpus, "link": {"address": first, "certificate": peer.host["certificate"]}})
         port = int(await primary.hear("PORT"))
         await peer.tell({"cpus": second_cpus, "link": {"address": first, "port": port, "source": second,
@@ -271,6 +271,11 @@ async def run(args):
                 raise RuntimeError("both coherent workers resolved to the same host boot")
             async with asyncio.TaskGroup() as workers:
                 link = await join(args, primary, peer, workers, cleanup)
+                ram = [await primary.hear("RAM"), await peer.hear("RAM")]
+                if ram[0] != ram[1]:
+                    raise RuntimeError("the hosts disagree about how guest memory travels")
+                if ram[0] == b"rocev2":
+                    link["transport"] = "rocev2"
                 print(f"coherent link: {json.dumps(link)}", file=sys.stderr, flush=True)
                 result = workers.create_task(session(primary.proc, args, link, limit) if args.session
                                              else console(primary.proc, args.command))

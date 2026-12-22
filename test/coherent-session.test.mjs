@@ -81,7 +81,7 @@ test("coherent memory is refused, never replaced by separate guests", async t =>
 
 const python = spawnSync("python3", ["-c", "import sys; sys.exit(sys.version_info < (3, 11))"]).status === 0;
 
-test("the coherent launcher picks the fastest shared link and one shared core type", { skip: !python && "needs Python 3.11" }, () => {
+test("the coherent launcher prefers a shared RoCEv2 link, then speed, and picks one shared core type", { skip: !python && "needs Python 3.11" }, () => {
   const directory = fileURLToPath(new URL("../native/coherent", import.meta.url));
   assert.ok(existsSync(join(directory, "run.py")));
   const script = `
@@ -89,9 +89,12 @@ import sys, types
 sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 from run import shared_cores, shared_link
-at = lambda address, prefix, mbps: {"address": address, "prefix": prefix, "mbps": mbps}
+at = lambda address, prefix, mbps, rocev2=False: {"address": address, "prefix": prefix, "mbps": mbps, "rocev2": rocev2}
 lan, cable = at("192.168.0.1", 24, 10000), at("10.0.0.1", 30, 200000)
-assert shared_link({"addresses": [lan, cable]}, {"addresses": [at("192.168.0.2", 24, 10000), at("10.0.0.2", 30, 200000)]}) == (200000, "10.0.0.1", "10.0.0.2")
+assert shared_link({"addresses": [lan, cable]}, {"addresses": [at("192.168.0.2", 24, 10000), at("10.0.0.2", 30, 200000)]}) == (False, 200000, "10.0.0.1", "10.0.0.2")
+rdma = at("10.0.2.1", 30, 100000, True)
+assert shared_link({"addresses": [cable, rdma]}, {"addresses": [at("10.0.0.2", 30, 200000), at("10.0.2.2", 30, 100000, True)]}) == (True, 100000, "10.0.2.1", "10.0.2.2")
+assert shared_link({"addresses": [cable, rdma]}, {"addresses": [at("10.0.0.2", 30, 200000), at("10.0.2.2", 30, 100000)]}) == (False, 200000, "10.0.0.1", "10.0.0.2")
 assert shared_link({"addresses": [cable]}, {"addresses": [at("10.0.1.2", 30, 200000)]}) is None
 args = types.SimpleNamespace(primary_cpus=2, peer_cpus=1)
 fast, slow = {"cpus": [5, 6], "capacity": 1024}, {"cpus": [0, 1], "capacity": 700}

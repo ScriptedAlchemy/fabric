@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 
 static unsigned continued;
@@ -15,6 +16,42 @@ static struct view views[2];
 static uint8_t current; /* Every byte of the newest page contents. */
 static size_t send_limit;
 static pthread_mutex_t model = PTHREAD_MUTEX_INITIALIZER;
+
+/* A lane made of a packet socket, with a queue shorter than a burst. */
+struct fabric_lane { int packets; size_t page; uint8_t bytes[65536 + 8]; ssize_t size; bool finished, forged; };
+
+int fabric_lane_open(struct fabric_lane **out, int stream, size_t page) { (void)stream; (void)page; *out = NULL; return 0; }
+int fabric_lane_fd(const struct fabric_lane *lane) { return lane->packets; }
+int fabric_lane_arm(struct fabric_lane *lane) { (void)lane; return 0; }
+int fabric_lane_finish(struct fabric_lane *lane) { lane->finished = true; return 0; }
+void fabric_lane_close(struct fabric_lane *lane) { (void)lane; }
+
+int fabric_lane_send(struct fabric_lane *lane, uint32_t op, uint32_t page, const void *body, size_t length)
+{
+    uint32_t header[2] = {op, page};
+    struct iovec iov[2] = {{header, sizeof(header)}, {(void *)body, length}};
+    ssize_t n = writev(lane->packets, iov, length ? 2 : 1);
+    return n < 0 ? (errno == EAGAIN ? 0 : -1) : 1;
+}
+
+int fabric_lane_next(struct fabric_lane *lane, struct fabric_message *message)
+{
+    lane->size = recv(lane->packets, lane->bytes, sizeof(lane->bytes), MSG_DONTWAIT);
+    if (lane->size < 8)
+        return lane->size < 0 && errno == EAGAIN ? 0 : -1;
+    memcpy(message, lane->bytes, 8);
+    message->length = (size_t)lane->size - 8;
+    return 1;
+}
+
+int fabric_lane_take(struct fabric_lane *lane, void *body)
+{
+    if (lane->forged)
+        return fail(EBADMSG);
+    if (lane->size > 8)
+        memcpy(body, lane->bytes + 8, (size_t)lane->size - 8);
+    return 0;
+}
 
 int __real_madvise(void *address, size_t length, int advice);
 ssize_t __real_sendmsg(int fd, const struct msghdr *message, int flags);
@@ -389,6 +426,83 @@ static void quiet_upgrade(bool primary, bool peer, bool late_primary, size_t own
     release_pair(pair);
 }
 
+static void lane_pair(struct fabric_coherence pair[2], struct fabric_lane lanes[2])
+{
+    int packets[2];
+    assert(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, packets) == 0);
+    for (size_t i = 0; i < 2; ++i) {
+        lanes[i] = (struct fabric_lane){.packets = packets[i]};
+        pair[i].lane = &lanes[i];
+    }
+}
+
+/* Both pager loops run over the lane while each guest writes the page in turn. */
+static void lane_turns(void)
+{
+    struct fabric_coherence pair[2];
+    static struct fabric_lane lanes[2];
+    share(pair, OWNED, NO_COPY, 0x21);
+    lane_pair(pair, lanes);
+    pthread_t threads[2];
+    for (size_t i = 0; i < 2; ++i)
+        assert(pthread_create(&threads[i], NULL, pager_loop, &pair[i]) == 0);
+    for (unsigned turn = 1; turn <= 200; ++turn) {
+        size_t member = turn % 2;
+        struct uffd_msg message = {.event = UFFD_EVENT_PAGEFAULT};
+        message.arg.pagefault.address = (uintptr_t)pair[member].guest;
+        message.arg.pagefault.flags = turn % 3 ? UFFD_PAGEFAULT_FLAG_WRITE : 0;
+        for (bool writable = false; !writable;) {
+            assert(write(views[member].faults, &message, sizeof(message)) == sizeof(message));
+            enum access access = UNMAPPED;
+            while (access == UNMAPPED || (access == READABLE && message.arg.pagefault.flags)) {
+                sched_yield();
+                pthread_mutex_lock(&model);
+                access = views[member].access;
+                pthread_mutex_unlock(&model);
+            }
+            writable = access == WRITABLE;
+            message.arg.pagefault.flags = UFFD_PAGEFAULT_FLAG_WRITE;
+        }
+        pthread_mutex_lock(&model);
+        assert_page(pair[member].guest, pair[member].page, current);
+        guest_write(member, (uint8_t)turn);
+        pthread_mutex_unlock(&model);
+    }
+    assert(eventfd_write(pair[0].stop, 1) == 0 && eventfd_write(pair[1].stop, 1) == 0);
+    for (size_t i = 0; i < 2; ++i)
+        assert(pthread_join(threads[i], NULL) == 0 && lanes[i].finished && close(lanes[i].packets) == 0);
+    release_pair(pair);
+}
+
+/* A forged page, an unrequested page, a short page and a peer that vanished must each end the worker. */
+static void lane_failures(void)
+{
+    enum { FORGED, UNREQUESTED, SHORT, GONE, CASES };
+    for (int kind = 0; kind < CASES; ++kind) {
+        struct fabric_coherence pair[2];
+        static struct fabric_lane lanes[2];
+        share(pair, OWNED, WANT_WRITE, 0x31);
+        lane_pair(pair, lanes);
+        pid_t child = fork();
+        assert(child >= 0);
+        if (!child) {
+            forbid_resume = true;
+            lanes[1].forged = kind == FORGED;
+            if (kind == UNREQUESTED)
+                *pair[1].location = NO_COPY;
+            if (kind != GONE)
+                assert(fabric_lane_send(&lanes[0], DATA, 0, pair[0].alias, kind == SHORT ? 8 : pair[0].page) == 1);
+            assert(shutdown(pair[0].stream, SHUT_WR) == 0 || kind != GONE);
+            pager_loop(&pair[1]);
+            _exit(99);
+        }
+        int status;
+        assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 125);
+        assert(close(lanes[0].packets) == 0 && close(lanes[1].packets) == 0);
+        release_pair(pair);
+    }
+}
+
 int main(void)
 {
     alarm(10);
@@ -408,5 +522,7 @@ int main(void)
     /* The peer yields its tied upgrade, then either asks for the page again or has already stopped. */
     quiet_upgrade(true, true, false, 1);
     quiet_upgrade(true, true, true, 0);
+    lane_turns();
+    lane_failures();
     return 0;
 }

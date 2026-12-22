@@ -35,12 +35,12 @@ kernel-originated userfaultfd faults. Use a provisioned `/dev/userfaultfd`,
 or a supervisor that opens that device on fd 5 before dropping privileges and
 sets `FABRIC_COHERENT_UFFD_DEVICE=5`. `open-uffd.py` does that under `sudo`. Pass the
 supervisor with `--member-prefix`. The controller needs Python 3.11+ and
-OpenSSH with already trusted host keys. Both hosts need Python 3.12+, OpenSSL
-and the kernel `tls` module. The launcher accepts one to twenty vCPUs per member. Both workers need
+OpenSSH with already trusted host keys. Both hosts need Python 3.12+, OpenSSL 3,
+the `libibverbs1` package and the kernel `tls` module. The launcher accepts one to twenty vCPUs per member. Both workers need
 the same build.
 
-On ARM64 Linux, install a C toolchain, libfdt development headers, and the Linux
-kernel build dependencies. Build the worker, probe and command guest from a
+On ARM64 Linux, install a C toolchain, the libfdt, libibverbs and OpenSSL
+development headers, and the Linux kernel build dependencies. Build the worker, probe and command guest from a
 checkout. Use GNU cpio and a static ARM64 BusyBox.
 
 ```sh
@@ -55,11 +55,19 @@ host. Copy `Image` and `shell.cpio.gz` to the primary.
 
 SSH starts the workers and delivers a one-time certificate from each host to
 the other. The hosts then connect directly over their fastest shared IPv4
-subnet with mutual TLS pinned to those certificates. The kernel runs the
+subnet with mutual TLS pinned to those certificates. A subnet where both
+hosts have an RDMA device comes first. The kernel runs the
 cipher, so the pager reads and writes the socket itself. A host whose kernel
 does not take over both directions refuses. Hosts that share no subnet relay
-both streams through the controller's SSH forwards. The controller prints the
-path it used.
+both streams through the controller's SSH forwards.
+
+Guest memory moves to RoCEv2 when both hosts have an active port on that
+subnet and a first message arrives each way. TLS delivers a one-time AES-256-GCM
+key for each direction, which encrypts and authenticates every RoCEv2 message.
+Otherwise guest memory stays on the TLS stream, and each worker prints why.
+Interrupts, console and shutdown always use TLS. A RoCEv2 failure after the
+guest has started ends it. The controller prints the path it used as
+`rocev2`, `tls-tcp` or `ssh-relay`.
 
 Each worker stays on one CPU core type that both hosts have. Linux refuses a
 guest CPU whose feature registers differ from those of the first. A host also

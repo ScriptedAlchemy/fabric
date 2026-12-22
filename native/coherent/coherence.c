@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "coherence.h"
+#include "lane.h"
 
 #include <arpa/inet.h>
 #include <endian.h>
@@ -38,6 +39,7 @@ struct fabric_coherence {
     uint64_t gpa;
     uint32_t slot;
     int vm, stream, uffd, stop;
+    struct fabric_lane *lane; /* Carries every frame once open. The stream then only shows that the peer is alive. */
     pthread_t thread;
     struct header incoming;
     size_t received;
@@ -101,6 +103,8 @@ static void enqueue(struct fabric_coherence *c, enum operation op, uint32_t page
     c->tail = f;
 }
 
+static bool carries_page(uint32_t op) { return op == DATA || op == READ_DATA; }
+
 static bool transient(void)
 {
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
@@ -112,24 +116,31 @@ static int send_frame(struct fabric_coherence *c)
 {
     struct frame *f = c->head;
     uint32_t op = ntohl(f->header.op), page = ntohl(f->header.page);
-    bool data = op == DATA || op == READ_DATA;
+    bool data = carries_page(op);
     size_t size = sizeof(f->header), bytes = data ? c->page : 0;
-    struct iovec iov[2];
-    size_t count = 0;
-    if (f->offset < size)
-        iov[count++] = (struct iovec){(uint8_t *)&f->header + f->offset, size - f->offset};
-    if (data) {
-        const uint8_t *source = c->backed[page] ? payload(c, page) : c->zero;
-        size_t offset = f->offset > size ? f->offset - size : 0;
-        iov[count++] = (struct iovec){(void *)(source + offset), bytes - offset};
+    const uint8_t *source = !data ? NULL : c->backed[page] ? payload(c, page) : c->zero;
+    if (c->lane) {
+        int sent = fabric_lane_send(c->lane, op, page, source, bytes);
+        if (sent <= 0)
+            return sent; /* The frame stays at the head until a slot is free. */
+        f->offset = size + bytes;
+    } else {
+        struct iovec iov[2];
+        size_t count = 0;
+        if (f->offset < size)
+            iov[count++] = (struct iovec){(uint8_t *)&f->header + f->offset, size - f->offset};
+        if (data) {
+            size_t offset = f->offset > size ? f->offset - size : 0;
+            iov[count++] = (struct iovec){(void *)(source + offset), bytes - offset};
+        }
+        struct msghdr msg = {.msg_iov = iov, .msg_iovlen = count};
+        ssize_t n = sendmsg(c->stream, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (n < 0)
+            return transient() ? 0 : -1;
+        f->offset += (size_t)n;
+        if (!n)
+            return fail(EPIPE);
     }
-    struct msghdr msg = {.msg_iov = iov, .msg_iovlen = count};
-    ssize_t n = sendmsg(c->stream, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
-    if (n < 0)
-        return transient() ? 0 : -1;
-    f->offset += (size_t)n;
-    if (!n)
-        return fail(EPIPE);
     if (f->offset == size + bytes) {
         c->stats.pages_sent += data;
         /* The receiver can only send this page back after it gets the frame.
@@ -195,6 +206,80 @@ static int handle_fault(struct fabric_coherence *c)
     return 0;
 }
 
+/* A page may only arrive where this host asked for it. */
+static bool expects(const struct fabric_coherence *c, uint32_t op, uint32_t page)
+{
+    return page < c->pages && c->location[page] == (op == READ_DATA ? WANT_READ : WANT_WRITE);
+}
+
+/* Act on a whole frame. A page frame was expected and its bytes are in place. */
+static int handle_frame(struct fabric_coherence *c, uint32_t op, uint32_t page)
+{
+    if (op == QUIET) {
+        if (page != 0 || c->peer_quiet)
+            return fail(EPROTO);
+        c->peer_quiet = true;
+    } else if (op == DONE) {
+        if (page != 0 || !c->local_quiet || !c->peer_quiet || c->peer_done)
+            return fail(EPROTO);
+        c->peer_done = true;
+    } else if (page >= c->pages) {
+        return fail(EPROTO);
+    } else if (op == GET_READ || op == GET_WRITE || op == UPGRADE) {
+        if (c->peer_quiet || (!c->read_sharing && op != GET_WRITE))
+            return fail(EPROTO);
+        bool competing = c->location[page] == UPGRADING;
+        if (op == UPGRADE) {
+            if (!competing && c->location[page] != SHARED)
+                return fail(EPROTO);
+            /* Both readers requested the writer lease. The peer drops its
+             * replica, grants primary, then requests primary's current bytes. */
+            if (competing && c->primary)
+                return 0;
+        } else if (c->location[page] != OWNED) {
+            return fail(EPROTO);
+        }
+        /* Drop old writable KVM stage-2 translations even when downgrading
+         * to a reader. Subsequent accesses must take the new permissions. */
+        if (madvise(c->guest + (size_t)page * c->page, c->page, MADV_DONTNEED))
+            return -1;
+        if (op == GET_READ) {
+            c->location[page] = SHARED;
+            ++c->stats.read_grants;
+            enqueue(c, READ_DATA, page);
+        } else if (op == GET_WRITE) {
+            c->location[page] = NO_COPY;
+            enqueue(c, DATA, page);
+        } else {
+            bool retry = competing && !c->local_quiet;
+            c->location[page] = retry ? WANT_WRITE : NO_COPY;
+            enqueue(c, GRANT, page);
+            if (retry) {
+                ++c->stats.requests;
+                enqueue(c, GET_WRITE, page);
+            }
+        }
+    } else if (carries_page(op)) {
+        bool reader = op == READ_DATA;
+        c->location[page] = reader ? SHARED : OWNED;
+        ++c->stats.pages_received;
+        if (!c->local_quiet && resume_page(c, page, reader))
+            return -1;
+    } else if (op == GRANT) {
+        if (c->location[page] != UPGRADING)
+            return fail(EPROTO);
+        struct uffdio_writeprotect wp = {
+            .range = {(uintptr_t)(c->guest + (size_t)page * c->page), c->page},
+        };
+        c->location[page] = OWNED;
+        if (!c->local_quiet && (ioctl(c->uffd, UFFDIO_WRITEPROTECT, &wp) || resume_page(c, page, false)))
+            return -1;
+    } else {
+        return fail(EPROTO);
+    }
+    return 0;
+}
+
 static int receive_frame(struct fabric_coherence *c)
 {
     const size_t hsize = sizeof(c->incoming);
@@ -220,76 +305,51 @@ static int receive_frame(struct fabric_coherence *c)
         return 0;
     uint32_t op = ntohl(c->incoming.op);
     page = ntohl(c->incoming.page);
-    if (op == QUIET) {
-        if (page != 0 || c->peer_quiet)
-            return fail(EPROTO);
-        c->peer_quiet = true;
-    } else if (op == DONE) {
-        if (page != 0 || !c->local_quiet || !c->peer_quiet || c->peer_done)
-            return fail(EPROTO);
-        c->peer_done = true;
-    } else if (page >= c->pages) {
-        return fail(EPROTO);
-    } else if (op == GET_READ || op == GET_WRITE || op == UPGRADE) {
-        if (c->peer_quiet || (!c->read_sharing && op != GET_WRITE))
-            return fail(EPROTO);
-        bool competing = c->location[page] == UPGRADING;
-        if (op == UPGRADE) {
-            if (!competing && c->location[page] != SHARED)
-                return fail(EPROTO);
-            /* Both readers requested the writer lease. The peer drops its
-             * replica, grants primary, then requests primary's current bytes. */
-            if (competing && c->primary) {
-                c->received = 0;
-                return 0;
-            }
-        } else if (c->location[page] != OWNED) {
-            return fail(EPROTO);
-        }
-        /* Drop old writable KVM stage-2 translations even when downgrading
-         * to a reader. Subsequent accesses must take the new permissions. */
-        if (madvise(c->guest + (size_t)page * c->page, c->page, MADV_DONTNEED))
-            return -1;
-        if (op == GET_READ) {
-            c->location[page] = SHARED;
-            ++c->stats.read_grants;
-            enqueue(c, READ_DATA, page);
-        } else if (op == GET_WRITE) {
-            c->location[page] = NO_COPY;
-            enqueue(c, DATA, page);
-        } else {
-            bool retry = competing && !c->local_quiet;
-            c->location[page] = retry ? WANT_WRITE : NO_COPY;
-            enqueue(c, GRANT, page);
-            if (retry) {
-                ++c->stats.requests;
-                enqueue(c, GET_WRITE, page);
-            }
-        }
-    } else if (op == DATA || op == READ_DATA) {
-        bool reader = op == READ_DATA;
-        if (c->location[page] != (reader ? WANT_READ : WANT_WRITE))
+    if (carries_page(op)) {
+        if (!expects(c, op, page))
             return fail(EPROTO);
         if (c->received < hsize + c->page)
             return 0;
-        c->location[page] = reader ? SHARED : OWNED;
-        ++c->stats.pages_received;
-        if (!c->local_quiet && resume_page(c, page, reader))
-            return -1;
-    } else if (op == GRANT) {
-        if (c->location[page] != UPGRADING)
-            return fail(EPROTO);
-        struct uffdio_writeprotect wp = {
-            .range = {(uintptr_t)(c->guest + (size_t)page * c->page), c->page},
-        };
-        c->location[page] = OWNED;
-        if (!c->local_quiet && (ioctl(c->uffd, UFFDIO_WRITEPROTECT, &wp) || resume_page(c, page, false)))
-            return -1;
-    } else {
-        return fail(EPROTO);
     }
+    if (handle_frame(c, op, page))
+        return -1;
     c->received = 0;
     return 0;
+}
+
+/* Returns whether the lane had a message. Its header is only trusted once the whole message is authentic. */
+static int receive_message(struct fabric_coherence *c)
+{
+    struct fabric_message message;
+    int got = fabric_lane_next(c->lane, &message);
+    if (got <= 0)
+        return got;
+    bool data = carries_page(message.op);
+    if (message.length != (data ? c->page : 0) || (data && !expects(c, message.op, message.page)))
+        return fail(EPROTO);
+    if (data && reserve_backing(c, message.page))
+        return -1;
+    if (fabric_lane_take(c->lane, data ? payload(c, message.page) : NULL) ||
+        handle_frame(c, message.op, message.page))
+        return -1;
+    return 1;
+}
+
+static bool exchange(struct fabric_coherence *c)
+{
+    bool progress = false;
+    int n;
+    while ((n = receive_message(c)) > 0)
+        progress = true;
+    if (n < 0)
+        fatal("KVM fabric ownership receive");
+    for (struct frame *sending; (sending = c->head); progress = true) {
+        if (send_frame(c))
+            fatal("KVM fabric ownership send");
+        if (c->head == sending)
+            break;
+    }
+    return progress;
 }
 
 static void *pager_loop(void *arg)
@@ -302,16 +362,28 @@ static void *pager_loop(void *arg)
             enqueue(c, DONE, 0);
             c->local_done = true;
         }
+        bool busy = false;
+        if (c->lane && !(busy = exchange(c))) {
+            /* Look again after arming, because an earlier completion raises no event. */
+            if (fabric_lane_arm(c->lane))
+                fatal("KVM fabric completion event");
+            busy = exchange(c);
+        }
         struct pollfd wait[] = {
-            {c->stream, (short)((c->peer_done ? 0 : POLLIN) | (c->head ? POLLOUT : 0)), 0},
+            {c->lane ? -1 : c->stream, (short)((c->peer_done ? 0 : POLLIN) | (c->head ? POLLOUT : 0)), 0},
             {c->local_quiet ? -1 : c->uffd, POLLIN, 0},
             {c->local_quiet ? -1 : c->stop, POLLIN, 0},
+            {c->lane ? fabric_lane_fd(c->lane) : -1, POLLIN, 0},
+            {c->lane ? c->stream : -1, POLLRDHUP, 0},
         };
-        if (poll(wait, 3, -1) < 0) {
+        if (poll(wait, 5, busy ? 0 : -1) < 0) {
             if (errno == EINTR)
                 continue;
             fatal("KVM fabric poll");
         }
+        /* An idle queue pair does not notice that the peer has gone. */
+        if (wait[4].revents)
+            fatal("KVM fabric peer closed");
         if (!c->peer_done && (wait[0].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
             if (receive_frame(c))
                 fatal("KVM fabric ownership receive");
@@ -327,12 +399,14 @@ static void *pager_loop(void *arg)
         if (c->head && (wait[0].revents & (POLLHUP | POLLERR | POLLNVAL)))
             fatal("KVM fabric ownership stream closed while sending");
     }
+    if (c->lane && fabric_lane_finish(c->lane))
+        fatal("KVM fabric finish");
     return NULL;
 }
 
 static int hello(struct fabric_coherence *c, bool primary)
 {
-    uint64_t local[] = {htobe64(UINT64_C(0x4b564d44534d0006)), htobe64(c->gpa),
+    uint64_t local[] = {htobe64(UINT64_C(0x4b564d44534d0007)), htobe64(c->gpa),
         htobe64(c->bytes), htobe64(c->page), htobe64(primary), htobe64(c->read_sharing),
         htobe64(c->primary_bytes)};
     uint64_t other[sizeof(local) / sizeof(local[0])];
@@ -387,6 +461,7 @@ static int cleanup(struct fabric_coherence *c)
         if (ioctl(c->vm, KVM_SET_USER_MEMORY_REGION, &slot) < 0)
             return -1;
     }
+    fabric_lane_close(c->lane);
     if (c->uffd >= 0) close(c->uffd);
     if (c->guest != MAP_FAILED) munmap(c->guest, c->bytes);
     if (c->alias != MAP_FAILED) munmap(c->alias, c->bytes);
@@ -484,7 +559,7 @@ int fabric_coherence_open(struct fabric_coherence **out, int vm, uint32_t slot,
     if (ioctl(vm, KVM_SET_USER_MEMORY_REGION, &region))
         goto error;
     c->registered = true;
-    if (hello(c, primary))
+    if (hello(c, primary) || fabric_lane_open(&c->lane, c->stream, c->page))
         goto error;
     fprintf(stderr, "KVM fabric RAM: %zu-byte pages, %s\n",
             c->page, c->read_sharing ? "shared readers" : "exclusive ownership");
@@ -501,6 +576,11 @@ error:
         shutdown(c->stream, SHUT_RDWR);
     cleanup(c);
     return fail(saved);
+}
+
+bool fabric_coherence_rocev2(const struct fabric_coherence *c)
+{
+    return c->lane != NULL;
 }
 
 void *fabric_coherence_ram(struct fabric_coherence *c)
