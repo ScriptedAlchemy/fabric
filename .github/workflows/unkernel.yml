@@ -231,7 +231,8 @@ jobs:
 
   mac-helper:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}
-    runs-on: fabric-macos-arm64
+    # Only the Mac that runs the service has the second label, because signed previews ship main's build.
+    runs-on: ${{ github.event_name == 'pull_request' && 'fabric-macos-arm64' || 'fabric-macos-arm64-main' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

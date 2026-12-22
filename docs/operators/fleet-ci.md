@@ -18,7 +18,7 @@ The [workflow](../../.github/workflows/unkernel.yml) sends every job to a Fabric
 | ARM64 smoke | `fabric-live-arm64` |
 | Linux helpers | `fabric-live-arm64` |
 | Cache lookup (`route`), and restoring the kernel and images | `fabric-live-arm64` |
-| macOS helper | `fabric-macos-arm64` |
+| macOS helper | `fabric-macos-arm64`, or `fabric-macos-arm64-main` for `main` |
 
 Two kinds of work still use GitHub's runners:
 
@@ -109,15 +109,15 @@ Install Xcode, and Node.js 26, the GitHub CLI and `zstd` with Homebrew. Sign in 
 node scripts/fleet-ci/mac-runner.mjs install
 ```
 
-This verifies the pinned Actions runner, Node.js and Go, adds the archives of the Go modules, copies it with the service files to `~/.local/share/fabric-ci-mac`, and starts the `com.fabric.ci-mac` LaunchAgent. Before it touches a running service, the install starts one trial runner with the new files under a label no workflow uses. If that runner does not reach "Listening for Jobs" within a minute, the install fails and the old service keeps running. Run it again to update the service, when no job is running, because it restarts the runners on this Mac. `mac-runner.mjs check` runs only the trial. The agent keeps three single-use runners registered by default, so three jobs can run at once. Each has its own directory under `/Users/Shared/fabric-ci-mac`, which the agent deletes after the job. While GitHub reports any of them online, the repository variable `FABRIC_MAC_RUNNER` holds its label. The agent deletes the variable when it stops or loses them all, and new runs then use hosted runners. If the Mac loses power or its network, delete the variable yourself. Further jobs queue for the next free runner.
+This verifies the pinned Actions runner, Node.js and Go, adds the archives of the Go modules, copies it with the service files to `~/.local/share/fabric-ci-mac`, and starts the `com.fabric.ci-mac` LaunchAgent. Before it touches a running service, the install starts one trial runner with the new files under a label no workflow uses. If that runner does not reach "Listening for Jobs" within a minute, the install fails and the old service keeps running. Run it again to update the service, when no job is running, because it restarts the runners on this Mac. `mac-runner.mjs check` runs only the trial. The agent keeps three single-use runners registered by default, so three jobs can run at once. Each has its own directory under `/Users/Shared/fabric-ci-mac`, which the agent deletes after the job. Further jobs wait for the next free runner, or until the Mac is back.
 
-The same agent can run jobs on other Macs that accept its SSH key without a prompt. Each needs Xcode and `zstd` from Homebrew, and no GitHub login or service of its own. Give the number of jobs on this Mac, then on each other one:
+The same agent can run pull request jobs on other Macs that accept its SSH key without a prompt. Each needs Xcode and `zstd` from Homebrew, and no GitHub login or service of its own. Give the number of jobs on this Mac, then on each other one:
 
 ```sh
 node scripts/fleet-ci/mac-runner.mjs install 1 other-mac=3
 ```
 
-A later `install` without counts keeps them. The install copies the runner to each Mac over SSH and requires a trial runner there to listen, so it fails if one is unreachable. For each job, the agent sends that Mac one single-use registration. A Mac on battery takes no new job. An idle runner there stops when the Mac switches to battery or has not heard from the agent for a minute. A running job finishes in both cases, and the Mac does not go to sleep from idleness meanwhile. Closing a laptop's lid can still put it to sleep during a job. Keep at least one job on a Mac that is always awake, so that a queued job always has a runner to wait for.
+A later `install` without counts keeps them. The install copies the runner to each Mac over SSH and requires a trial runner there to listen, so it fails if one is unreachable. For each job, the agent sends that Mac one single-use registration. A Mac on battery takes no new job. An idle runner there stops when the Mac switches to battery or has not heard from the agent for a minute. A running job finishes in both cases, and the Mac does not go to sleep from idleness meanwhile. Closing a laptop's lid can still put it to sleep during a job. Only this Mac builds `main`, whose helper goes into the signed previews, so an install keeps at least one job here.
 
 The [job hook](../../scripts/fleet-ci/hook.mjs) accepts only the `mac-helper` job, and `route` from older branches, of `main` and same-repository pull requests. A [sandbox profile](../../scripts/fleet-ci/mac-runner.sb) limits writes to the job directory. It blocks the owner's home directory, other volumes, the keychain, local services and other processes, including the other jobs: a job cannot read their files, arguments or environment, or signal them. The job runs as the same macOS user and can reach the local network, so this boundary is weaker than a guest's. Give branch write access only to people you would let run code on that Mac.
 

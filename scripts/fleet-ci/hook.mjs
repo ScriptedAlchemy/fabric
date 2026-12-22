@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 function fleetJobRefusal(env, event, policy) {
   const repository = env.GITHUB_REPOSITORY;
-  const mac = policy === "fabric-mac";
+  const mac = policy === "fabric-mac" || policy === "fabric-mac-main";
   if (policy !== "fabric" && !mac) {
     const ref = env.GITHUB_REF;
     const workflow = env.GITHUB_WORKFLOW_REF;
@@ -20,6 +20,7 @@ function fleetJobRefusal(env, event, policy) {
   if (mac && !["route", "mac-helper"].includes(env.GITHUB_JOB)) {
     return "the Mac runner accepts only the route and mac-helper jobs";
   }
+  if (policy === "fabric-mac" && env.GITHUB_EVENT_NAME !== "pull_request") return "this Mac accepts only pull requests";
   switch (env.GITHUB_EVENT_NAME) {
     case "push":
     case "workflow_dispatch":

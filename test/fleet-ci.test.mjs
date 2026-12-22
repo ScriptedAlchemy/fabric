@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
-import { advertiser, buildTemplate, parseSlots, prepareJob, retireReason, serveSlots, slotHosts, startService, tools, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
+import { buildTemplate, parseSlots, prepareJob, retireReason, serveSlots, slotHosts, startService, tools, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
 import { downloadGoModules } from "../scripts/go-download.mjs";
 import { lockedPackages, lockOf } from "../scripts/fleet-ci/npm-cache.mjs";
 import { kernelRunner } from "../scripts/fleet-ci/routing.mjs";
@@ -135,9 +135,10 @@ mkdir -p "$GOMODCACHE/cache/download" "$GOMODCACHE/unpacked" && for kind in zip 
   assert.deepEqual(globSync("**/*", { cwd: modules }).filter(path => /\./.test(path)).sort(), ["agent", "bazel", "network"].map(name => `cache/download/${name}.zip`));
   assert.equal(existsSync(join(modules, "unpacked")), false);
   // A job's copy already has a home, with the modules in it.
-  prepareJob(runner);
+  prepareJob(runner, "fabric-mac");
   assert.equal(globSync("**/*.zip", { cwd: modules }).length, 3);
   for (const path of ["tmp", "hook.mjs", "mac-job-started.sh", "policy"]) assert.ok(existsSync(join(runner, path)), path);
+  assert.equal(readFileSync(join(runner, "policy"), "utf8"), "fabric-mac\n");
 });
 
 test("every CI job fetches its Go modules with retries before a step can need them", () => {
@@ -270,7 +271,7 @@ test("a dedicated listener admits only its baked manual workflow, repository, br
 });
 
 test("the Mac runner hook admits only the route and helper jobs of main and same-repository pull requests", t => {
-  const run = runnerHook(t, "fabric-mac");
+  const run = runnerHook(t, "fabric-mac-main");
   const helper = { GITHUB_JOB: "mac-helper" };
   run("pull_request", pullRequest(repository), helper);
   run("pull_request", pullRequest(repository), { GITHUB_JOB: "route" });
@@ -284,11 +285,19 @@ test("the Mac runner hook admits only the route and helper jobs of main and same
     /not this repository's unkernel.yml/);
 });
 
+test("another Mac's hook admits pull requests and never main", t => {
+  const run = runnerHook(t, "fabric-mac");
+  const helper = { GITHUB_JOB: "mac-helper" };
+  run("pull_request", pullRequest(repository), helper);
+  run("pull_request", pullRequest("fork/fabric"), helper, /never reach the fleet/);
+  for (const name of ["push", "workflow_dispatch"]) run(name, {}, { ...helper, GITHUB_REF: "refs/heads/main" }, /only pull requests/);
+});
+
 test("every job names a Fabric runner, except builds that need Docker and the preview, and a fork starts none", () => {
   const jobs = Object.fromEntries(workflow.split("\njobs:\n")[1].split(/\n(?=  [a-z-]+:\n)/).map(job => [job.match(/^ *([a-z-]+):\n/m)[1], job]));
   const field = (job, name) => jobs[job].match(new RegExp(`^    ${name}: (.+)$`, "m"))?.[1];
   assert.deepEqual(Object.fromEntries(Object.keys(jobs).map(job => [job, field(job, "runs-on")])), {
-    route: armLabel, checks: x64Label, fleet: armLabel, "linux-helpers": armLabel, "mac-helper": "fabric-macos-arm64",
+    route: armLabel, checks: x64Label, fleet: armLabel, "linux-helpers": armLabel, "mac-helper": "${{ github.event_name == 'pull_request' && 'fabric-macos-arm64' || 'fabric-macos-arm64-main' }}",
     kernel: "${{ needs.route.outputs.kernel }}",
     smoke: `\${{ matrix.arch == 'x64' && '${x64Label}' || '${armLabel}' }}`,
     image: `\${{ needs.route.outputs[matrix.variant] == 'true' && '${armLabel}' || matrix.runner }}`,
@@ -346,29 +355,6 @@ test("Mac CI jobs that run at once cannot read, signal or inspect each other or 
   }
 });
 
-test("the Mac runner stays advertised while any slot is online, and updates apply in order", async () => {
-  const calls = [];
-  const gates = [];
-  const advertise = advertiser(online => { calls.push(online); const gate = Promise.withResolvers(); gates.push(gate); return gate.promise; });
-  const first = advertise(0, true);
-  const second = advertise(1, true);
-  const third = advertise(0, false);
-  await setImmediate();
-  assert.deepEqual(calls, [true]);
-  gates[0].resolve();
-  await Promise.all([first, second, third]);
-  assert.deepEqual(calls, [true]);
-  const last = advertise(1, false);
-  await setImmediate();
-  gates[1].reject(new Error("GitHub is down"));
-  await assert.rejects(last, /GitHub is down/);
-  const retried = advertise(2, false);
-  await setImmediate();
-  gates[2].resolve();
-  await retried;
-  assert.deepEqual(calls, [true, false, false]);
-});
-
 test("a Mac install outlasts the old service's shutdown, and reports a service that never starts", async () => {
   let attempts = 0, waited = 0;
   const pause = async milliseconds => { waited += milliseconds; };
@@ -392,18 +378,14 @@ test("a stuck Mac job and a failing one leave the other slots serving", async t 
   t.mock.method(console, "error", () => {});
   const stop = new AbortController();
   const stuck = Promise.withResolvers();
-  const updates = [];
   let started = 0, served = 0;
-  await serveSlots(3, async advertise => {
+  await serveSlots(3, async () => {
     const job = started++;
     if (job === 0) return stuck.promise;
     if (job === 1) throw new Error("registration failed");
-    await advertise(true);
     if (++served === 5) { stop.abort(); stuck.resolve(); }
-  }, async (slot, up) => { updates.push([slot, up]); }, stop.signal, 1);
+  }, stop.signal, 1);
   assert.ok(served >= 5);
-  assert.deepEqual(updates.find(([, up]) => !up), [1, false]);
-  assert.deepEqual(updates.slice(-3).sort(), [[0, false], [1, false], [2, false]]);
 });
 
 test("Linux CI runs in a fresh guest and no Linux job waits for the macOS helper", () => {
@@ -709,7 +691,8 @@ test("the PR image check accepts each production variant and rejects damaged or 
 
 test("install's counts name the Mac that serves each slot", () => {
   assert.deepEqual(slotHosts(parseSlots(["1", "other-mac=2"])), [undefined, "other-mac", "other-mac"]);
-  assert.deepEqual(slotHosts(parseSlots(["0", "a=1", "b.local=1"])), ["a", "b.local"]);
+  assert.deepEqual(slotHosts(parseSlots(["1", "a=1", "b.local=0"])), [undefined, "a"]);
+  assert.throws(() => parseSlots(["0", "a=1"]), /at least one job on this Mac/);
   for (const counts of [["x"], ["10"], ["1", "other-mac"], ["1", "-oProxyCommand=1"], ["1", "a b=1"]]) assert.throws(() => parseSlots(counts), /Expected a number|not an SSH host name/);
 });
 
