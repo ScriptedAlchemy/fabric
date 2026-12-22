@@ -126,6 +126,15 @@ export interface JobMembership {
   authorize(peer: ProviderId | undefined, token: string, scope: JobScope): ProviderId | Promise<ProviderId>;
 }
 
+/** What a provider's jobs hold of its machine. */
+export interface HeldResources {
+  readonly jobs: number;
+  readonly cpus: number;
+  readonly memoryMiB: number;
+  /** Declared guest memory that is not resident yet, so the host still counts it as available. */
+  readonly growthMiB: number;
+}
+
 export interface JobServerOptions {
   membership: JobMembership;
   providerId: string;
@@ -134,6 +143,8 @@ export interface JobServerOptions {
   limits?: Partial<ProviderLimits>;
   /** Cores the host measured idle over its recent past. Without it, guests share only unreserved cores. */
   idleCores?: () => number;
+  /** What older builds of this provider still hold while they finish their jobs. */
+  heldElsewhere?: () => HeldResources;
   protectedMemoryMiB?: () => { current: number; peak: number };
   admissionLog?: (message: string) => void;
   readAvailableMemoryMiB?: () => number | undefined;
@@ -378,7 +389,8 @@ export function wasmUnsupported(job: { readonly memoryMiB?: number | undefined; 
 /** Serve the provider's TLS routes and its peer job calls, authenticated by enrolled membership. */
 export function createJobServer({ membership, providerId, startGuest, limits, tls, log = () => {},
   host = {}, workspaceStream, guestBackends, allowGuestNetwork, nativeDirectNetwork, nativeDirectNetworkReason,
-  files, roots, workDisks, readAvailableMemoryMiB, idleCores, protectedMemoryMiB, admissionLog, connectSpanPeer }: JobServerOptions) {
+  files, roots, workDisks, readAvailableMemoryMiB, idleCores, protectedMemoryMiB, admissionLog, connectSpanPeer,
+  heldElsewhere = () => ({ jobs: 0, cpus: 0, memoryMiB: 0, growthMiB: 0 }) }: JobServerOptions) {
   if (!membership || !tls) throw new TypeError("A provider needs enrolled membership and TLS");
   const identity = parseProviderId(providerId);
   if (!identity.ok) throw new TypeError(`Invalid provider identity: ${identity.error.message}`);
@@ -409,7 +421,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   const usableCores = Math.min(host.cores ?? cpuBudget, cpuBudget);
   const maxJobCpus = Math.min(maxGuestCpus, usableCores);
   let closing = false;
-  const busy = () => closing || active.size >= config.concurrency;
+  const usedSlots = () => active.size + heldElsewhere().jobs;
+  const busy = () => closing || usedSlots() >= config.concurrency;
   /**
    * Unreserved cores, or the cores measured idle when guests leave more of their reservation unused.
    * Reservations never pass `cpuOvercommit` times the cores, and a new guest counts in full until its
@@ -417,7 +430,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
    */
   function freeCores() {
     if (busy()) return 0;
-    let reserved = 0, starting = 0;
+    let reserved = heldElsewhere().cpus, starting = 0;
     for (const { cpus, admittedAt } of active.values()) {
       reserved += cpus;
       if (performance.now() - admittedAt < cpuSettleMs) starting += cpus;
@@ -425,11 +438,12 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     const idle = Math.min(idleCores?.() ?? 0, usableCores) - starting;
     return Math.max(0, usableCores - reserved, Math.min(cpuOvercommit * usableCores - reserved, idle));
   }
-  const reservedMemoryMiB = () => [...active.values()].reduce((sum, slot) => sum + slot.memoryMiB, 0);
+  const ownMemoryMiB = () => [...active.values()].reduce((sum, slot) => sum + slot.memoryMiB, 0);
+  const reservedMemoryMiB = () => ownMemoryMiB() + heldElsewhere().memoryMiB;
   const hostLimit = hostMemoryLimitMiB();
   const remainingBudget = () => closing ? 0 : Math.max(0, config.memoryBudgetMiB! - reservedMemoryMiB());
 
-  function liveMemory() {
+  function ownGrowthMiB() {
     // Only credit resident pages against a fresh availability sample. An unknown
     // footprint keeps the entire reservation, including after the guest boots.
     let growthMiB = roots?.pinnedMiB() ?? 0;
@@ -437,6 +451,15 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       const resident = slot.residentMiB?.() ?? 0;
       growthMiB += Math.max(0, slot.memoryMiB - resident);
     }
+    return growthMiB;
+  }
+
+  function held(): HeldResources {
+    return { jobs: active.size, cpus: [...active.values()].reduce((sum, slot) => sum + slot.cpus, 0), memoryMiB: ownMemoryMiB(), growthMiB: ownGrowthMiB() };
+  }
+
+  function liveMemory() {
+    let growthMiB = ownGrowthMiB() + heldElsewhere().growthMiB;
     const availableMiB = (readAvailableMemoryMiB ?? readHostAvailableMemoryMiB)();
     const gpu = protectedMemoryMiB?.();
     let headroomMiB = availableMiB !== undefined && Number.isSafeInteger(availableMiB) ? availableMiB : 0;
@@ -842,6 +865,6 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       controller.abort(new DOMException("Provider is shutting down", "AbortError"));
     }
   };
-  return Object.assign(server, { active, cancelJobs, handlePeer, freeCores, memoryOffer, freeMemoryMiB, freeGuestBudgetMiB, reservedMemoryMiB,
-    freeSlots: () => closing ? 0 : config.concurrency - active.size });
+  return Object.assign(server, { active, cancelJobs, handlePeer, freeCores, memoryOffer, freeMemoryMiB, freeGuestBudgetMiB, reservedMemoryMiB, held,
+    freeSlots: () => closing ? 0 : Math.max(0, config.concurrency - usedSlots()) });
 }
