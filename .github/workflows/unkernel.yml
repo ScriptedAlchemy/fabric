@@ -24,6 +24,10 @@ jobs:
   # A same-repository PR reaches Fabric's runners without first waiting for a hosted one.
   route:
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FABRIC_MAC_RUNNER || 'ubuntu-26.04' }}
+    permissions:
+      contents: read
+      # Routing counts the jobs that already wait for a Fabric runner.
+      actions: read
     environment:
       name: fabric-ci-routing
       deployment: false
@@ -79,7 +83,8 @@ jobs:
           LARGE_PAGES_READY: ${{ steps.large.outputs.hit }}
           X64_READY: ${{ steps.x64.outputs.hit }}
           FABRIC_RUNNERS: ${{ vars.FABRIC_RUNNER_CAPACITY }}
-          FABRIC_QUEUE: ${{ vars.FABRIC_RUNNER_QUEUE }}
+          FABRIC_PLACES: ${{ vars.FABRIC_RUNNER_PLACES }}
+          GITHUB_TOKEN: ${{ github.token }}
           INTERNAL_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
           MAIN_FLEET: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
         run: node scripts/fleet-ci/routing.mjs
@@ -170,6 +175,10 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ${{ needs.route.outputs.kernel || 'ubuntu-26.04-arm' }}
     timeout-minutes: ${{ startsWith(needs.route.outputs.kernel, 'fabric-jit-') && 35 || 360 }}
+    permissions:
+      contents: read
+      # Routing counts the jobs that already wait for a Fabric runner.
+      actions: read
     environment:
       name: fabric-ci-routing
       deployment: false
@@ -246,7 +255,8 @@ jobs:
         if: ${{ !cancelled() && steps.upload.outcome == 'success' }}
         env:
           FABRIC_RUNNERS: ${{ vars.FABRIC_RUNNER_CAPACITY }}
-          FABRIC_QUEUE: ${{ vars.FABRIC_RUNNER_QUEUE }}
+          FABRIC_PLACES: ${{ vars.FABRIC_RUNNER_PLACES }}
+          GITHUB_TOKEN: ${{ github.token }}
           INTERNAL_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
         run: node scripts/fleet-ci/routing.mjs --smoke
 

@@ -18,14 +18,38 @@ function counts(snapshot, now) {
   return valid ? { ...free } : {};
 }
 
-/** Takes a free slot first. With none, a job may queue behind the CI jobs the fleet runs now. */
-export function chooseRunners(snapshot, { internal, main, smoke = false, queue }, now) {
-  const places = [counts(snapshot, now), counts(queue, now)];
-  function take(...labels) {
-    for (const left of places) {
-      const label = labels.find(name => left[name] > 0);
-      if (label) { left[label]--; return label; }
+// The most jobs one run sends to one pool before its kernel job routes the smoke tests.
+const runShare = 4;
+
+/**
+ * The places other runs have already used in each pool. Runs that route at the same moment read the same
+ * snapshot, so a run also leaves room for every earlier one whose jobs GitHub does not list yet.
+ */
+export function placesTaken(runs, self) {
+  const taken = { [armLabel]: 0, [x64Label]: 0 };
+  for (const { id, jobs } of runs) {
+    const routing = id < self && !jobs.some(job => job.name === "checks");
+    for (const label of Object.keys(taken)) {
+      taken[label] += routing ? runShare : jobs.filter(job => job.status === "queued" && job.labels.includes(label)).length;
     }
+  }
+  return taken;
+}
+
+/**
+ * Takes a free slot first. With none, a job may wait for one of the pool's other places, but only when
+ * `taken` says how many of those are left: a job cannot move to a hosted runner once it waits here.
+ */
+export function chooseRunners(snapshot, { internal, main, smoke = false, places, taken }, now) {
+  const free = counts(snapshot, now);
+  const total = taken ? counts(places, now) : {};
+  const left = {};
+  for (const label of [armLabel, x64Label]) left[label] = label in total ? total[label] - taken[label] : free[label] ?? 0;
+  function take(...labels) {
+    const open = labels.filter(name => left[name] > 0);
+    const label = open.find(name => free[name] > 0) ?? open[0];
+    if (label) { left[label]--; free[label]--; }
+    return label;
   }
   if (smoke) {
     return {
@@ -47,11 +71,33 @@ export function kernelRunner(routes, { wasm, arm, largePages, x64 }) {
   return routes.warmKernel;
 }
 
+/** Every unfinished run of this workflow with its jobs, this run included. */
+async function otherRuns({ GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_TOKEN }) {
+  const signal = AbortSignal.timeout(45_000);
+  async function get(path, retries = 2) {
+    try {
+      const response = await fetch(`${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/${path}`,
+        { signal, headers: { authorization: `Bearer ${GITHUB_TOKEN}`, accept: "application/vnd.github+json" } });
+      if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
+      return await response.json();
+    } catch (error) {
+      if (!retries || signal.aborted) throw error;
+      return get(path, retries - 1);
+    }
+  }
+  const lists = await Promise.all(["queued", "in_progress"].map(status => get(`workflows/unkernel.yml/runs?status=${status}&per_page=100`)));
+  const ids = new Set(lists.flatMap(list => list.workflow_runs.map(run => run.id)));
+  return Promise.all([...ids].map(async id => ({ id, jobs: (await get(`runs/${id}/jobs?per_page=100`)).jobs })));
+}
+
 if (import.meta.main) {
   const env = process.env;
   const smoke = process.argv[2] === "--smoke";
   const { warmKernel, ...outputs } = chooseRunners(env.FABRIC_RUNNERS, {
-    internal: env.INTERNAL_PR === "true", main: env.MAIN_FLEET === "true", smoke, queue: env.FABRIC_QUEUE,
+    internal: env.INTERNAL_PR === "true", main: env.MAIN_FLEET === "true", smoke, places: env.FABRIC_PLACES,
+    taken: await otherRuns(env).then(runs => placesTaken(runs, Number(env.GITHUB_RUN_ID)), error => {
+      console.log(`Using free slots only. Could not count waiting jobs: ${error.message}`);
+    }),
   }, Date.now());
   if (!smoke) outputs.kernel = kernelRunner({ warmKernel }, {
     wasm: env.WASM_READY === "true", arm: env.ARM_READY === "true",
