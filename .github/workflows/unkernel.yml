@@ -79,6 +79,7 @@ jobs:
           LARGE_PAGES_READY: ${{ steps.large.outputs.hit }}
           X64_READY: ${{ steps.x64.outputs.hit }}
           FABRIC_RUNNERS: ${{ vars.FABRIC_RUNNER_CAPACITY }}
+          FABRIC_QUEUE: ${{ vars.FABRIC_RUNNER_QUEUE }}
           INTERNAL_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
           MAIN_FLEET: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
         run: node scripts/fleet-ci/routing.mjs
@@ -245,6 +246,7 @@ jobs:
         if: ${{ !cancelled() && steps.upload.outcome == 'success' }}
         env:
           FABRIC_RUNNERS: ${{ vars.FABRIC_RUNNER_CAPACITY }}
+          FABRIC_QUEUE: ${{ vars.FABRIC_RUNNER_QUEUE }}
           INTERNAL_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
         run: node scripts/fleet-ci/routing.mjs --smoke
 
