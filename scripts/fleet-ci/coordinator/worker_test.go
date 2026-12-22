@@ -226,3 +226,56 @@ func TestWorkerRetiresMatchingRegistrationOnConfirmedExitOrInvalidEnvelope(t *te
 		})
 	}
 }
+
+func TestLostGuestFreesItsSlotAfterTwoMinutes(t *testing.T) {
+	p := testPool()
+	start := time.Unix(1_800_000_000, 0).UTC()
+	lost := fabricJob{ID: fabricTestID, State: "lost", Finished: start.UnixMilli()}
+	for _, tc := range []struct {
+		name  string
+		job   fabricJob
+		after time.Duration
+		freed bool
+	}{
+		{"lost, session may still be open", lost, lostGuestGone - time.Second, false},
+		{"lost, guest gone", lost, lostGuestGone, true},
+		{"killed by its provider", fabricJob{ID: fabricTestID, State: "killed", Finished: start.UnixMilli()}, 0, true},
+		{"lost without a finish time", fabricJob{ID: fabricTestID, State: "lost"}, time.Hour, false},
+		{"unknown outcome", fabricJob{ID: fabricTestID, State: "unknown", Finished: start.UnixMilli()}, time.Hour, false},
+		{"no Fabric record", fabricJob{}, time.Hour, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "arm64-1.json")
+			m := marker{Name: p.label + "-aaaaaaaaaaaaaaaaaaaaaaaa", Phase: "dispatch", FabricID: fabricTestID, SetID: p.setID, RunnerID: 7, At: start}
+			if err := writePrivate(path, m); err != nil {
+				t.Fatal(err)
+			}
+			now := start.Add(tc.after)
+
+			f := newFakeScaleSet(p)
+			f.now, f.inspect = now, tc.job
+			f.units["arm64-1"] = unit{changed: 1}
+			slots, err := f.scaler(p, dir).slots(t.Context())
+			if err != nil || slots[0].occupied == tc.freed {
+				t.Fatalf("coordinator slot %+v, error %v, want freed %v", slots[0], err, tc.freed)
+			}
+
+			api := &fakeRunnerAPI{lookup: &scaleset.RunnerReference{ID: 7, Name: m.Name, RunnerScaleSetID: p.setID},
+				beforeMint: func(*scaleset.RunnerScaleSetJitRunnerSetting, int) {}}
+			launches := 0
+			rt := workerRuntime{now: func() time.Time { return now }, inspect: func(context.Context, string) fabricJob { return tc.job },
+				launch: func(_ context.Context, _ pool, _ []byte, register func(string) error) (settlement, error) {
+					launches++
+					if len(api.removed) != 0 {
+						t.Fatal("removed a registration GitHub may still use")
+					}
+					zero := 0
+					return settlement{state: "succeeded", exitCode: &zero}, register(fabricTestID)
+				}}
+			if err := rt.run(t.Context(), api, p, path); (err == nil) != tc.freed || (launches == 1) != tc.freed {
+				t.Fatalf("worker launched %d times, error %v, want freed %v", launches, err, tc.freed)
+			}
+		})
+	}
+}

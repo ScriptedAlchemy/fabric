@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import type { ParseArgsOptionsConfig } from "node:util";
 import { membershipName, membershipProviderId } from "@fabric/contract/membership";
 import { providerMemoryBudget } from "@fabric/provider/memory-budget";
+import { defaultConnectionRate } from "@fabric/guest/connection-gate";
 import { defaultWorkDiskMiB, parseWorkDiskMiB } from "@fabric/guest/work-disk";
 import { duration } from "./usage.ts";
 
@@ -25,6 +26,7 @@ export const providerFlagOptions = {
   "max-jobs": { type: "string" },
   "work-disk-mib": { type: "string" },
   "allow-guest-network": { type: "boolean" },
+  "guest-connection-rate": { type: "string" },
   "activity-viewer": { type: "string", multiple: true },
 } satisfies ParseArgsOptionsConfig;
 
@@ -56,6 +58,10 @@ export function parseProviderOptions(command: "up" | "join", args: readonly stri
     throw new Error("--memory-floor-mib must be a non-negative integer");
   }
   const workDiskMiB = values["work-disk-mib"] === undefined ? defaultWorkDiskMiB() : parseWorkDiskMiB(values["work-disk-mib"], "--work-disk-mib");
+  const connectionRate = Number(values["guest-connection-rate"] ?? defaultConnectionRate);
+  if (!Number.isSafeInteger(connectionRate) || connectionRate < 1 || connectionRate > 10_000) {
+    throw new Error("--guest-connection-rate must be an integer from 1 to 10000");
+  }
   if ((command === "up" && values["invite-file"] !== undefined) || (command === "join" && values["fabric-name"] !== undefined)) {
     throw new Error("Use an invite to choose the fabric when joining");
   }
@@ -73,5 +79,5 @@ export function parseProviderOptions(command: "up" | "join", args: readonly stri
     try { return membershipProviderId(id); }
     catch { throw new Error("--activity-viewer requires a provider ID from fabric ls"); }
   }));
-  return { values, maxSeconds: runtimeMs / 1000, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, name, workspaces, activityViewers };
+  return { values, maxSeconds: runtimeMs / 1000, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, connectionRate, name, workspaces, activityViewers };
 }

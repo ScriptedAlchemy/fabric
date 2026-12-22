@@ -1,5 +1,5 @@
 name: Check a native guest image
-description: Look up a PR build input, or restore, build and publish it.
+description: Look up a guest image in the cache, or restore or build it and check it.
 inputs:
   variant:
     description: Native image variant
@@ -43,11 +43,3 @@ runs:
       with:
         key: ${{ steps.cache.outputs.cache-primary-key }}
         path: native-assets/images/${{ inputs.variant }}
-    - if: inputs.lookup != 'true'
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-      with:
-        name: native-image-${{ inputs.variant }}
-        # The first wildcard keeps images/<variant>/ in each downloaded archive.
-        path: native-assets/*/${{ inputs.variant }}/*
-        if-no-files-found: error
-        retention-days: 1

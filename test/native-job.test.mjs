@@ -490,7 +490,7 @@ test("only direct jobs request networking, with DHCP confined to QEMU", () => {
   const direct = { ...image, network: "direct" };
   const qemuDirect = qemuJobArguments("arm64", direct), vzDirect = vzJobArguments(direct);
   assert.deepEqual(qemuDirect.filter(arg => arg === "-nic"), ["-nic"]);
-  assert.equal(option(qemuDirect, "-nic"), "user,model=virtio-net-pci");
+  assert.equal(option(qemuDirect, "-nic"), "user,id=net,model=virtio-net-pci");
   assert.equal(option(qemuDirect, "-global"), "virtio-net-pci.romfile=");
   assert.ok(!qemu.includes("-global"));
   assert.ok(!qemuDirect.some(arg => arg.includes("hostfwd")));
@@ -542,12 +542,12 @@ test("QEMU probe arguments distinguish isolated and direct support and probe use
   for (const arch of ["arm64", "x64"]) {
     const isolated = qemuProbeArguments(arch, false), direct = qemuProbeArguments(arch, true);
     assert.equal(option(isolated, "-nic"), "none");
-    assert.equal(option(direct, "-nic"), "user,model=virtio-net-pci");
+    assert.equal(option(direct, "-nic"), "user,id=net,model=virtio-net-pci");
     assert.equal(option(direct, "-global"), "virtio-net-pci.romfile=");
     assert.ok(!isolated.includes("-global"));
     assert.equal(option(isolated, "-machine"), arch === "arm64" ? "virt,gic-version=host" : "q35");
     assert.equal(option(isolated, "-qmp"), "stdio");
-    assert.ok(isolated.includes("-S") && !isolated.includes("user,model=virtio-net-pci"));
+    assert.ok(isolated.includes("-S") && !isolated.includes("user,id=net,model=virtio-net-pci"));
   }
   const directory = await mkdtemp(join(tmpdir(), "native-job-qemu-probe-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -559,7 +559,7 @@ test("QEMU probe arguments distinguish isolated and direct support and probe use
       : `for arg in "$@"; do printf '%s\\n' "$arg"; done >> ${JSON.stringify(log)}
 printf -- '---\\n' >> ${JSON.stringify(log)}
 case " $* " in
-  *" -nic user,model=virtio-net-pci "*)
+  *" -nic user,id=net,model=virtio-net-pci "*)
     ${mode === "no-user" ? 'echo "qemu: user networking is unavailable" >&2; exit 1' : ":"} ;;
 esac
 cat >/dev/null
@@ -574,25 +574,25 @@ exit 0
     .map(block => block.trimEnd().split("\n"));
   let calls = await logged();
   assert.equal(calls.length, 1);
-  assert.equal(option(calls[0], "-nic"), "user,model=virtio-net-pci");
+  assert.equal(option(calls[0], "-nic"), "user,id=net,model=virtio-net-pci");
   await writeFile(log, "");
   const absent = await probeQemuNetworkSupport(noUser, "arm64");
   assert.equal(absent.supported, false);
-  assert.match(absent.reason, /cannot attach a user-mode NIC.*user networking is unavailable/s);
+  assert.match(absent.reason, /cannot attach a limited user-mode NIC.*user networking is unavailable/s);
   calls = await logged();
   assert.equal(calls.length, 2);
-  assert.equal(option(calls[0], "-nic"), "user,model=virtio-net-pci");
+  assert.equal(option(calls[0], "-nic"), "user,id=net,model=virtio-net-pci");
   assert.equal(option(calls[1], "-nic"), "none");
   await assert.rejects(probeQemuNetworkSupport(broken, "x64"), /kvm acceleration is unavailable/);
 });
 
 test("the VZ probe reports direct networking only when the helper announces it", () => {
-  assert.deepEqual(vzProbeCapabilities({ nativeJobProtocol: 3, hostSockets: true }), { directNetwork: true });
-  const old = vzProbeCapabilities({ nativeJobProtocol: 3 });
+  assert.deepEqual(vzProbeCapabilities({ nativeJobProtocol: 4, hostSockets: true }), { directNetwork: true });
+  const old = vzProbeCapabilities({ nativeJobProtocol: 4 });
   assert.equal(old.directNetwork, false);
   assert.match(old.directNetworkReason, /direct networking/i);
-  assert.throws(() => vzProbeCapabilities({ nativeJobProtocol: 2, hostSockets: true }), /Unsupported native job helper protocol/);
-  assert.throws(() => vzProbeCapabilities({ nativeJobProtocol: 3, hostSockets: "yes" }), /Invalid native job helper probe/);
+  assert.throws(() => vzProbeCapabilities({ nativeJobProtocol: 3, hostSockets: true }), /Unsupported native job helper protocol/);
+  assert.throws(() => vzProbeCapabilities({ nativeJobProtocol: 4, hostSockets: "yes" }), /Invalid native job helper probe/);
 });
 
 test("the Linux probe keeps isolated jobs available when QEMU lacks user networking and refuses direct jobs before a work disk", async t => {
@@ -605,7 +605,7 @@ test("the Linux probe keeps isolated jobs available when QEMU lacks user network
   const qemu = architecture === "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64";
   await commandScript(join(bin, "setpriv"), 'if [ "$1" = "--version" ]; then echo "setpriv 2.39"; exit 0; fi\nexec "$@"\n');
   await commandScript(join(bin, qemu), `case " $* " in
-  *" -nic user,model=virtio-net-pci "*)
+  *" -nic user,id=net,model=virtio-net-pci "*)
     if [ "$FABRIC_TEST_QEMU" = "no-user" ]; then
       echo "qemu: user networking is unavailable" >&2
       exit 1
@@ -654,10 +654,10 @@ export { qemuArguments, qemuNetworkArguments } from ${JSON.stringify(import.meta
   assert.equal(result.ok.directNetworkReason, undefined);
   assert.equal(result.absent.available, true);
   assert.equal(result.absent.directNetwork, false);
-  assert.match(result.absent.directNetworkReason, /cannot attach a user-mode NIC.*user networking is unavailable/s);
+  assert.match(result.absent.directNetworkReason, /cannot attach a limited user-mode NIC.*user networking is unavailable/s);
   assert.equal(result.directError?.name, "FabricUnavailableError");
   assert.equal(result.directError?.capability, "native-vm");
-  assert.match(result.directError?.message, /cannot attach a user-mode NIC.*user networking is unavailable/s);
+  assert.match(result.directError?.message, /cannot attach a limited user-mode NIC.*user networking is unavailable/s);
   assert.equal(result.broken.available, false);
   assert.match(result.broken.reason, /kvm acceleration is unavailable/);
   assert.match(result.broken.reason, /Install QEMU and util-linux/);
@@ -686,7 +686,7 @@ exit 2
       "darwin-arm64": { "unkernel-vz": { file: "unkernel-vz", sha256: digest(bytes) } } }));
     return pathToFileURL(root.endsWith("/") ? root : root + "/").href;
   };
-  const baseProbe = { supported: true, architecture: "arm64", nativeJobProtocol: 3, minCpus: 1, maxCpus: 8, minMemoryBytes: 1, maxMemoryBytes: 1 };
+  const baseProbe = { supported: true, architecture: "arm64", nativeJobProtocol: 4, minCpus: 1, maxCpus: 8, minMemoryBytes: 1, maxMemoryBytes: 1 };
   const oldBase = await asset("old", { ...baseProbe, directNetwork: true });
   const newBase = await asset("new", { ...baseProbe, hostSockets: true });
   const invalidBase = await asset("invalid", { ...baseProbe, hostSockets: "yes" });
@@ -1317,8 +1317,12 @@ vm("a guest formats a work disk when the host assigns it the format step", async
   t.after(() => held.close());
   const marker = `marker-${randomUUID()}`;
   const result = await runNativeJob("sh", ["-c", `df -k /tmp | awk 'NR == 2 { print $1, ($2 > 50000 && $2 <= 65536) }'
-stat -f -c '%c' /tmp; echo ${marker} > /tmp/marker; mkfifo /tmp/fifo; test -p /tmp/fifo && echo fifo; sync`], { workDisk: disk });
-  assert.equal(result.stdout.toString(), "overlay 1\n8192\nfifo\n", result.stderr.toString());
+stat -f -c '%c' /tmp; echo ${marker} > /tmp/marker; mkfifo /tmp/fifo; test -p /tmp/fifo && echo fifo
+# Where the filesystem refuses the call, BusyBox fallocate writes to every block instead. Count what reaches the disk.
+for d in /sys/block/vd*; do if [ "$(cat "$d/serial")" = fabric-work ]; then stat=$d/stat; fi; done
+sync; before=$(awk '{ print $7 }' $stat); fallocate -l 33554432 /tmp/reserved; sync
+stat -c '%s' /tmp/reserved; awk -v before=$before '{ print (($7 - before) * 512 < 4194304) ? "reserved" : "written" }' $stat; sync`], { workDisk: disk });
+  assert.equal(result.stdout.toString(), "overlay 1\n8192\nfifo\n33554432\nreserved\n", result.stderr.toString());
   assert.deepEqual(await readdir(directory), []);
   assert.equal(await diskOccurrences(held, marker), 1);
 });

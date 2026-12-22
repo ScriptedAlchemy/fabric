@@ -143,6 +143,47 @@ test("a per-guest CPU limit leaves the rest of the provider's cores available to
   assert.equal((await provider.view()).offer.freeCores, 4);
 });
 
+test("measured idle cores admit guests past the reservations, up to twice the cores and never past the memory", { timeout: 10000 }, async t => {
+  const gates = [], streams = [];
+  let idle = 0, clock = performance.now();
+  t.mock.method(performance, "now", () => clock);
+  const provider = await providerFixture(t, {
+    limits: { maxCpus: 4, cpuBudget: 4, concurrency: 8, memoryBudgetMiB: 1024 }, idleCores: () => idle,
+    cleanup: () => { for (const gate of gates) gate.resolve(); },
+    startGuest: async () => { const gate = Promise.withResolvers(); gates.push(gate); await gate.promise; return {}; },
+  });
+  const free = () => provider.server.freeCores();
+  const start = async (command, cpus, memoryMiB = 256) => {
+    const response = await provider.submit({ command, cpus, memoryMiB });
+    if (response.status === 200) streams.push(events(response));
+    return response;
+  };
+  assert.equal(free(), 4);
+  assert.equal((await start("reserves", 4)).status, 200);
+  assert.equal(free(), 0);
+  // The new guest's load is not in the reading yet, so its cores do not count as idle.
+  idle = 3;
+  assert.equal(free(), 0);
+  clock += 15_000;
+  assert.equal(free(), 3);
+  assert.equal((await start("shares", 2)).status, 200);
+  assert.equal(free(), 1);
+  assert.match((await start("too wide", 2)).refusal.message, /1 free cores/);
+  clock += 15_000;
+  idle = 4;
+  assert.equal(free(), 2);
+  assert.match((await start("too large", 1, 600)).refusal.message, /unreserved guest memory/);
+  assert.equal((await start("fills", 2)).status, 200);
+  clock += 15_000;
+  assert.equal(free(), 0, "reservations stop at twice the cores");
+  idle = 0;
+  gates[0].resolve();
+  while (provider.server.active.size > 2) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(free(), 0, "a busy host offers only unreserved cores");
+  for (const gate of gates) gate.resolve();
+  for (const stream of await Promise.all(streams)) assert.equal(stream.at(-1).status, "done");
+});
+
 test("live headroom allows 24 lightweight guests to fill all 24 cores", { timeout: 10_000 }, async t => {
   const stop = Promise.withResolvers();
   const provider = await providerFixture(t, {
