@@ -3,7 +3,7 @@ import { constants, createReadStream, lstatSync, rmdirSync, unlinkSync } from "n
 import { link, lstat, mkdir, open, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
-import { basename, dirname, join, posix } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { decodeJsonText, guestRootBuilder, parseGuestRoot, parseSha256 } from "@fabric/contract";
 import type { GuestRoot } from "@fabric/contract";
@@ -50,12 +50,11 @@ export interface PrepareRootOptions extends Pick<RunNativeJobOptions, "imageDir"
 interface ArchiveScan {
   sha256: string;
   entries: number;
-  lastEntryEnd: number;
   /** Each symbolic link's path, as bytes in a latin1 string, with the owner the archive gives it. */
   symlinks: Map<string, string>;
 }
 
-const block = 512;
+export const block = 512;
 const imageBlock = 4096;
 const inodeBytes = 256;
 const compressed: [magic: number[], name: string][] = [[[0x1f, 0x8b], "gzip"], [[0x42, 0x5a, 0x68], "bzip2"],
@@ -97,6 +96,9 @@ function paxRecords(data: Buffer) {
   }
   return records;
 }
+
+/** The header fields of a tar, for code that reads one for another purpose. */
+export { checksumMatches as tarChecksumMatches, number as tarNumber, paxRecords, text as tarText };
 
 /**
  * One pass over an uncompressed tar: its SHA-256, its entry count, and the owner of every symbolic
@@ -177,69 +179,7 @@ async function scanArchive(archive: string, signal?: AbortSignal, onHeader?: (da
   }
   if (entries === 0) throw notTar(pending);
   if (!ended && (skip > 0 || pending.length > 0)) throw refuse("is truncated: it ends inside an entry.");
-  return { sha256: hash.digest("hex"), entries, lastEntryEnd: offset - zeroBlocks * block, symlinks };
-}
-
-function exportedPath(archive: string, path: string) {
-  if (path.includes("\0") || path.split("/").includes("..")) {
-    throw new RootArchiveError(`${archive} has an unsafe entry name ${JSON.stringify(path)}.`);
-  }
-  return posix.normalize(`/${path}`).replace(/\/$/, "");
-}
-
-/** Append a prepared /workspace tar to a leased container archive, replacing its end blocks. */
-export async function composeWorkspaceArchive(base: string, workspace: string, output: string | FileHandle, signal: AbortSignal) {
-  const { lastEntryEnd } = await scanArchive(base, signal, (_header, path) => {
-    const name = exportedPath(base, path);
-    if (name === "/workspace" || name.startsWith("/workspace/")) {
-      throw new RootArchiveError("The container image already contains /workspace, which fabric groups reserves for its workspace.");
-    }
-  });
-  async function* entries() {
-    yield* createReadStream(base, { end: lastEntryEnd - 1, signal });
-    yield* createReadStream(workspace, { signal });
-  }
-  // Write the stream through the reservation itself. A second stream owning the
-  // same handle can keep disposal waiting on its own close event.
-  if (typeof output === "string") await writeFile(output, entries(), { flag: "wx", mode: 0o600, signal });
-  else await output.writeFile(entries(), { signal });
-}
-
-/** Resolve a bare image user as the native agent does, for a regular /etc/passwd in the archive. */
-export async function archiveUser(archive: string, user: string, signal: AbortSignal) {
-  const parseId = (value: string | undefined) => value !== undefined && /^\d+$/.test(value) && Number(value) <= 0xffffffff ? Number(value) : undefined;
-  const numeric = parseId(user);
-  let passwd: { offset: number; size: number } | undefined;
-  let etcIsDirectory = true;
-  await scanArchive(archive, signal, (header, path, offset) => {
-    switch (exportedPath(archive, path)) {
-      case "/etc": etcIsDirectory = header[156] === 0x35; break;
-      case "/etc/passwd": {
-        const size = number(header, 124, 12);
-        if (header[156] !== 0 && header[156] !== 0x30 || size > 1 << 20) {
-          throw new RootArchiveError(`Cannot resolve image user ${JSON.stringify(user)} from this /etc/passwd. Use a numeric UID:GID.`);
-        }
-        passwd = { offset: offset + block, size };
-        break;
-      }
-    }
-  });
-  if (!etcIsDirectory) throw new RootArchiveError(`Cannot resolve image user ${JSON.stringify(user)} through this /etc. Use a numeric UID:GID.`);
-  if (passwd?.size) {
-    const chunks = [];
-    for await (const chunk of createReadStream(archive, { start: passwd.offset, end: passwd.offset + passwd.size - 1, signal })) {
-      chunks.push(chunk);
-    }
-    for (const line of Buffer.concat(chunks).toString("utf8").split("\n")) {
-      const [name, , uidText, gidText, , home] = line.split(":");
-      const uid = parseId(uidText), gid = parseId(gidText);
-      if (home !== undefined && uid !== undefined && gid !== undefined && (numeric === undefined ? name === user : uid === numeric)) {
-        return { uid, gid };
-      }
-    }
-  }
-  if (numeric !== undefined) return { uid: numeric, gid: numeric };
-  throw new RootArchiveError(`The container image has no user ${JSON.stringify(user)}.`);
+  return { sha256: hash.digest("hex"), entries, symlinks };
 }
 
 // Docker's empty container layer adds these paths or changes their directory mtimes.
@@ -508,6 +448,13 @@ async function recordDigest(record: string, value: { format: 1; path: string; ve
     await unlink(staged).catch(() => {});
     throw error;
   }
+}
+
+/** What a provider needs to know of an archive before it stages it. */
+export function archiveRoot(sha256: string, archiveBytes: number, entries: number): GuestRoot {
+  const root = parseGuestRoot({ sha256, archiveBytes, imageBytes: imageSize(archiveBytes, entries).bytes });
+  if (!root.ok) throw new RootArchiveError(root.error.message);
+  return root.value;
 }
 
 /** Build a staged fleet root. The upload owns these paths and publishes the image after this returns. */
@@ -913,8 +860,11 @@ async function cacheLockFile(cache: string, key: string) {
   if (lock && owned(lock) && lock.dev === parent.dev && lock.size === 0n && lock.nlink === 1n) return lock;
 }
 
+/** The directories of a Fabric home that hold cache entries. */
+const cacheKinds = ["roots", "image-archives"] as const;
+
 export interface CachedImage {
-  kind: "roots" | "image-archives";
+  kind: typeof cacheKinds[number];
   key: string;
   bytes: number;
   built: number;
@@ -1017,7 +967,7 @@ async function inspectCachedImage(cache: string, kind: CachedImage["kind"], name
   if (!directory) return;
   const unverified = (where = path): undefined => { if (artifact) report?.(where); };
   if (!lock || locked && !sameFile(locked, lock) || !ownedDirectory(directory) || directory.dev !== lock.dev) return unverified();
-  const archive = kind === "image-archives";
+  const archive = kind !== "roots";
   const file = archive ? "root.tar" : "root.img";
   const metadata = archive ? "archive.json" : "root.json";
   const children = await readdir(path);
@@ -1128,7 +1078,7 @@ export async function cachedImages(home: string, onUnreadable?: (path: string) =
   const images: CachedImage[] = [];
   const seen = new Set<string>();
   if (!(await cacheStat(home).catch(error => skipUnreadable(error, home, onUnreadable)))?.isDirectory()) return images;
-  for (const kind of ["roots", "image-archives"] as const) {
+  for (const kind of cacheKinds) {
     const cache = join(home, kind);
     if (!ownedDirectory(await cacheStat(cache).catch(error => skipUnreadable(error, cache, onUnreadable)))) continue;
     const names = await readdir(cache).catch(error => skipUnreadable(error, cache, onUnreadable));
@@ -1148,7 +1098,7 @@ export async function cachedImages(home: string, onUnreadable?: (path: string) =
 
 export async function removeCachedImage(home: string, entry: CachedImage) {
   const { kind, key } = entry;
-  if (kind !== "roots" && kind !== "image-archives" || entry.pinned || entry.busy) return false;
+  if (!cacheKinds.includes(kind) || entry.pinned || entry.busy) return false;
   const cache = join(home, kind), name = basename(entry.path);
   try {
     if (!(await cacheStat(home))?.isDirectory() || !ownedDirectory(await cacheStat(cache)) || entry.path !== join(cache, name)) return false;

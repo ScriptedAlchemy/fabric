@@ -24,11 +24,12 @@ function measure(member) {
     text = samples.pop();
     for (const sample of samples) {
       const ticks = sample.match(/^cpu .*$/m)[0].trim().split(/\s+/).slice(1, 9).map(Number);
-      const now = { idle: ticks[3] + ticks[4], total: ticks.reduce((sum, n) => sum + n, 0) };
+      const now = { idle: ticks[3], waiting: ticks[4], total: ticks.reduce((sum, n) => sum + n, 0) };
       const cpus = sample.match(/^cpu\d/gm).length;
       const mib = name => Math.floor(Number(sample.match(new RegExp(`^${name}: +(\\d+)`, "m"))[1]) / 1024);
       if (last && now.total > last.total) {
-        tell({ load: { name: member, cpus, idle: cpus * Math.max(0, now.idle - last.idle) / (now.total - last.total),
+        const share = state => cpus * Math.max(0, now[state] - last[state]) / (now.total - last.total);
+        tell({ load: { name: member, cpus, idle: share("idle"), waiting: share("waiting"),
           memoryMiB: mib("MemTotal"), availableMiB: mib("MemAvailable") } });
       }
       last = now;
@@ -45,7 +46,7 @@ function measure(member) {
 
 function start({ id, member, stdin }) {
   jobs.add(id);
-  const job = place(member, [`unset FABRIC_SPAN_TARGET; exec "$@"`, "runner", ...JSON.parse(runner), id], "pipe");
+  const job = place(member, [`export FABRIC_CI_MEMBER="$FABRIC_SPAN_TARGET"; unset FABRIC_SPAN_TARGET; exec "$@"`, "runner", ...JSON.parse(runner), id], "pipe");
   // GitHub has the job's log. Only the end of the runner's own output is kept, in memory, because a write to a slow
   // disk would hold up every job of this Span.
   let tail = "";

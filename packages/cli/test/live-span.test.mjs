@@ -1,7 +1,7 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -125,9 +125,11 @@ test("a timeout kills the job, a lost machine ends its job as lost, and a lost S
   let killed = false;
   const f = await liveSpan(t, async (_command, args, io) => {
     const id = args.at(-2).slice("/workspace/".length);
+    const lost = [{ provider: members[1], exit: { error: "Span member one: session closed" }, userMs: null, systemMs: null, maxRssKiB: null }];
+    if (id.startsWith("9")) return { exitCode: 137, signal: null, processes: lost };
     if (id.startsWith("7")) return { exitCode: 125, signal: null, processes: [] };
     await writeFile(join(f.workspace, id, "started"), members[1].bootId);
-    if (id.startsWith("5")) return { exitCode: 137, signal: null, processes: [{ provider: members[1], exit: { error: "Span member one: session closed" }, userMs: null, systemMs: null, maxRssKiB: null }] };
+    if (id.startsWith("5")) return { exitCode: 137, signal: null, processes: lost };
     if (id.startsWith("3")) return { exitCode: null, signal: null, error: "provider disappeared", processes: [] };
     await new Promise(resolve => io.signal.addEventListener("abort", resolve, { once: true }));
     killed = true;
@@ -143,6 +145,8 @@ test("a timeout kills the job, a lost machine ends its job as lost, and a lost S
   };
   assert.deepEqual(await start("33333333-3333-4333-8333-333333333333"), { code: 1, state: "unknown" });
   assert.deepEqual(await start("55555555-5555-4555-8555-555555555555"), { code: 1, state: "lost" });
+  // The lost guest may still be running and start the command, so this job must not get a second guest.
+  assert.deepEqual(await start("99999999-9999-4999-8999-999999999999"), { code: 1, state: "lost" });
   assert.deepEqual(await start("44444444-4444-4444-8444-444444444444", 50), { code: 1, state: "killed" });
   assert.equal(killed, true);
   // Nothing of these two started, so the caller boots a guest for them.
@@ -162,6 +166,19 @@ test("another root, a stopped Span and a home without environments leave the job
   await createEntry(stopped, "environment", { root: other, jobs: true }, t.signal);
   await writeFile(join(stopped, "live.json"), "{}", { mode: 0o600 });
   assert.equal(await findLiveSpan(f.home, { ...job, root: other }, t.signal), undefined);
+});
+
+test("a job's folder goes with the job, unless it holds files whose export may still be shared", { skip: unixSocketUnavailable }, async t => {
+  const f = await liveSpan(t, async () => assert.fail("no job runs"));
+  const span = await findLiveSpan(f.home, { ...job, root: f.root }, t.signal);
+  for (const kept of [false, true]) {
+    const folder = await liveJobDirectory(span, kept ? "kept" : "gone");
+    for (const file of ["launch", "command", "started"]) await writeFile(join(folder.directory, file), "");
+    if (kept) await mkdir(join(folder.directory, "copy-1"));
+    await folder.discard();
+    if (kept) assert.deepEqual(await readdir(folder.directory), ["copy-1"]);
+    else await assert.rejects(stat(folder.directory), { code: "ENOENT" });
+  }
 });
 
 test("a run that needs a Span that is down starts it for later runs, unless its owner stopped it", { skip: unixSocketUnavailable }, async t => {

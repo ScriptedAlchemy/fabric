@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -184,7 +185,15 @@ func TestTellTaskWritesOneLineToTheTasksStderr(t *testing.T) {
 	}
 	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
 	w.Close()
+	// tellTask drops the line without a word when it cannot open the task's stderr, so name that reason here.
+	if fd, err := syscall.Open("/proc/"+strconv.Itoa(cmd.Process.Pid)+"/fd/2", syscall.O_WRONLY|syscall.O_CLOEXEC, 0); err != nil {
+		t.Fatalf("open the task's stderr: %v", err)
+	} else {
+		syscall.Close(fd)
+	}
 	tellTask(cmd.Process.Pid, "fabric-span: refused")
+	// With its last writer gone, a pipe without the line reads as ended instead of blocking.
+	cmd.Process.Kill()
 	if line, err := bufio.NewReader(r).ReadString('\n'); err != nil || line != "fabric-span: refused\n" {
 		t.Fatalf("the task's stderr read %q, %v", line, err)
 	}

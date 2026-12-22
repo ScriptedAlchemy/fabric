@@ -71,24 +71,57 @@ async function pinnedSocket(origin: string, id: ProviderAddress["id"], signal: A
   }
 }
 
+/** How long a route has to itself before the next one is tried beside it. */
+const routeHeadStartMs = 200;
+
+/**
+ * Tries the routes in the selector's order and keeps the first that proves the provider's identity. The next route
+ * starts once the last one fails or has had its head start, and a started route is never dropped for being slow:
+ * a dead link costs one head start, and a slow route still wins when nothing faster answers.
+ */
 async function connectProvider(target: ProviderAddress, signal: AbortSignal, key?: IdentityKey, localLinks?: readonly LinkInterface[]) {
   signal.throwIfAborted();
   const local = localLinks ?? (target.links?.length ? hostLinks() : []);
-  const { candidates: routes } = await selectTransports(local, target, { kind: "tcp" });
+  const { candidates } = await selectTransports(local, target, { kind: "tcp" });
+  const routes = candidates.filter(route => route.kind === "tcp");
+  const failed = () => invalidateTransportSelection(local, target, "tcp");
+  const done = new AbortController();
+  const connected = Promise.withResolvers<Awaited<ReturnType<typeof pinnedSocket>>>();
+  let started = 0;
+  let open = 0;
   let failure: unknown;
-  for (const [index, route] of routes.entries()) {
-    if (route.kind !== "tcp") continue;
-    const timeout = AbortSignal.timeout(route.main && index === routes.length - 1 ? 4_000 : 200);
-    try {
-      const connection = await pinnedSocket(route.url, target.id, AbortSignal.any([signal, timeout]), key, route.local);
-      return { ...connection, failed: () => invalidateTransportSelection(local, target, "tcp") };
-    } catch (error) {
-      invalidateTransportSelection(local, target, "tcp");
-      signal.throwIfAborted();
-      failure = error;
-    }
+  let headStart: NodeJS.Timeout | undefined;
+  const next = () => {
+    clearTimeout(headStart);
+    const route = routes[started];
+    if (!route) return;
+    started++;
+    open++;
+    if (started < routes.length) headStart = setTimeout(next, routeHeadStartMs);
+    pinnedSocket(route.url, target.id, AbortSignal.any([signal, done.signal, AbortSignal.timeout(4_000)]), key, route.local).then(connection => {
+      if (done.signal.aborted) connection.socket.destroy();
+      else {
+        done.abort();
+        connected.resolve(connection);
+      }
+    }, (error: unknown) => {
+      open--;
+      if (done.signal.aborted) return;
+      failed();
+      if (signal.aborted) return connected.reject(signal.reason);
+      // The main address is the one every caller knows, so its failure explains the most.
+      if (route.main || failure === undefined) failure = error;
+      if (started < routes.length) next();
+      else if (open === 0) connected.reject(failure);
+    });
+  };
+  next();
+  try {
+    return { ...await connected.promise, failed };
+  } finally {
+    clearTimeout(headStart);
+    done.abort();
   }
-  throw failure;
 }
 
 export async function pinnedRequest(target: ProviderAddress, path: string, { localLinks, ...options }: RequestInput = {}, key?: IdentityKey) {
@@ -152,6 +185,11 @@ export function httpRequest({ body, ...options }: RequestOptions & { body?: Requ
   return new Promise((resolve, reject) => {
     const outgoing = request(options, resolve);
     outgoing.once("error", reject);
+    // Without a listener, Node drops the connection of an answer 101 and the request never settles, not even when aborted.
+    outgoing.once("upgrade", (_response, socket) => {
+      socket.destroy();
+      reject(new Error("The server switched protocols, which nobody asked for"));
+    });
     if (typeof body !== "function") {
       outgoing.end(body);
       return;

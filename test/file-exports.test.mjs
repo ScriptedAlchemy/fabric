@@ -413,6 +413,8 @@ for (const route of ["own provider", "pinned TLS peer"]) {
   test(`a mount on the ${route} keeps its files after the exporting provider stalls past the lease deadline`, async t => {
     let now = process.hrtime.bigint();
     t.mock.method(process.hrtime, "bigint", () => now);
+    // A refresh that began before the revoke below may renew the mount, so only the mount's own requests refresh.
+    t.mock.timers.enable({ apis: ["setInterval"] });
     const fabric = await openFabric(t);
     const member = route === "own provider" ? fabric.seedKey : await fabric.enroll("writer");
     await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "rw", allow: "enrolled", ttlMs: 60_000 });
@@ -430,7 +432,10 @@ for (const route of ["own provider", "pinned TLS peer"]) {
       if (route === "own provider") return;
       assert.equal(await fabric.authority.revoke(member.id), true);
       await assert.rejects(fs.getattr("/hello"), { code: "EACCES", message: /revoked/ });
-    } finally { await fs.close(); }
+    } finally {
+      await fs.close();
+      t.mock.timers.reset();
+    }
   });
 }
 

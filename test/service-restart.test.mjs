@@ -12,6 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { installService, providerArgs, readServiceRecord, serviceLayout } from "../packages/cli/src/service.ts";
+import { gpuPeakFile } from "../packages/cli/src/host-pressure.ts";
 import { savedState, unreadableSavedState } from "../packages/provider/src/saved-state.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
@@ -127,8 +128,9 @@ test("a restarted join without the invite rejoins the same fabric, and a crashed
   assert.match(unshared.stdout, /Stopped exporting/);
   await share.stop();
   // Install reads the files in `savedState` before it replaces a running service. A JSON file a provider saves and
-  // that table does not list would escape that check.
-  const listedFiles = Object.values(savedState).map(entry => entry.file);
+  // that table does not list would escape that check. The GPU memory peaks, which a GB10 provider keeps, stop no start:
+  // a damaged file counts as no history.
+  const listedFiles = [...Object.values(savedState).map(entry => entry.file), gpuPeakFile];
   for (const home of [seedEnv.FABRIC_HOME, memberHome]) {
     const unlisted = (await readdir(home)).filter(name => name.endsWith(".json") && !listedFiles.includes(name));
     assert.deepEqual(unlisted, [], `${home} holds a saved file that packages/provider/src/saved-state.ts does not list`);
@@ -160,4 +162,46 @@ test("a restarted join without the invite rejoins the same fabric, and a crashed
   await restartedSeed.stop();
   assert.equal(existsSync(join(memberHome, "control.sock")), false);
   assert.equal(existsSync(join(seedHome, "control.sock")), false);
+});
+
+test("a provider and a share stop when the script that started them is killed", {
+  skip: unixSocketUnavailable || needsFederationBuild,
+  timeout: 120_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "fabric-parent-"));
+  const home = join(root, "home");
+  const orphans = [];
+  t.after(async () => {
+    for (const pid of orphans) try { process.kill(pid, "SIGKILL"); } catch {}
+    await rm(root, { recursive: true, force: true });
+  });
+  // Starts one command from a script of its own. The output ends once the command has exited.
+  const from = async (args, ready) => {
+    const script = spawn(process.execPath, ["-e", `const child = require("node:child_process").spawn(process.execPath, ${JSON.stringify([bin, ...args])},
+      { stdio: ["ignore", "inherit", "inherit"] }); console.log("pid " + child.pid); setInterval(() => {}, 1000);`],
+    { env: { ...process.env, FABRIC_HOME: home }, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    const started = Promise.withResolvers(), ended = Promise.withResolvers();
+    for (const stream of [script.stdout, script.stderr]) stream.setEncoding("utf8").on("data", chunk => {
+      output += chunk;
+      if (ready.test(output)) started.resolve();
+    });
+    script.once("close", () => { ended.resolve(); started.reject(new Error(output)); });
+    await started.promise;
+    orphans.push(Number(/^pid (\d+)$/m.exec(output)[1]));
+    return { script, kill: async () => { script.kill("SIGKILL"); await ended.promise; return output; } };
+  };
+  const provider = await from(["up", "--name", "orphan", "--listen", "127.0.0.1:0", "--no-announce"], /^Fabric .* provider orphan /m);
+  const shared = join(root, "shared");
+  await mkdir(shared);
+  const kept = await from(["share", shared, "--as", "kept", "--keep-running"], /^Mount grants are issued/m);
+  kept.script.kill("SIGKILL");
+  const share = await from(["share", shared, "--as", "orphan"], /^Mount grants are issued/m);
+  assert.match(await share.kill(), /process that started this command has ended/);
+  const env = { ...process.env, FABRIC_HOME: home };
+  await assert.rejects(run(process.execPath, [bin, "unshare", "orphan"], { env, timeout: 15_000 }), /No export/);
+  // This one lost its parent before the other did, and still serves.
+  await run(process.execPath, [bin, "unshare", "kept"], { env, timeout: 15_000 });
+  assert.match(await provider.kill(), /process that started this command has ended/);
+  await assert.rejects(run(process.execPath, [bin, "unshare", "orphan"], { env, timeout: 15_000 }), /No running Fabric provider/);
 });

@@ -62,7 +62,6 @@ test("fabric help COMMAND matches COMMAND --help and help all keeps the full ref
   assert.equal(all.stderr, "");
   assert.match(all.stdout, /fabric run .* \[-- COMMAND/);
   assert.match(all.stdout, /fabric doctor/);
-  assert.match(all.stdout, /fabric open/);
   assert.match(all.stdout, /fabric share DIR/);
   assert.match(all.stdout, /fabric bench local\|portable/);
   assert.match(all.stdout, /fabric bench mount \[--across\]/);
@@ -96,13 +95,11 @@ test("each subcommand's help prints only its own usage and notes", () => {
     [["span", "--help"], [/^  fabric span .* --max-resources/m, /^--max-resources sizes each guest/m]],
     [["on", "--help"], [/--project DIR sends a private copy/, /--live to edit the original/, /--output PATH/]],
     [["batch", "--help"], [/^Batch files accept/m, /--json emits job records/]],
-    [["groups", "--help"], [/plan command in its own native fleet guest/, /paths relative to \/out/, /--workspace DIR/, /--json emits one report/]],
     [["doctor", "-h"], [/optional dependencies/, /--preset portable --no-project/]],
     [["init", "--help"], [/signed release/, /FABRIC_HOME\/service/, /fabric up/]],
     [["add", "--help"], [/trusted SSH alias/, /same release/, /fabric status/]],
     [["update", "--help"], [/40-character commit SHA/, /signed preview/, /global npm CLI/]],
     [["fleet", "--help"], [/--providers beta,gamma/, /one at a time/, /beside the old one/, /rolls back/]],
-    [["open", "-h"], [/^fabric open serves/m, /--no-browser/]],
     [["share", "--help"], [/^fabric share exports DIR/m, /^--mode is rw/m, /--snapshot publishes a read-only copy/,
       /Keep the source unchanged until the snapshot ID is printed/, /--ttl sets how long each job has to bind a mount/]],
     [["unshare", "--help"], [/or fabric unshare\.$/m]],
@@ -126,17 +123,6 @@ test("each subcommand's help prints only its own usage and notes", () => {
   }
 });
 
-test("groups validates the entire plan before it opens the fleet", () => {
-  const file = join(missing, "groups.json");
-  const out = join(missing, "groups-output");
-  const group = { id: "first", command: ["true"], cpus: 1, memoryMiB: 128, outputs: [] };
-  writeFileSync(file, JSON.stringify({ groups: [group, { ...group, id: "second", outputs: [{ path: "../outside" }] }] }));
-  const result = call("groups", file, "--image", "fabric-test:current", "--out", out, "--deadline", "12m", "--json");
-  assert.equal(result.status, 2, result.stderr);
-  assert.equal(result.stdout, "");
-  assert.match(result.stderr, /groups\[1\]\.outputs\[0\]\.path needs a normalized relative file path under \/out/);
-});
-
 test("bench help and invalid-mode usage cover all benchmark modes and flags", () => {
   const help = call("bench", "--help");
   const usage = call("bench", "invalid");
@@ -144,7 +130,7 @@ test("bench help and invalid-mode usage cover all benchmark modes and flags", ()
   assert.equal(usage.status, 2);
   const flags = " [--rounds N] [--out DIR] [--json]";
   for (const form of [
-    "local|portable", "browser [--build-dir DIR]", "mount [--across]", "fleet [--local-providers N] [--backend wasm|native-vm]",
+    "local|portable", "mount [--across]", "fleet [--local-providers N] [--backend wasm|native-vm]",
     "workspace (--workspace NAME ... | --local-providers N)",
   ]) {
     const line = `fabric bench ${form}${flags}`;
@@ -155,14 +141,14 @@ test("bench help and invalid-mode usage cover all benchmark modes and flags", ()
   assert.ok(help.stdout.includes(speed));
   assert.ok(usage.stderr.includes(speed));
   assert.equal(call("bench", "speed", "--size-mib", "0").status, 2);
-  assert.match(help.stdout, /fabric bench browser and fabric bench mount write a schema-2 record/);
+  assert.match(help.stdout, /fabric bench mount writes a schema-2 record/);
   assert.match(help.stdout, /npm selects the matching platform package/);
   assert.match(help.stdout, /Apple Silicon and Linux ARM64 and x64/);
   assert.match(help.stdout, /Linux needs QEMU and KVM/);
-  assert.match(help.stdout, /Browser and mount find the checkout build or installed remote automatically/);
+  assert.match(help.stdout, /Mount finds the checkout build or installed remote automatically/);
   assert.match(help.stdout, /Use the checkout CLI for mount --across\. Workspace --local-providers needs checkout fixtures/);
   assert.match(help.stdout, /Workspace --workspace works from an installed CLI when each provider serves a checkout\s+with the benchmark fixtures and dependencies/);
-  for (const args of [["local"], ["portable"], ["browser"], ["mount"], ["mount", "--across"], ["fleet"], ["workspace"]]) {
+  for (const args of [["local"], ["portable"], ["mount"], ["mount", "--across"], ["fleet"], ["workspace"]]) {
     const result = call("bench", ...args, "--rounds", "0");
     assert.equal(result.status, 2, result.stderr);
     assert.match(result.stderr, /--rounds must be a positive integer/, args.join(" "));
@@ -302,7 +288,6 @@ test("unsupported invocations fail before running a workload", () => {
     [["run", "--timeout", "0", "--", "true"], /--timeout needs a positive duration/],
     [["batch"], /Use fabric batch FILE/],
     [["batch", "jobs.txt", "--deadline", "0"], /positive duration/],
-    [["open", "--not-a-flag"], /Unknown option/],
     [["share"], /Usage: fabric share/],
     [["share", join(missing, "fixtures")], /No such directory/],
     [["shell", "--mount", "fixtures"], /native process and cannot mount/],
@@ -351,14 +336,6 @@ test("a read-only report descriptor is rejected before a workload", () => {
     closeSync(fd);
     rmSync(directory, { recursive: true });
   }
-});
-
-test("open reports a missing build before serving", () => {
-  const result = call("open", "--no-browser");
-  assert.equal(result.status, 1);
-  assert.equal(result.stdout, "");
-  assert.match(result.stderr, /Missing .*client\/index.html/);
-  assert.doesNotMatch(result.stderr, /127\.0\.0\.1/);
 });
 
 test("an across-mount publication refuses a home that is not a directory before it starts a share", () => {
@@ -484,9 +461,7 @@ test("fabric run --input refuses a Span, a mount over its directory, a bad name 
     writeFileSync(file, "hello");
     const run = (...args: string[]) => spawnSync(process.execPath, [bin, "run", ...args], { encoding: "utf8", env: { ...isolated, FABRIC_HOME: join(home, "state") } });
     for (const [args, message] of [
-      [["--distributed", "--no-project", "--input", file, "--", "true"], /--input reaches one guest\. Remove --distributed or --span/],
-      [["--span", "--input", file, "--", "pnpm", "test"], /--input reaches one guest/],
-      [["--auto", "--input", file, "true"], /Use explicit placement with --mount, --input, --deadline or direct networking/],
+      [["--distributed", "--no-project", "--input", file, "--", "true"], /--input reaches one guest\. Remove --distributed/],
       [["--preset", "fleet", "--no-project", "--mount", "data:/fabric/inputs/extra", "--input", file, "--", "true"], /--input already occupies \/fabric\/inputs/],
       [["--preset", "fleet", "--no-project", "--mount", "data:/fabric", "--input", file, "--", "true"], /--input already occupies \/fabric\/inputs/],
       [["--no-project", "--input", `bad name=${file}`, "--", "true"], /--input cannot name a guest file "bad name"/],

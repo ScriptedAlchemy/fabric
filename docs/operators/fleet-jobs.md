@@ -1,6 +1,6 @@
 # Run independent jobs on whichever machine has room
 
-The fleet places each job in its own guest on a ready provider with room. The provider can be the submitting machine. Use `fabric run --preset fleet` for one command and `fabric batch FILE` for a list. Use Fleet when jobs share no processes, such as one test package per job. The fleet never splits a job. A test runner and its workers stay in one guest. Pick [Span](../span.md) when one command's processes should spread. Pick [Groups](groups.md) when each job needs a private checkout copy.
+The fleet places each job in its own guest on a ready provider with room. The provider can be the submitting machine. Use `fabric run --preset fleet` for one command and `fabric batch FILE` for a list. Use Fleet when jobs share no processes, such as one test package per job. The fleet never splits a job. A test runner and its workers stay in one guest. Pick [Span](../span.md) when one command's processes should spread.
 
 The session below ran on December 14, 2026, at Fabric `19ec728b`, on two GX10s: alpha on `node-alpha` and beta on `node-beta`. It tested [T3 Code](https://github.com/pingdotgg/t3code) at `1aeee2d7` with its dependencies installed. It is a functional check, so this page gives no times.
 

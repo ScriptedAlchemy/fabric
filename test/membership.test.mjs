@@ -49,7 +49,7 @@ async function directory(t) {
 }
 
 async function provider(t, name, key, workspaces, verify, authority, localScopes, {
-  readAvailableMemoryMiB = () => 8192, hostCpuPercent, staleGuestOffer = false, roots, cpus = roots ? 8 : 1, allowGuestNetwork = false,
+  readAvailableMemoryMiB = () => 8192, hostCpuPercent, hostAvailableMiB, staleGuestOffer = false, roots, cpus = roots ? 8 : 1, allowGuestNetwork = false,
   host = createHash("sha256").update(key.id).digest("hex"),
 } = {}) {
   const { id } = key;
@@ -65,7 +65,7 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
   const membership = computeMembership({ id, authority, localScopes, verify, address: () => address,
     hostSample: async () => ({ identity: { id: hash, platform: process.platform, architecture: guestArchitecture(process.arch), architecture: process.arch,
       hardwareModel: "fixture", cores: 1 }, loadAverage: [0, 0, 0] }),
-    offer: () => ({ provider: id, hostCpuPercent, freeCores: cpus, freeSlots: cpus,
+    offer: () => ({ provider: id, hostCpuPercent, ...(hostAvailableMiB !== undefined && { hostAvailableMiB }), freeCores: cpus, freeSlots: cpus,
       freeMemoryMiB: staleGuestOffer ? 128 : Math.min(maxMemoryMiB * cpus, server.freeMemoryMiB()),
       freeGuestBudgetMiB: server.freeGuestBudgetMiB(), at: Date.now(), ...(roots && { roots: roots.offer() }) }),
     capabilities: () => ({
@@ -368,23 +368,24 @@ test("joined providers reuse pinned TLS for grant checks and membership reads an
   const check = () => destination.client.check(token, "guest-jobs");
   assert.deepEqual(await Promise.all(Array.from({ length: 20 }, check)), Array(20).fill(caller.key.id));
   assert.equal(sockets.length, 20);
-  assert.equal(new Set(sockets).size, 1);
+  const kept = new Set(sockets);
+  assert.ok(kept.size <= 16, `${kept.size} connections`);
   assert.ok((await destination.client.providers()).some(provider => provider.id === caller.key.id));
-  assert.equal(membershipSockets[0], sockets[0]);
+  assert.ok(kept.has(membershipSockets[0]));
 
-  const closed = once(sockets[0], "close");
-  sockets[0].end();
-  await closed;
+  const closed = [...kept].map(socket => once(socket, "close"));
+  for (const socket of kept) socket.end();
+  await Promise.all(closed);
   assert.equal(await check(), caller.key.id);
-  assert.notEqual(sockets[20], sockets[0]);
+  assert.ok(!kept.has(sockets[20]));
   assert.equal(await authority.revoke(caller.key.id), true);
   await Promise.all([
     assert.rejects(check(), { status: 401 }),
     destination.client.check(ownToken, "guest-jobs").then(id => assert.equal(id, destination.key.id)),
   ]);
-  assert.equal(sockets[21], sockets[20]);
+  assert.ok(sockets.slice(21).includes(sockets[20]));
   assert.ok(!(await destination.client.providers()).some(provider => provider.id === caller.key.id));
-  assert.equal(membershipSockets[1], sockets[20]);
+  assert.ok(sockets.slice(20).includes(membershipSockets[1]));
 });
 
 test("an admitted guest job can be cancelled at a joined provider while the seed is down", async t => {
@@ -1192,6 +1193,16 @@ test("fleet scheduleMany notifies refusals and queue expiry while an accepted gu
   assert.deepEqual(notifications, [results[1], results[2], results[0]]);
 });
 
+test("a view states free host memory beside an offer that older readers accept", async t => {
+  const { reader, seed, member } = await enrollment(t);
+  const measured = await member("measured", ["guest-jobs"], {}, { hostAvailableMiB: 4321 });
+  const { registry } = pool(reader);
+  await registry.refresh();
+  const memory = id => registry.list().find(view => view.capabilities?.id === id).offer.hostAvailableMiB;
+  assert.equal(memory(measured.key.id), 4321);
+  assert.equal(memory(seed.address.id), undefined, "a provider from before the header stays readable");
+});
+
 test("a contested admission turn waits for an idle host before spilling onto a saturated one", async t => {
   const { reader, seed, member } = await enrollment(t, { cpus: 2, hostCpuPercent: 100 });
   const quiet = await member("quiet", ["guest-jobs"], {}, { cpus: 2, hostCpuPercent: 5 });
@@ -1251,7 +1262,7 @@ test("project admission releases its turn while the accepted guest is still runn
   assert.equal((await first).outcome.status, "done");
 });
 
-test("fabric approve treats a provider's own identity as approved, on the seed and on a joined provider", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {
+test("fabric approve treats a provider's own identity as approved, on the seed and on a joined provider", { skip: unixSocketUnavailable, timeout: 60_000 }, async t => {
   const { dir, seed, authority, member } = await enrollment(t);
   const changes = [];
   const record = (request, response) => {

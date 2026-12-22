@@ -1,7 +1,7 @@
 import { EventEmitter, once } from "node:events";
 import { workspaceOwners } from "@fabric/contract";
 import type { ProviderId, ProviderView } from "@fabric/contract";
-import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
+import { hostMemoryHeader, membershipBodyLimit, membershipWire, parseHostMemory } from "@fabric/contract/membership";
 import type { EnrolledProvider, ProviderAddress } from "@fabric/contract/membership";
 import type { LinkInterface } from "@fabric/contract/transports";
 import { membershipReply, pinnedRequest } from "@fabric/contract/membership-tls";
@@ -172,7 +172,7 @@ export class ProviderRegistry {
       this.#routes.set(id, { origin: link?.url ?? address.url, responseMs, mbps: link?.mbps ?? null });
       this.#addresses.set(id, address);
       this.#lastSeen.set(id, Date.now());
-      this.#update(id, { state: "ready", capabilities, offer });
+      this.#update(id, { state: "ready", capabilities, offer: { ...offer, ...parseHostMemory(response.headers[hostMemoryHeader]) } });
     } catch (error) {
       if (this.#members.get(id) !== member) return;
       this.#unreachable(id, error instanceof Error ? error.message : "Provider unavailable", true, requestTimedOut(error));

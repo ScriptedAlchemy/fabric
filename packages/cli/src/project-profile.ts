@@ -66,7 +66,7 @@ export async function nodeProject(directory: string) {
   return { pkg, pinned, managers };
 }
 
-export type ProjectPlacement = "fleet" | "auto" | { on: string } | { span: string[] } | { requires: string[] };
+export type ProjectPlacement = "fleet" | { on: string } | { span: string[] } | { requires: string[] };
 
 function provider(value: unknown): string {
   const id = parseProviderId(value);
@@ -76,7 +76,7 @@ function provider(value: unknown): string {
 }
 
 function projectPlacement(value: unknown): ProjectPlacement {
-  if (value === "fleet" || value === "auto") return value;
+  if (value === "fleet") return value;
   if (isRecord(value) && Object.keys(value).length === 1) {
     if (Object.hasOwn(value, "on")) return { on: provider(value.on) };
     if (Array.isArray(value.requires) && value.requires.every(item => typeof item === "string")) {
@@ -90,7 +90,7 @@ function projectPlacement(value: unknown): ProjectPlacement {
       return { span: members };
     }
   }
-  throw new UsageError('fabric.ts placement must be "fleet", "auto", { on: "NAME" }, { requires: ["arm"] } or { span: ["NAME", "NAME2"] }.');
+  throw new UsageError('fabric.ts placement must be "fleet", { on: "NAME" }, { requires: ["arm"] } or { span: ["NAME", "NAME2"] }.');
 }
 
 export interface ProjectConfig extends GuestSize {

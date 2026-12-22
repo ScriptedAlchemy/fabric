@@ -2,12 +2,14 @@ import { execFile } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { defaultMemoryFloorMiB, linuxAvailableMemoryMiB, parseVmStat } from "@fabric/provider/host-memory";
 import { privateWrite } from "@fabric/provider/provider-identity";
 
 interface PressureSample {
   stalled?: number | undefined;
   swapOut?: number | undefined;
   level?: number | undefined;
+  availableMiB?: number | undefined;
 }
 
 async function readCounter(path: string, args?: string[]) {
@@ -23,7 +25,8 @@ export async function readPressure(platform = process.platform, read = readCount
   if (platform === "linux") {
     const stalled = /^some avg10=([\d.]+)/m.exec(await read("/proc/pressure/memory"))?.[1];
     const swapOut = /^pswpout (\d+)$/m.exec(await read("/proc/vmstat"))?.[1];
-    return { stalled: stalled === undefined ? undefined : Number(stalled), swapOut: swapOut === undefined ? undefined : Number(swapOut) };
+    return { stalled: stalled === undefined ? undefined : Number(stalled), swapOut: swapOut === undefined ? undefined : Number(swapOut),
+      availableMiB: linuxAvailableMemoryMiB(await read("/proc/meminfo")) };
   }
   if (platform !== "darwin") return {};
   const [pressure, stats] = await Promise.all([
@@ -31,23 +34,32 @@ export async function readPressure(platform = process.platform, read = readCount
     read("/usr/bin/vm_stat", []),
   ]);
   const swapOut = /^Swapouts:\s+(\d+)\./m.exec(stats)?.[1];
-  return { level: pressure.trim() ? Number(pressure) : undefined, swapOut: swapOut === undefined ? undefined : Number(swapOut) };
+  return { level: pressure.trim() ? Number(pressure) : undefined, swapOut: swapOut === undefined ? undefined : Number(swapOut),
+    availableMiB: parseVmStat(stats) };
 }
 
-/** Sample once per second, independently of how often clients ask for offers. */
-export function hostPressure() {
+/**
+ * Sample once per second, independently of how often clients ask for offers.
+ *
+ * Linux swaps and stalls with tens of GiB available when free memory is too fragmented for the 2 MiB blocks a guest
+ * asks for. So while the host has `marginMiB` more than its floor, swap-out does not count, and stalls count only at a
+ * level that means guests barely run. `promisedMiB` is memory that looks available but will be taken back.
+ */
+export function hostPressure(floorMiB = defaultMemoryFloorMiB(), marginMiB = defaultMemoryFloorMiB()) {
   let previous: number | undefined;
   let saturated = 0, swapping = 0, healthy = 0;
   let reason: string | undefined;
-  return (cpu: number | undefined, { stalled, swapOut, level }: PressureSample) => {
+  return (cpu: number | undefined, { stalled = 0, swapOut, level, availableMiB = 0 }: PressureSample, promisedMiB = 0) => {
+    const ample = availableMiB - promisedMiB >= floorMiB + marginMiB;
+    const stallLimit = ample ? 40 : 10;
     saturated = cpu !== undefined && cpu >= 95 ? saturated + 1 : 0;
-    swapping = swapOut !== undefined && previous !== undefined && swapOut - previous >= 1024 ? swapping + 1 : 0;
+    swapping = !ample && swapOut !== undefined && previous !== undefined && swapOut - previous >= 1024 ? swapping + 1 : 0;
     previous = swapOut;
     const busy = level !== undefined && level >= 2 ? `macOS memory pressure (${level >= 4 ? "critical" : "warning"})`
-      : stalled !== undefined && stalled >= 10 ? `memory pressure (PSI some avg10 ${stalled}%)`
+      : stalled >= stallLimit ? `memory pressure (PSI some avg10 ${stalled}%)`
       : swapping >= 2 ? "sustained swap-out" : saturated >= 5 ? `sustained CPU load (${cpu}%)` : undefined;
     if (busy) reason = busy;
-    healthy = busy || saturated || swapping || (stalled ?? 0) >= 5 ? 0 : healthy + 1;
+    healthy = busy || saturated || swapping || stalled >= stallLimit / 2 ? 0 : healthy + 1;
     if (healthy >= 10) reason = undefined;
     return reason;
   };
@@ -88,10 +100,13 @@ async function readComputeMemory() {
   return computeMemoryMiB(stdout);
 }
 
+/** Kept in a provider's home. It is not in `savedState`, because a damaged one stops no start. */
+export const gpuPeakFile = "gpu-memory-peak.json";
+
 // Keep a bounded history of minute peaks. A smaller model or a partial reload
 // must not reset the high-water mark for the previous fifteen minutes.
 export function gpuReservation(home: string, read = readComputeMemory, now = Date.now) {
-  const file = join(home, "gpu-memory-peak.json");
+  const file = join(home, gpuPeakFile);
   const peaks = new Map<number, number>();
   let current = 0, sampled: number | undefined, pending = false;
   try {
@@ -100,7 +115,7 @@ export function gpuReservation(home: string, read = readComputeMemory, now = Dat
       if (Number.isSafeInteger(minute) && Number.isSafeInteger(mib) && mib > 0) peaks.set(minute, mib);
     }
   } catch {
-    // A first launch has no history. Wait for a successful live probe before admitting jobs.
+    // A first launch has no history, and a damaged file counts as none. Wait for a successful live probe before admitting jobs.
   }
   let dirty = false;
   return {

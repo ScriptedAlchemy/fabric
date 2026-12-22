@@ -1,3 +1,5 @@
+// First, because it reads which process started this one.
+import "./src/parent.ts";
 import { benchUsage, commandUsage, fullHelp, isCommand, onboardingHelp } from "./src/help.ts";
 import type { Command } from "./src/help.ts";
 import { UsageError } from "./src/usage.ts";
@@ -88,11 +90,6 @@ async function bench(args: string[]) {
       const [{ runBenchCommand }, { benchLocations }] = await Promise.all([import(/* webpackIgnore: true */ "@fabric/bench/cli"), import("./src/build-dir.ts")]);
       return await runBenchCommand(mode, rest, benchLocations);
     }
-    if (mode === "browser") {
-      const [{ browserBenchmarkCommand }, { startBrowserUi }, { buildDir, resultsDir }] =
-        await Promise.all([import(/* webpackIgnore: true */ "@fabric/bench/browser"), import("./src/open.ts"), import("./src/build-dir.ts")]);
-      return await browserBenchmarkCommand(rest, startBrowserUi, { buildDir, resultsDir });
-    }
     if (mode === "mount") {
       const { mountBenchCommand } = await import("./src/bench-mount.ts");
       return await withJobSignals(signal => mountBenchCommand(rest, signal));
@@ -175,24 +172,20 @@ async function dispatch(command: Command, args: string[]): Promise<number> {
     case "wait": return job(async signal => (await import("./src/jobs.ts")).jobCommand(command, args, signal));
     case "run":
     case "prepare": return withJobSignals(async signal => (await import("./src/run.ts")).run(args, signal, help, command));
-    case "image": return job(async signal => (await import("./src/image-command.ts")).imageCommand(args, signal, help));
     case "batch": return job(async signal => (await import("./src/fleet.ts")).batchCommand(args, signal));
-    case "groups": return job(async signal => (await import("./src/groups.ts")).groupsCommand(args, signal));
     case "fleet": return job(async signal => (await import("./src/fleet-update.ts")).fleetCommand(args, signal));
     case "update": return job(async signal => (await import("./src/update.ts")).updateCommand(args, signal));
     case "bazel": return withJobSignals(async signal => (await import("./src/bazel.ts")).serveBazel(args, signal));
     case "quiet": return (await import("./src/quiet.ts")).quietCommand(args).catch(usageFromArguments);
     case "discover": return (await import("./src/status.ts")).discoverCommand(args).catch(usageFromArguments);
     case "status": return (await import("./src/status.ts")).statusCommand(args).catch(usageFromArguments);
+    case "uninstall": return (await import("./src/uninstall.ts")).uninstallCommand(args).catch(usageFromArguments);
     case "storage":
     case "clean": return (await import("./src/storage.ts")).storageCommand(command, args).catch(usageFromArguments);
     case "span": return (await import("./src/span.ts")).spanCommand(args, help).catch(usageFromArguments);
     case "doctor":
       if (args.length) throw new UsageError("fabric doctor takes no arguments.");
       return doctor();
-    case "open":
-      await (await import("./src/open.ts")).openCommand(args);
-      return 0;
     case "share": return job(async signal => (await import("./src/share.ts")).shareCommand(args, signal));
     case "unshare": return job(async signal => (await import("./src/share.ts")).unshareCommand(args, signal));
     case "shell": return (await import("./src/shell.ts")).shellCommand(args);

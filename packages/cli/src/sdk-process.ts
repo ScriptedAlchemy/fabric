@@ -8,7 +8,8 @@ import type { JobRecord, SettledRecord } from "./job-record.ts";
 export type OutputSink = (bytes: Uint8Array) => void | Promise<void>;
 
 export interface CommandIO {
-  stdin?: string | Uint8Array;
+  /** An array is written part by part, so its parts are never joined into one copy. */
+  stdin?: string | Uint8Array | readonly Uint8Array[];
   onStdout?: OutputSink;
   onStderr?: OutputSink;
   onReport?: (bytes: Uint8Array) => void;
@@ -59,7 +60,8 @@ export async function executeCli(args: readonly string[], home: string, io: Comm
   if (args.some(arg => typeof arg !== "string")) throw new TypeError("Expected string arguments for the Fabric CLI.");
   // The child can take input long after the caller has reused its buffer.
   const input = io.stdin instanceof Uint8Array ? Buffer.from(io.stdin) : io.stdin;
-  if (input !== undefined && typeof input !== "string" && !Buffer.isBuffer(input)) throw new TypeError("Expected text or bytes on stdin.");
+  const parts = Array.isArray(input) ? input : input === undefined ? [] : [input];
+  if (parts.some(part => typeof part !== "string" && !(part instanceof Uint8Array))) throw new TypeError("Expected text or bytes on stdin.");
   const stop = new AbortController();
   const signal = io.signal ? AbortSignal.any([io.signal, stop.signal]) : stop.signal;
   const child = spawn(process.execPath, [mainModule, ...args], {
@@ -73,7 +75,8 @@ export async function executeCli(args: readonly string[], home: string, io: Comm
   child.stdin.on("error", (error: NodeJS.ErrnoException) => {
     if (error.code !== "EPIPE" && error.code !== "ECONNRESET") stop.abort(error);
   });
-  child.stdin.end(input);
+  for (const part of parts) child.stdin.write(part);
+  child.stdin.end();
   let id: string | undefined;
   let settled: SettledRecord | undefined;
   const records = jobRecordReader();

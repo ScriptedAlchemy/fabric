@@ -72,7 +72,7 @@ const shimTargets = {
 };
 
 function buildShimDocker(out, name, sourceFiles, target) {
-  const recipe = readFileSync(join(root, "native/vm-image/Dockerfile"), "utf8");
+  const recipe = readFileSync(join(root, "native/vm-image/kernel.Dockerfile"), "utf8");
   const image = /^ARG DEBIAN_IMAGE=(\S+)$/m.exec(recipe)?.[1];
   if (!image) throw new Error("The native VM recipe does not pin DEBIAN_IMAGE.");
   mkdirSync(out, { recursive: true });

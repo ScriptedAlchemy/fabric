@@ -5,16 +5,12 @@ import { decodeJsonText } from "@fabric/contract";
 import type { ArtifactTask, GuestNetwork } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { manifestUrl } from "./build-dir.ts";
-import { buildImage } from "./container-image.ts";
-import type { BuildImageOptions, ImageRecipe } from "./container-image.ts";
 import type { CudaGrant } from "./environment-dispatch.ts";
 import { environmentName, parseConfig } from "./environment-store.ts";
 import type { EnvironmentRecord } from "./environment-store.ts";
 import type { TaskSource } from "./environment-task.ts";
 import { openControl } from "./exposes/control.ts";
 import { history } from "./jobs.ts";
-import { openActor } from "./sdk-actor.ts";
-import type { ActorDefinition } from "./sdk-actor.ts";
 import { taskCommand } from "./remote-task.ts";
 import type { TaskCallOptions, TaskArguments } from "./remote-task.ts";
 import { discoverCapabilities } from "./sdk-capabilities.ts";
@@ -29,11 +25,7 @@ import type { RunPlan } from "./sdk-task-plan.ts";
 import type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
 import type { OpenSpan, OpenSpanOptions } from "./exposes/span.ts";
 
-export { ActorOutcomeUnknown } from "./sdk-actor.ts";
-export { buildImage, ImageSetupError } from "./container-image.ts";
-export type { BuildImageOptions, BuiltImage, ExecOptions, ExecResult, ImageRecipe, ImageSetup } from "./container-image.ts";
 export type { BindingClient, BindingOptions, BindingTaskMethods, BindingTaskOptions } from "./bindgen-types.ts";
-export type { ActorDefinition, ActorStatus, ActorValue } from "./sdk-actor.ts";
 export type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
 export type { ProviderPlan, RunPlan } from "./sdk-task-plan.ts";
 export type { JobRecord, RegisteredRecord, SettledRecord, SettledState } from "./job-record.ts";
@@ -49,7 +41,7 @@ export type SessionOptions = Omit<OpenSpanOptions, "home" | "agent" | "assetBase
 
 export interface GuestCommandOptions extends CommandIO {
   requires?: readonly string[];
-  placement?: "local" | "fleet" | "portable" | "distributed" | "auto" | "project" | { on: string };
+  placement?: "local" | "fleet" | "portable" | "distributed" | "project" | { on: string };
   network?: GuestNetwork;
   project?: string | false;
   /** Mount the live project read-write. A single fleet guest otherwise runs on a copy and discards its writes. */
@@ -118,14 +110,6 @@ export interface EnvironmentInfo extends EnvironmentRecord {
   runningOn?: readonly string[];
 }
 
-export interface TaskMapOptions extends Cancellable {
-  concurrency?: number;
-}
-
-export type TaskOutcome =
-  | { status: "fulfilled"; value: CommandResult }
-  | { status: "rejected"; reason: unknown; id?: string };
-
 export interface Submission {
   id: Promise<string>;
   result: Promise<CommandResult>;
@@ -140,9 +124,9 @@ function flags(values: Record<string, string | number | readonly string[] | unde
   });
 }
 
-function command(file: string, args: readonly string[], prefix: readonly string[] = []) {
+function command(file: string, args: readonly string[]) {
   if (!Array.isArray(args)) throw new TypeError("Provide arguments as a string array.");
-  const argv = [file, ...prefix, ...args];
+  const argv = [file, ...args];
   if (!file || argv.some(arg => typeof arg !== "string" || arg.includes("\0"))) {
     throw new TypeError("Provide an executable and string arguments without NUL characters.");
   }
@@ -322,10 +306,6 @@ export function createFabric(options: { home?: string; project?: string; manifes
   return {
     ...openControl({ home }),
     run, submit, close,
-    /** Build a root tar from a container image and a JavaScript setup hook. See buildImage. */
-    buildImage(recipe: ImageRecipe, buildOptions: Omit<BuildImageOptions, "home" | "directory"> & { directory?: string }) {
-      return retain(buildImage(recipe, { ...buildOptions, home, directory: resolve(project, buildOptions.directory ?? "."), signal: clientSignal(buildOptions.signal) }));
-    },
     tasks({ from, signal }: CapabilityLoadOptions = {}) {
       return retain(capabilities.tasks(from, clientSignal(signal)));
     },
@@ -439,87 +419,6 @@ export function createFabric(options: { home?: string; project?: string; manifes
         return env;
       },
       async removeSnapshot(snapshot: string, io?: Cancellable) { await manage(["remove-snapshot", environmentName(snapshot)], io); },
-    },
-    task(file: string, ...params: [options?: GuestCommandOptions] | [args: readonly string[], options?: GuestCommandOptions]) {
-      const [first = {}, second = {}] = params;
-      const hasPrefix = Array.isArray(first);
-      if (!hasPrefix && (params.length > 1 || !first || typeof first !== "object")) {
-        throw new TypeError("Provide task arguments as a string array.");
-      }
-      const options = (hasPrefix ? second : first) as GuestCommandOptions;
-      const prefix = command(file, hasPrefix ? first : []).slice(1);
-      const argv = (args: readonly string[] = []) => command(file, args, prefix);
-      const flags = runFlags({ ...options, placement: options.placement ?? "fleet" }, project);
-      const io: CommandIO = { ...options, ...(options.stdin instanceof Uint8Array && { stdin: Buffer.from(options.stdin) }) };
-      const taskSignal = (signal?: AbortSignal) =>
-        AbortSignal.any([lifetime.signal, io.signal, signal].filter(s => s !== undefined));
-      const execute = (args: readonly string[] = [], { signal }: Cancellable = {}) =>
-        submission(["run", ...flags, ...argv(args)], { ...io, signal: taskSignal(signal) });
-      async function collect(inputs: readonly (readonly string[])[], { concurrency = 4, signal }: TaskMapOptions, settle: boolean) {
-        if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new RangeError("Task concurrency must be a positive integer.");
-        // Validate and snapshot every input before the first guest can start.
-        const commands = Array.from(inputs, args => argv(args));
-        const stop = new AbortController();
-        const cancelled = AbortSignal.any([stop.signal, taskSignal(signal)]);
-        const outcomes = new Array<TaskOutcome>(commands.length);
-        let next = 0;
-        const worker = async () => {
-          while (!cancelled.aborted && next < commands.length) {
-            const i = next++;
-            const job = submission(["run", ...flags, ...commands[i]!], { ...io, signal: cancelled });
-            try {
-              outcomes[i] = { status: "fulfilled", value: await job.result };
-            } catch (reason) {
-              if (!settle) stop.abort(reason);
-              const id = await job.id.catch(() => undefined);
-              outcomes[i] = { status: "rejected", reason, ...(id && { id }) };
-            }
-          }
-        };
-        await Promise.all(Array.from({ length: Math.min(concurrency, commands.length) }, worker));
-        if (!settle) cancelled.throwIfAborted();
-        while (next < commands.length) outcomes[next++] = { status: "rejected", reason: cancelled.reason };
-        return outcomes;
-      }
-      return {
-        submit: execute,
-        run(args?: readonly string[], io?: Cancellable) { return execute(args, io).result; },
-        plan(args?: readonly string[], io?: PlanChecks) { return plan(flags, argv(args), { ...io, signal: taskSignal(io?.signal) }); },
-        async map(inputs: readonly (readonly string[])[], options: TaskMapOptions = {}) {
-          const outcomes = await retain(collect(inputs, options, false));
-          return outcomes.map(outcome => {
-            if (outcome.status === "rejected") throw outcome.reason;
-            return outcome.value;
-          });
-        },
-        mapSettled(inputs: readonly (readonly string[])[], options: TaskMapOptions = {}) {
-          return retain(collect(inputs, options, true));
-        },
-      };
-    },
-    async actor(name: string, definition?: ActorDefinition) {
-      lifetime.signal.throwIfAborted();
-      const actor = await retain(openActor(home, name, definition, (env, argv, stdin, signal, onJob, ticket) =>
-        job(["env", "exec", env, "--report-fd", "3", "--record-fd", String(recordFd), "--actor-dispatch", ticket, "--stdin", "--", ...argv],
-          { stdin, ...(signal && { signal }), onRecord(record) {
-            if (record.type === "registered") onJob(record.id);
-          } }), lifetime.signal));
-      return {
-        ...actor,
-        async call(message: Parameters<typeof actor.call>[0], options?: Parameters<typeof actor.call>[1]) {
-          lifetime.signal.throwIfAborted();
-          const signal = options?.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal;
-          return retain(actor.call(message, { ...options, signal }));
-        },
-        async recover(...args: Parameters<typeof actor.recover>) {
-          lifetime.signal.throwIfAborted();
-          await retain(actor.recover(...args));
-        },
-        async remove() {
-          lifetime.signal.throwIfAborted();
-          await retain(actor.remove());
-        },
-      };
     },
   };
 }

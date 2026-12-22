@@ -1,8 +1,8 @@
 export type { DataTransfer, JobTransfer, SpanStreamBytes, TransferLink } from "./transfer.ts";
 export { maxRootRdmaLinks, parseRdmaLink, parseRootRdmaFrame, parseRootRdmaRequest, rootRdmaHeader } from "./root-rdma.ts";
 export type { RootRdmaFrame, RootRdmaLink, RootRdmaOffer, RootRdmaRequest } from "./root-rdma.ts";
-export { guestRootBuilder, guestRootHeader, parseGuestRoot, parseGuestRootJson } from "./guest-root.ts";
-export type { GuestRoot, GuestRootOffer } from "./guest-root.ts";
+export { guestRootBuilder, guestRootHeader, imageByDigest, isImageRoot, parseGuestImageFetchJson, parseGuestRoot, parseGuestRootJson, parseJobRootJson } from "./guest-root.ts";
+export type { GuestImageFetch, GuestImageRoot, GuestRoot, GuestRootOffer, JobRoot } from "./guest-root.ts";
 export {
   guestArchitecture,
   guestPlatform,
@@ -63,6 +63,8 @@ export {
   parseProviderCapabilitiesJson,
   validateAgainstSchema,
 } from "./capabilities.ts";
+export { outcomes } from "./run.ts";
+export type { GitSource, JobOptions, JobResult, JobSetup, JobSink, Outcome } from "./run.ts";
 export { workspaceOwners } from "./placement.ts";
 export type { WorkspaceOwners, WorkspaceOwnership } from "./placement.ts";
 export { readLines } from "./streaming.ts";
