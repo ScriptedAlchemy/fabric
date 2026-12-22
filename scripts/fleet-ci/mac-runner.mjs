@@ -21,8 +21,8 @@ const runnerDigest = "7858ee3f0b31047857e4d2a5ab1858ac57dc585152033cc3c806434376
 export const tools = [
   { name: "node", version: "26.15.1", url: "https://nodejs.org/dist/v26.15.1/node-v26.15.1-darwin-arm64.tar.gz",
     sha256: "61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515" },
-  { name: "go", version: "1.27.4", url: "https://go.dev/dl/go1.27.4.darwin-arm64.tar.gz",
-    sha256: "91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4" },
+  { name: "go", version: "1.27.5", url: "https://go.dev/dl/go1.27.5.darwin-arm64.tar.gz",
+    sha256: "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0" },
 ];
 const home = join(homedir(), ".local/share/fabric-ci-mac");
 const template = join(home, "runner");
