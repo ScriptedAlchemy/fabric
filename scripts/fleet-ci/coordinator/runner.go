@@ -9,11 +9,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -87,39 +84,12 @@ func jitTar(encoded string) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-const retrySlotAfter = time.Minute
+const retryAfter = time.Minute
 
 type marker struct {
-	Name, Phase, FabricID string
-	SetID, RunnerID       int
-	At                    time.Time
-}
-
-func readMarker(path string, p pool, now time.Time) (marker, error) {
-	var m marker
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return m, nil
-	}
-	invalid := errors.New("invalid private slot marker")
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > 4096 {
-		return m, invalid
-	}
-	data, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(data, &m) != nil || !runnerNamed(p, m.Name) || m.SetID != p.setID || m.RunnerID < 0 ||
-		m.At.IsZero() || m.At.After(now) || (m.FabricID != "" && !jobID.MatchString(m.FabricID)) {
-		return marker{}, invalid
-	}
-	switch m.Phase {
-	case "mint", "unused", "settled":
-	case "dispatch":
-		if m.RunnerID <= 0 {
-			return marker{}, invalid
-		}
-	default:
-		return marker{}, invalid
-	}
-	return m, nil
+	Name, Phase     string
+	SetID, RunnerID int
+	At              time.Time
 }
 
 type runnerAPI interface {
@@ -180,105 +150,4 @@ func mint(ctx context.Context, client runnerAPI, p pool, m *marker, save func() 
 		return nil, err
 	}
 	return jitTar(jit.EncodedJITConfig)
-}
-
-type workerRuntime struct {
-	now     func() time.Time
-	inspect func(context.Context, string) fabricJob
-	launch  func(context.Context, pool, []byte, func(string) error) (settlement, error)
-}
-
-func (rt workerRuntime) run(ctx context.Context, client runnerAPI, p pool, path string) error {
-	old, err := readMarker(path, p, rt.now())
-	if err != nil {
-		return err
-	}
-	switch old.Phase {
-	case "dispatch":
-		var job fabricJob
-		if old.FabricID != "" {
-			job = rt.inspect(ctx, old.FabricID)
-		}
-		// A lost or killed guest may have been running a job, so its registration is left for GitHub to retire.
-		if job.settled() {
-			if err := removeUnused(ctx, client, old); err != nil {
-				return err
-			}
-		} else if !job.guestGone(rt.now()) && rt.now().Before(old.At.Add(guestHold)) {
-			return errors.New("previous Fabric guest is unconfirmed")
-		}
-	case "mint", "unused":
-		if err := removeUnused(ctx, client, old); err != nil {
-			return err
-		}
-	}
-	m := newRunner(p, rt.now())
-	save := func() error {
-		if err := writePrivate(path, m); err != nil {
-			return errors.New("save private slot marker")
-		}
-		return nil
-	}
-	retire := func() error {
-		m.Phase = "unused"
-		if err := save(); err != nil {
-			return err
-		}
-		if err := removeUnused(ctx, client, m); err != nil {
-			return err
-		}
-		m.Phase = "settled"
-		return save()
-	}
-	registration, err := mint(ctx, client, p, &m, save)
-	if err != nil {
-		if m.RunnerID > 0 {
-			err = errors.Join(err, retire())
-		}
-		return err
-	}
-	m.Phase, m.At = "dispatch", rt.now()
-	if err := save(); err != nil {
-		return err
-	}
-	report, err := rt.launch(ctx, p, registration, func(id string) error {
-		m.FabricID = id
-		if err := save(); err != nil {
-			return err
-		}
-		log.Printf("runner %s registered Fabric job %s", m.Name, id)
-		return nil
-	})
-	m.At = rt.now()
-	if err != nil || !report.releasesSlot() {
-		if err := save(); err != nil {
-			return err
-		}
-		return fmt.Errorf("runner %s Fabric job %q exit unconfirmed", m.Name, m.FabricID)
-	}
-	log.Printf("runner %s Fabric job %s settled %s", m.Name, m.FabricID, report.state)
-	if err := retire(); err != nil {
-		return err
-	}
-	if report.state != "succeeded" {
-		return errors.New("Fabric guest did not exit successfully")
-	}
-	return nil
-}
-
-func worker(ctx context.Context, repo string, p pool, dir, slot string) error {
-	held, err := lock(filepath.Join(dir, slot+".lock"))
-	if err != nil {
-		return errors.New("worker slot is already owned")
-	}
-	defer held.Close()
-	client, err := githubClient(ctx, repo, "worker", p.setID)
-	if err != nil {
-		return err
-	}
-	if _, err := readSet(ctx, client, p); err != nil {
-		return err
-	}
-	rt := workerRuntime{now: time.Now, inspect: inspectFabric, launch: launchFabric}
-	return rt.run(ctx, client, p, filepath.Join(dir, slot+".json"))
 }

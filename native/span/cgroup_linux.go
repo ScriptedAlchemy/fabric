@@ -59,11 +59,10 @@ func newCgroups() *cgroups {
 	return c
 }
 
-// delegateLimits lets the cgroups inside dir limit memory and processes. A guest kernel may lack either controller.
+// delegateLimits lets the cgroups inside dir limit memory and processes, or changes nothing. It asks for both at once: where
+// dir has processes the kernel refuses memory but accepts pids alone, and then no process can start in the cgroups inside.
 func delegateLimits(dir string) {
-	for _, controller := range []string{"+memory", "+pids"} {
-		os.WriteFile(filepath.Join(dir, "cgroup.subtree_control"), []byte(controller), 0)
-	}
+	os.WriteFile(filepath.Join(dir, "cgroup.subtree_control"), []byte("+memory +pids"), 0)
 }
 
 // root returns the cgroup of a root, made on first use. The caller holds c.mu.

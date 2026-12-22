@@ -34,8 +34,11 @@ test.skipIf(Boolean(reason))("the built browser form boots HTTP and disk remotes
   }
 
   const output = page.locator("output");
+  // The page leaves "Booting…" for the guest's answer or an error, however long the host takes.
+  const booted = () => expect.element(output).not.toHaveText("Booting…", { timeout: 0 });
   await page.getByRole("textbox", { name: "HTTP manifest" }).fill(new URL("/web/mf-manifest.json", origin).href);
   await page.getByRole("button", { name: "Boot HTTP remote" }).click();
+  await booted();
   await expect.element(output).toHaveText("Linux aarch64");
   const bootAsset = Number(process.env.FABRIC_RSTEST_CPUS) > 1 && navigator.hardwareConcurrency > 1
     ? process.env.FABRIC_RSTEST_SMP_ASSET : "unkernel.wasm";
@@ -44,6 +47,7 @@ test.skipIf(Boolean(reason))("the built browser form boots HTTP and disk remotes
   }
 
   await page.getByLabel("Local remote directory").setInputFiles(`${directory}/web`);
+  await booted();
   await expect.element(output).toHaveText("Linux aarch64");
   const diskAssets = performance.getEntriesByType("resource").filter(
     (entry): entry is PerformanceResourceTiming =>

@@ -37,6 +37,8 @@ type fakeGitHub struct {
 	minted     int
 	registered []string
 	mintErr    error
+	acquireErr error
+	removeErr  error
 }
 
 func newFakeGitHub(p pool) *fakeGitHub {
@@ -48,6 +50,9 @@ func (f *fakeGitHub) GetRunnerScaleSetByID(context.Context, int) (*scaleset.Runn
 }
 
 func (f *fakeGitHub) AcquireJobs(_ context.Context, ids []int64) ([]int64, error) {
+	if f.acquireErr != nil {
+		return nil, f.acquireErr
+	}
 	f.set.Statistics.TotalAssignedJobs += len(ids)
 	return ids, nil
 }
@@ -73,6 +78,9 @@ func (f *fakeGitHub) GetRunnerByName(_ context.Context, name string) (*scaleset.
 func (f *fakeGitHub) RemoveRunner(_ context.Context, id int64) error {
 	for name, known := range f.runners {
 		if int64(known) == id {
+			if f.removeErr != nil {
+				return f.removeErr
+			}
 			if f.busy[name] {
 				return fmt.Errorf("delete runner: %w", scaleset.JobStillRunningError)
 			}
@@ -158,7 +166,8 @@ type liveFixture struct {
 	clock   time.Time
 	offered int
 	members []string
-	host    hostLoad // What every machine reports about itself.
+	host    hostLoad       // What every machine reports about itself.
+	free    map[string]int // Memory for another guest on the machines that report it.
 }
 
 func newLiveFixture(t *testing.T) *liveFixture {
@@ -177,11 +186,18 @@ func (f *liveFixture) restart(c spanConfig, dir string) {
 	d.hosts = func() hostSnapshot {
 		machines := map[string]hostLoad{"": f.host}
 		for _, name := range f.members {
-			machines[name] = f.host
+			host := f.host
+			if free, known := f.free[name]; known {
+				host.FreeMemoryMiB = &free
+			}
+			machines[name] = host
 		}
 		return hostSnapshot{f.clock, machines}
 	}
 	d.client, d.session, d.max = f.github, f.github, func(n int) { f.offered = n }
+	if err := d.loadOffers(); err != nil {
+		f.t.Fatal(err)
+	}
 	f.dispatcher = d
 }
 
@@ -217,23 +233,23 @@ func opened(t *testing.T, idle float64, availableMiB int) *liveFixture {
 	}
 	f.fake.measure("span-1", idle, availableMiB)
 	f.step(liveTick, nil)
-	if !f.up() || f.offered != everyJob {
-		t.Fatalf("with a ready Span: up %t, offered %d", f.up(), f.offered)
+	if want := 2 * min(int(idle)/runnerCPUs, (availableMiB-reserveMemoryMiB)/runnerMemoryMiB); !f.up() || f.offered != want {
+		t.Fatalf("with a ready Span: up %t, offered %d, want %d", f.up(), f.offered, want)
 	}
 	return f
 }
 
 func TestMeasuredRoomDecidesHowManyRunnersStart(t *testing.T) {
-	f := opened(t, 20, 60000)
+	f := opened(t, 40, 60000)
 	f.step(liveTick, jobAvailable(slices.Collect(maps.Keys(map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true, 8: true, 9: true, 10: true, 11: true, 12: true}))...))
 	for _, member := range f.members {
 		if n := len(slices.DeleteFunc(slices.Clone(f.fake.started), func(r StartRequest) bool { return r.Member != member })); n != 5 {
 			t.Fatalf("%d runners on %s, want 5", n, member)
 		}
 	}
-	// Two members with 20 idle CPUs hold five new runners each until those show what they use.
-	if len(f.fake.started) != 10 {
-		t.Fatalf("started %d runners, want 10", len(f.fake.started))
+	// Two members with 40 idle CPUs hold five new runners each until those show what they use.
+	if len(f.fake.started) != 10 || f.github.set.Statistics.TotalAssignedJobs != 10 || f.offered != 10 {
+		t.Fatalf("started %d runners, took %d jobs and offered %d, want 10 each", len(f.fake.started), f.github.set.Statistics.TotalAssignedJobs, f.offered)
 	}
 	f.step(liveTick, nil)
 	if len(f.fake.started) != 10 {
@@ -242,14 +258,14 @@ func TestMeasuredRoomDecidesHowManyRunnersStart(t *testing.T) {
 	for _, r := range f.fake.started {
 		f.github.take(r.ID)
 	}
-	f.fake.measure("span-1", 3.9, 60000)
+	f.fake.measure("span-1", 7.9, 60000)
 	f.step(2*settleTime, nil)
-	f.fake.measure("span-1", 20, reserveMemoryMiB+runnerMemoryMiB-1)
+	f.fake.measure("span-1", 40, reserveMemoryMiB+runnerMemoryMiB-1)
 	f.step(liveTick, nil)
 	if len(f.fake.started) != 10 {
 		t.Fatalf("started %d runners without room", len(f.fake.started))
 	}
-	f.fake.measure("span-1", 19, 60000)
+	f.fake.measure("span-1", 39, 60000)
 	f.step(liveTick, nil)
 	f.step(liveTick, nil)
 	if len(f.fake.started) != 12 {
@@ -290,13 +306,31 @@ func TestALostRunnerIsNeverReplacedWhileGitHubCountsItsJob(t *testing.T) {
 	// Another job does get a runner meanwhile, and only one.
 	f.step(liveTick, jobAvailable(2))
 	f.step(liveTick, nil)
+	f.step(2*heartbeat, nil)
 	if len(f.fake.started) != 2 {
 		t.Fatalf("%d starts for one new job beside a lost one", len(f.fake.started))
+	}
+	// Without an answer about the lost runner, GitHub's count of running jobs still keeps its job from a second one.
+	f.github.removeErr = errors.New("HTTP 500")
+	f.step(2*heartbeat, nil)
+	f.step(2*heartbeat, nil)
+	f.github.removeErr = nil
+	if len(f.fake.started) != 2 {
+		t.Fatalf("%d starts while GitHub does not answer about the lost runner", len(f.fake.started))
 	}
 	f.github.finish(name)
 	f.step(2*heartbeat, nil)
 	if f.github.runners[name] != 0 || len(f.fake.started) != 2 {
 		t.Fatalf("after GitHub ended the job: registrations %v, %d starts", f.github.runners, len(f.fake.started))
+	}
+}
+
+func TestAJobRunningOnAnUnknownRunnerGetsNoOther(t *testing.T) {
+	f := opened(t, 20, 60000)
+	f.github.set.Statistics.TotalAssignedJobs, f.github.set.Statistics.TotalRunningJobs = 1, 1
+	f.step(2*heartbeat, nil)
+	if len(f.fake.started) != 0 {
+		t.Fatal("started a runner for a job that already runs, though its runner's state is gone")
 	}
 }
 
@@ -440,6 +474,31 @@ func TestHandOver(t *testing.T) {
 	}
 }
 
+func TestASpanOpensOnTheMachinesWithRoom(t *testing.T) {
+	f := newLiveFixture(t)
+	c := f.next.Config
+	c.MemoryMiB = 32768
+	f.restart(c, f.dir)
+	f.free = map[string]int{"one": 32767, "two": 32768}
+	f.step(0, nil)
+	if got := f.fake.held[0].Members; !slices.Equal(got, []string{"two"}) {
+		t.Fatalf("opened on %v", got)
+	}
+	f.fake.measure("span-1", 20, 60000)
+	f.step(liveTick, nil)
+	// Moving to another single machine gains nothing.
+	f.free = map[string]int{"one": 40000, "two": 0}
+	f.step(rejoinAfter, nil)
+	if len(f.fake.held) != 1 || !f.up() {
+		t.Fatalf("%d Spans, up %t", len(f.fake.held), f.up())
+	}
+	f.free["two"] = 40000
+	f.step(heartbeat, nil)
+	if len(f.fake.held) != 2 || !slices.Equal(f.fake.held[1].Members, []string{"one", "two"}) {
+		t.Fatalf("with room on both: %+v", f.fake.held)
+	}
+}
+
 func TestASpanTakesNoJobItsProvidersMightEnd(t *testing.T) {
 	f := opened(t, 20, 60000)
 	f.step(replaceAfter, nil)
@@ -455,14 +514,14 @@ func TestASpanTakesNoJobItsProvidersMightEnd(t *testing.T) {
 }
 
 func TestAnOldSpanStillUsesTheMachinesItShares(t *testing.T) {
-	f := opened(t, 4, 60000)
+	f := opened(t, 8, 60000)
 	c := f.next.Config
 	c.Image = "second"
 	f.restart(c, f.dir)
 	f.step(reopenAfter, nil)
 	f.fake.measure("span-2", 20, 60000)
 	f.step(liveTick, jobAvailable(1, 2, 3, 4))
-	// The old guest keeps 16 of each machine's 20 CPUs busy, which leaves one runner's worth on each.
+	// The old guest keeps 12 of each machine's 20 CPUs busy, which leaves one runner's worth on each.
 	if len(f.fake.started) != 2 {
 		t.Fatalf("started %d runners beside a busy old Span, want 2", len(f.fake.started))
 	}
@@ -549,6 +608,33 @@ func TestTheSignalRecoversWithoutAJobToTryWith(t *testing.T) {
 	}
 }
 
+func TestAnOfferOutlivesTheMessageThatBroughtIt(t *testing.T) {
+	f := newLiveFixture(t)
+	f.step(0, jobAvailable(1, 2, 3))
+	f.step(liveTick, &scaleset.RunnerScaleSetMessage{JobCompletedMessages: []*scaleset.JobCompleted{{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 2}}}})
+	f.restart(f.next.Config, f.dir)
+	f.fake.measure("span-1", 20, 60000)
+	// GitHub may refuse one of them for good.
+	f.github.acquireErr = errors.New("HTTP 404")
+	f.step(liveTick, nil)
+	if len(f.fake.started) != 0 || len(f.offers) != 2 {
+		t.Fatalf("%d starts and offers %v while GitHub refuses", len(f.fake.started), f.offers)
+	}
+	f.github.acquireErr = nil
+	f.watch(5*time.Minute, func() {})
+	if len(f.fake.started) != 2 || len(f.offers) != 0 {
+		t.Fatalf("%d starts, offers left %v", len(f.fake.started), f.offers)
+	}
+	f.github.set.Statistics.TotalAssignedJobs = 0
+	f.fake.measure("span-1", 0, 60000)
+	f.step(liveTick, jobAvailable(4))
+	f.step(offerLifetime, nil)
+	f.step(liveTick, jobAvailable())
+	if len(f.offers) != 0 {
+		t.Fatalf("kept a void offer %v", f.offers)
+	}
+}
+
 func TestFullMachinesTurnNewRunsAway(t *testing.T) {
 	f := opened(t, 20, 60000)
 	f.fake.measure("span-1", 0, 60000)
@@ -588,14 +674,14 @@ func TestOtherWorkOnAHostTakesRoom(t *testing.T) {
 		host hostLoad
 		want int
 	}{
-		{"idle", hostLoad{Cores: 20, HostCPUPercent: number(0), HostAvailableMiB: number(100000)}, 10},
-		{"busy", hostLoad{Cores: 20, HostCPUPercent: number(75)}, 2},
-		{"full", hostLoad{Cores: 20, HostCPUPercent: number(95)}, 0},
+		{"idle", hostLoad{Cores: 40, HostCPUPercent: number(0), HostAvailableMiB: number(100000)}, 10},
+		{"busy", hostLoad{Cores: 40, HostCPUPercent: number(75)}, 2},
+		{"full", hostLoad{Cores: 40, HostCPUPercent: number(95)}, 0},
 		{"short of memory", hostLoad{HostAvailableMiB: number(reserveMemoryMiB + 2*runnerMemoryMiB)}, 4},
 		{"under pressure or paused", hostLoad{Backends: []string{}}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := opened(t, 20, 60000)
+			f := opened(t, 40, 60000)
 			tc.host.State = "ready"
 			if tc.host.Backends == nil {
 				tc.host.Backends = []string{"native-vm"}
@@ -643,27 +729,48 @@ func TestABadRunnerFileStopsNothing(t *testing.T) {
 	}
 }
 
-func TestLivePoolsHaveTheirOwnScaleSets(t *testing.T) {
-	slots := (config{}).pools()
-	for i, p := range livePools() {
-		if p.label != "fabric-live-"+p.arch || p.platform != slots[i].platform || p.label == slots[i].label {
-			t.Fatalf("live pool %+v beside slot pool %+v", p, slots[i])
-		}
-		p.setID = 17
-		if verifySet(testSet(p), p) != nil || verifySet(testSet(p), slots[i]) == nil {
-			t.Fatal("a scale set passes for the wrong pool")
-		}
-	}
+func TestPrivateConfiguration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "live.json")
 	span := spanConfig{Fabric: "/bin/fabric", Home: "/home", Image: "sha256:" + strings.Repeat("a", 64), Origin: "origin", Members: []string{"one"}, CPUs: 4, MemoryMiB: 8192}
-	if err := writePrivate(path, liveConfig{Repository: "owner/repo", X64: &span}); err != nil {
-		t.Fatal(err)
+	valid := liveConfig{Repository: "owner/repo", X64: &span}
+	load := func(c liveConfig, provision bool) error {
+		t.Helper()
+		if err := writePrivate(path, c); err != nil {
+			t.Fatal(err)
+		}
+		_, err := loadLiveConfig(path, provision)
+		return err
 	}
-	if _, err := loadLiveConfig(path, true); err != nil {
+	if err := load(valid, true); err != nil {
 		t.Fatalf("before provisioning: %v", err)
 	}
-	if _, err := loadLiveConfig(path, false); err == nil {
+	if load(valid, false) == nil {
 		t.Fatal("ran without a scale set ID")
+	}
+	for _, change := range []func(*liveConfig, *spanConfig){
+		func(c *liveConfig, _ *spanConfig) { c.Repository = "../repo" },
+		func(c *liveConfig, _ *spanConfig) { c.Repository = "owner/.." },
+		func(c *liveConfig, _ *spanConfig) { c.X64 = nil },
+		func(_ *liveConfig, s *spanConfig) { s.Image = "latest" },
+		func(_ *liveConfig, s *spanConfig) { s.SetID = -1 },
+		func(_ *liveConfig, s *spanConfig) { s.Fabric = "fabric" },
+		func(_ *liveConfig, s *spanConfig) { s.Members = []string{"origin"} },
+	} {
+		broken, changed := valid, span
+		broken.X64 = &changed
+		change(&broken, &changed)
+		if load(broken, true) == nil {
+			t.Fatalf("accepted %+v with %+v", broken, changed)
+		}
+	}
+	if err := load(valid, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadLiveConfig(path, true); err == nil {
+		t.Fatal("accepted a configuration others can read")
 	}
 }
 
@@ -680,7 +787,7 @@ case "$2" in
   *status=in_progress*) echo '{"workflow_runs":[{"id":3},{"id":4}]}';;
   */runs/1/*) echo '{"jobs":[` + job("queued", "fabric-live-x64", old) + `,` + job("queued", "fabric-live-x64", old) + `]}';;
   */runs/2/*) echo '{"jobs":[` + job("queued", "fabric-live-x64", fresh) + `]}';;
-  */runs/3/*) echo '{"jobs":[` + job("in_progress", "fabric-live-x64", old) + `,` + job("queued", "fabric-jit-x64", old) + `]}';;
+  */runs/3/*) echo '{"jobs":[` + job("in_progress", "fabric-live-x64", old) + `,` + job("queued", "fabric-live-arm64", old) + `]}';;
   */runs/4/*) echo '{"jobs":[` + job("completed", "ubuntu-26.04", old) + `,` + job("queued", "fabric-live-x64", old) + `]}';;
 esac
 `
@@ -719,6 +826,7 @@ fi
 printf '%s\n' "$@" > "$FABRIC_HOME/args"
 while [ "$1" != -- ]; do shift; done
 shift
+echo $$ > "$FABRIC_HOME/agent.pid"
 PATH="$FABRIC_HOME/bin:$PATH" exec "$@"
 `
 
@@ -781,7 +889,7 @@ func until(t *testing.T, d spanDir, condition func([]heldSpan) bool) []heldSpan 
 }
 
 func TestAHeldSpanRunsPlacedRunnersAndDrains(t *testing.T) {
-	d, g := processSpan(t, "/bin/sh", "-c", `cat > "$FABRIC_HOME/$1.in"
+	d, g := processSpan(t, "/bin/sh", "-c", `cat > "$FABRIC_HOME/$1.in"; echo "$FABRIC_CI_MEMBER,$FABRIC_SPAN_TARGET" > "$FABRIC_HOME/$1.member"
 while [ ! -e "$FABRIC_HOME/$1.go" ]; do sleep 0.05; done; echo bye; exit "$(cat "$FABRIC_HOME/$1.go")"`, "launcher")
 	if err := d.open(g); err != nil {
 		t.Fatal(err)
@@ -823,6 +931,9 @@ while [ ! -e "$FABRIC_HOME/$1.go" ]; do sleep 0.05; done; echo bye; exit "$(cat 
 	}
 	if input, err := os.ReadFile(file("a.in")); err != nil || string(input) != "first\x00bytes" {
 		t.Fatalf("the runner read %q, error %v", input, err)
+	}
+	if member, err := os.ReadFile(file("a.member")); err != nil || string(member) != "one,\n" {
+		t.Fatalf("the runner was pinned to %q, error %v", member, err)
 	}
 	if err := errors.Join(d.forget(name, "a"), d.forget(name, "b"), d.drain(name)); err != nil {
 		t.Fatal(err)
@@ -874,7 +985,39 @@ func TestAKilledRunnerIsLostAndAKilledHolderEndsItsSpan(t *testing.T) {
 	if err != nil || json.Unmarshal(out, &holder) != nil {
 		t.Fatalf("holder process %q, error %v", out, err)
 	}
+	if group, err := syscall.Getpgid(holder); err != nil || group != holder {
+		t.Fatalf("holder %d is in process group %d, which ends with the dispatcher's", holder, group)
+	}
 	if err := syscall.Kill(holder, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	until(t, d, func(held []heldSpan) bool { return len(held) == 0 })
+}
+
+func TestASpanThatEndsReportsItsRunnersLost(t *testing.T) {
+	d, g := processSpan(t, "/bin/sh", "-c", "exec sleep 1000", "launcher")
+	if err := d.open(g); err != nil {
+		t.Fatal(err)
+	}
+	name := until(t, d, func(held []heldSpan) bool { return len(held) == 1 && held[0].ready() })[0].name
+	if err := d.start(name, StartRequest{ID: "a", Member: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(string(d), "agent.pid"))
+	pid := 0
+	if err != nil || json.Unmarshal(data, &pid) != nil {
+		t.Fatalf("agent process %q, error %v", data, err)
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	held := until(t, d, func(held []heldSpan) bool {
+		return len(held) == 0 || held[0].status != nil && held[0].status.Jobs["a"].Done
+	})
+	if len(held) != 1 || !held[0].status.Jobs["a"].Lost || !held[0].status.Draining || len(held[0].status.Loads) != 0 {
+		t.Fatalf("after the Span ended: %+v", held)
+	}
+	if err := d.forget(name, "a"); err != nil {
 		t.Fatal(err)
 	}
 	until(t, d, func(held []heldSpan) bool { return len(held) == 0 })
