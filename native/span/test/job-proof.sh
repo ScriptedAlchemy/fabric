@@ -92,6 +92,8 @@ same "read-only below a bind" "$(start --user 0:0 --bind /data/tree:/tree:ro -- 
 # Another job's processes do not count against this one's limit for the user.
 start --user runner -- bash -c 'for i in $(seq 60); do sleep 4 & done; wait' & crowd=$!; sleep 1
 same "a user's process limit is the job's own" "$(start --user runner -- bash -c 'ulimit -u 40; sleep 0 & wait $! && echo started' 2>&1)" started; wait $crowd
+# A process whose parent is gone is collected when it ends, and the command's own status still counts.
+same "orphans are collected" "$(start --user runner -- bash -c '(sleep 0.3 & echo $! > /tmp/orphan); p=$(cat /tmp/orphan); for i in $(seq 40); do kill -0 $p 2>/dev/null || break; sleep 0.1; done; kill -0 $p 2>/dev/null && echo zombie; ps -eo stat= | grep -c ^Z; exit 9'; echo $?)" "$(printf '0\n9')"
 # Nothing outlives a job, not its daemons and not its files.
 start --user runner -- sh -c 'setsid sleep 987 > /dev/null 2>&1 & dd if=/dev/zero of=/tmp/big bs=1M count=64 2> /dev/null' > /dev/null
 ! pgrep -f 'sleep 987' > /dev/null || bad "a daemon outlived its job"; ok "a job's daemons end with it"

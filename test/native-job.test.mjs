@@ -743,6 +743,9 @@ test("QEMU attaches each job disk as a virtio-blk device with its serial", async
     { driver: "raw", "node-name": "disk2", "read-only": false, file: { driver: "file", filename: "/data/work.img", "read-only": false } },
   ]);
   assert.ok(args.includes("virtio-blk-pci,drive=disk2,serial=fabric-work,discard=off,write-zeroes=off"));
+  // Only the disk that goes with its VM may ignore the guest's flushes.
+  assert.deepEqual(blockdevs.map(({ cache, file }) => [cache, file.cache]),
+    [[undefined, undefined], [undefined, undefined], [{ "no-flush": true }, { "no-flush": true }]]);
   assert.ok(args.includes("virtio-blk-pci,drive=disk0,serial=fabric-root"));
   assert.ok(args.includes("virtio-blk-pci,drive=disk1,serial=scratch"));
   const directory = await mkdtemp(join(tmpdir(), "native-job-disks-"));

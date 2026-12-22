@@ -46,10 +46,12 @@ func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineCon
     loader.commandLine = options["--append"] ?? ""
     config.bootLoader = loader
     if let disks = options["--disks"] {
-        struct Disk: Decodable { let host: String; let serial: String; let readOnly: Bool }
+        struct Disk: Decodable { let host: String; let serial: String; let readOnly: Bool; let reserved: Bool? }
         config.storageDevices = try JSONDecoder().decode([Disk].self, from: Data(disks.utf8)).map { disk in
+            // The work disk goes with its VM, so nothing the guest syncs there has to reach the host's disk.
             let device = VZVirtioBlockDeviceConfiguration(attachment: try VZDiskImageStorageDeviceAttachment(
-                url: URL(fileURLWithPath: disk.host), readOnly: disk.readOnly))
+                url: URL(fileURLWithPath: disk.host), readOnly: disk.readOnly, cachingMode: .automatic,
+                synchronizationMode: disk.reserved == true ? .none : .full))
             device.blockDeviceIdentifier = disk.serial
             return device
         }

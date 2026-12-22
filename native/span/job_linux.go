@@ -236,7 +236,10 @@ func jobKeeper(spec jobSpec) int {
 	child.Args = jobStageArgs("init", spec)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	child.SysProcAttr = ids.namespace(syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWIPC)
-	return superviseJob(child, func(signal os.Signal) { child.Process.Signal(signal) })
+	return superviseJob(child, func(signal os.Signal) { child.Process.Signal(signal) }, func() syscall.WaitStatus {
+		child.Wait()
+		return child.ProcessState.Sys().(syscall.WaitStatus)
+	})
 }
 
 // shareCPUs moves the calling thread, and what it starts, to count of its cores. It takes those the fewest other jobs
@@ -478,7 +481,7 @@ func reapJobs(jobs string) {
 }
 
 // superviseJob starts child, passes on signals and returns its exit status, 128 plus the signal that ended it.
-func superviseJob(child *exec.Cmd, forward func(os.Signal)) int {
+func superviseJob(child *exec.Cmd, forward func(os.Signal), wait func() syscall.WaitStatus) int {
 	signals := make(chan os.Signal, 8)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2)
 	defer signal.Stop(signals)
@@ -503,9 +506,8 @@ func superviseJob(child *exec.Cmd, forward func(os.Signal)) int {
 			}
 		}
 	}()
-	child.Wait()
+	status := wait()
 	close(ended)
-	status := child.ProcessState.Sys().(syscall.WaitStatus)
 	if status.Signaled() {
 		return 128 + int(status.Signal())
 	}
@@ -541,7 +543,19 @@ func jobInit(spec jobSpec) int {
 		child.Dir = user.home
 	}
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: user.cred}
-	return superviseJob(child, func(signal os.Signal) { syscall.Kill(-child.Process.Pid, signal.(syscall.Signal)) })
+	return superviseJob(child, func(signal os.Signal) { syscall.Kill(-child.Process.Pid, signal.(syscall.Signal)) }, func() syscall.WaitStatus {
+		// The first process of a PID namespace inherits every orphan and must collect it when it ends.
+		for {
+			var status syscall.WaitStatus
+			if pid, err := syscall.Wait4(-1, &status, 0, nil); pid == child.Process.Pid {
+				return status
+			} else if err != nil && err != syscall.EINTR {
+				// The command cannot be gone without its status having been collected here.
+				jobFailed(fmt.Errorf("wait for the command: %w", err))
+				return syscall.WaitStatus(125 << 8)
+			}
+		}
+	})
 }
 
 // jobDevices are the device nodes a job sees. The guest's disks are not among them.
