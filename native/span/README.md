@@ -221,7 +221,7 @@ until its process exits. One placed elsewhere counts until its exit arrives, whi
 The `reasons=` line names the outcomes `declared-local` and `declared-remote`. Every fact in the list
 above, `FABRIC_SPAN=local`, `FABRIC_SPAN=remote` and `FABRIC_SPAN_COST=io` still decide first. The hub gives
 a placed process to the member with the most free vCPUs, counting the load that member last reported and what
-the hub has sent it since, so declared jobs sent away in a row go to different members when several are free.
+the hub has sent it since, so declared jobs sent away in a row go to different members when several are free. A placed process that sleeps is not part of that load, so when more placed processes are alive on a member than its load shows, the hub counts those instead.
 
 Each member inspects at most four exec notifications at a time across its roots.
 Before substituting the stub path it checks the notification is still valid and
