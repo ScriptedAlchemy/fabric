@@ -21,9 +21,8 @@ type artifact struct {
 	Bytes  int    `json:"bytes"`
 }
 
-// kernelPart is kernel.json, which kernel.Dockerfile writes.
-type kernelPart struct {
-	Variant      string              `json:"variant"`
+// provenance is what kernel.json and manifest.json both record.
+type provenance struct {
 	Architecture string              `json:"architecture"`
 	PageSize     int                 `json:"pageSize"`
 	Kernel       string              `json:"kernel"`
@@ -33,17 +32,17 @@ type kernelPart struct {
 	Sources      map[string]string   `json:"sources"`
 }
 
+// kernelPart is kernel.json, which kernel.Dockerfile writes.
+type kernelPart struct {
+	Variant string `json:"variant"`
+	provenance
+}
+
 type image struct {
-	Format        int                 `json:"format"`
-	Architecture  string              `json:"architecture"`
-	PageSize      int                 `json:"pageSize"`
-	AgentProtocol int                 `json:"agentProtocol"`
-	Kernel        string              `json:"kernel"`
-	Initramfs     string              `json:"initramfs"`
-	Files         map[string]artifact `json:"files"`
-	Inputs        []json.RawMessage   `json:"inputs"`
-	Packages      map[string]string   `json:"packages"`
-	Sources       map[string]string   `json:"sources"`
+	Format        int    `json:"format"`
+	AgentProtocol int    `json:"agentProtocol"`
+	Initramfs     string `json:"initramfs"`
+	provenance
 }
 
 // The recorded agent sources skip what isNativeSetupInput in
@@ -128,10 +127,10 @@ func run(sources, directory, out, variant, goImage string) error {
 		return err
 	}
 
-	recorded := part.Sources
+	joined := image{Format: 1, AgentProtocol: agentProtocol, Initramfs: initramfs, provenance: part.provenance}
 	record := func(name string) error {
 		file, err := measure(filepath.Join(sources, name))
-		recorded[name] = file.SHA256
+		joined.Sources[name] = file.SHA256
 		return err
 	}
 	for _, name := range []string{"Dockerfile", "archive.go", "manifest.go"} {
@@ -167,12 +166,9 @@ func run(sources, directory, out, variant, goImage string) error {
 	if err != nil {
 		return err
 	}
-	manifest, err := json.MarshalIndent(image{
-		Format: 1, Architecture: part.Architecture, PageSize: part.PageSize, AgentProtocol: agentProtocol,
-		Kernel: part.Kernel, Initramfs: initramfs,
-		Files:  map[string]artifact{part.Kernel: part.Files[part.Kernel], initramfs: packed},
-		Inputs: append([]json.RawMessage{golang}, part.Inputs...), Packages: part.Packages, Sources: recorded,
-	}, "", "  ")
+	joined.Files = map[string]artifact{part.Kernel: part.Files[part.Kernel], initramfs: packed}
+	joined.Inputs = append([]json.RawMessage{golang}, part.Inputs...)
+	manifest, err := json.MarshalIndent(joined, "", "  ")
 	if err != nil {
 		return err
 	}
