@@ -34,8 +34,9 @@ RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then \
       && { [ "$actual" = "$CHROMIUM_FILES_SHA256" ] || { echo "Chromium's files have digest $actual, not $CHROMIUM_FILES_SHA256." >&2; exit 1; }; }; \
     fi
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+# buildah, crun and netavark build the guest images in a job, which has no Docker. The preview job uses gh and jq.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      bash build-essential ca-certificates curl git gzip iproute2 libicu78 libkrb5-3 libssl3t64 libunwind8 \
+      bash buildah build-essential ca-certificates crun curl gh git gzip iproute2 jq libicu78 libkrb5-3 libssl3t64 libunwind8 netavark \
       libibverbs-dev librdmacm-dev openssl pkg-config procps python3 tar unzip util-linux xz-utils zlib1g zstd \
     && if [ "$(dpkg --print-architecture)" = amd64 ]; then \
       DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -67,4 +68,4 @@ WORKDIR /home/runner
 USER 1001:1001
 RUN for target in aarch64 x86_64; do \
       printf 'int main(void) { return 0; }\n' | "$target-linux-gnu-gcc" -static -x c - -o /tmp/link-check && rm /tmp/link-check || exit 1; \
-    done && test -r /opt/fabric-ci/hook.mjs && test -r /opt/fabric-ci/policy && node -v && npm -v && go version && zstd --version && bin/Runner.Listener --version && rm -rf _diag
+    done && test -r /opt/fabric-ci/hook.mjs && test -r /opt/fabric-ci/policy && node -v && npm -v && go version && buildah --version && crun --version && gh --version && jq --version && zstd --version && bin/Runner.Listener --version && rm -rf _diag
