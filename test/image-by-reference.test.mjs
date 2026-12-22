@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import fsp, { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpServer, request as requestHttp } from "node:http";
 import { Agent } from "node:https";
 import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:net";
@@ -462,10 +462,10 @@ test("a member reads and fetches only what an image names, and only with its gra
 test("a peer that stalls, trickles, forges or is off is given up, and the registry is used", async t => {
   const registry = standInRegistry(files(2)), directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-peer-")));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const reply = (statusCode, body) => Object.assign(Readable.from(body), { statusCode });
+  const reply = (statusCode, body) => Object.assign(Readable.from(body), { statusCode, headers: {} });
   async function* trickle() { for (;;) { await delay(20); yield Buffer.from("x"); } }
   const peers = { busy: () => reply(202, []), trickles: () => reply(200, trickle()), silent: () => new Promise(() => {}),
-    quiet: () => Object.assign(new Readable({ read() {} }), { statusCode: 200 }),
+    quiet: () => Object.assign(new Readable({ read() {} }), { statusCode: 200, headers: {} }),
     forges: () => reply(200, [Buffer.from("forged")]), off: () => { throw new Error("the provider is off"); } };
   await Promise.all(Object.entries(peers).map(async ([name, request]) => {
     let asked = 0;
@@ -480,6 +480,111 @@ test("a peer that stalls, trickles, forges or is off is given up, and the regist
     assert.deepEqual([traffic.peer, traffic.registry > layerSize(registry)], [0, true], name);
     assert.ok(asked <= 3, `${name} was asked ${asked} times`);
   }));
+});
+
+test("a neighbour that switches protocols is passed over, on the first question and on a layer after the manifest", async t => {
+  const registry = standInRegistry(files(2)), directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-peer-")));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { key, cert, id } = await providerIdentity(join(directory, "identity")), layers = registry.layers.map(layer => layer.digest.slice(7));
+  for (const switches of [() => true, digest => layers.includes(digest)]) {
+    const name = `always-${switches()}`, server = createTlsServer({ key, cert, minVersion: "TLSv1.3" }, socket => {
+      socket.on("error", () => {}).once("data", request => {
+        const digest = /^GET \/v1\/guest-images\/([0-9a-f]{64})/.exec(request)[1], body = registry.bytes(digest);
+        if (switches(digest)) return socket.write("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: x\r\n\r\n");
+        socket.write(`HTTP/1.1 200 OK\r\ncontent-length: ${body.length}\r\nconnection: close\r\n\r\n`);
+        socket.end(body);
+      });
+    }).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const address = { id, url: `https://127.0.0.1:${server.address().port}`, links: [] };
+    const peer = { id, request: (path, signal) => pinnedRequest(address, path, { signal }, { key, cert }) };
+    const store = await openImageLayers(join(directory, name), { room: () => 2 ** 30, fetch: registry.fetch, network: async () => ({ before: [peer], after: [] }), timing: { ...quick, silenceMs: 600_000, peerMs: 600_000 } });
+    const traffic = await collect(join(directory, `out-${name}`), store, registry.image, t.signal);
+    assert.deepEqual([traffic.peer > 0, traffic.registry >= layerSize(registry)], [name !== "always-true", true], name);
+  }
+});
+
+test("a cancelled job stops waiting for a neighbour, even when the request ignores the cancellation", async t => {
+  const registry = standInRegistry(files(1)), directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-peer-")));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const reason = new Error("the job was cancelled");
+  for (const when of ["search", "fetch"]) {
+    const waiting = Promise.withResolvers(), late = Promise.withResolvers(), stop = new AbortController();
+    const peer = { id: when, request: async path => {
+      if (when === "fetch" && !path.includes("fetch=1")) return Object.assign(Readable.from([]), { statusCode: 404, headers: {} });
+      waiting.resolve();
+      return late.promise;
+    } };
+    const store = await openImageLayers(join(directory, when), { room: () => 2 ** 30, fetch: registry.fetch, network: async () => ({ before: [peer], after: [] }),
+      timing: { ...quick, searchMs: 600_000, silenceMs: 600_000, peerMs: 600_000 } });
+    const reading = (await store.source(registry.image, stop.signal)).read(architecture);
+    await waiting.promise;
+    stop.abort(reason);
+    await assert.rejects(reading, reason, when);
+    const response = Object.assign(new Readable({ read() {} }), { statusCode: 200, headers: {} });
+    late.resolve(response);
+    if (!response.destroyed) await once(response, "close");
+  }
+});
+
+test("neighbours that only promise share one short wait, and one whose download goes on is waited for", async t => {
+  const registry = standInRegistry(files(3, 20_000)), directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-peer-")));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const asked = [0, 0, 0], open = (name, options) => openImageLayers(join(directory, name), { room: () => 2 ** 30, fetch: registry.fetch, ...options });
+  const promises = asked.map((_, index) => ({ id: `promises-${index}`, async request(path) {
+    if (path.includes("fetch=1")) asked[index]++;
+    // Numbers for a file whose size nobody knows yet prove nothing.
+    return Object.assign(Readable.from([]), { statusCode: path.includes("fetch=1") ? 202 : 404, headers: { "fabric-image-received": String(asked[index]) } });
+  } }));
+  const impatient = await open("impatient", { network: async () => ({ before: promises, after: [] }), timing: { ...quick, silenceMs: 1_500, peerMs: 6_000 } });
+  assert.equal((await collect(join(directory, "out"), impatient, registry.image, t.signal)).peer, 0);
+  // It is asked again after a second, and its time is up before the third question.
+  assert.ok(asked[0] <= 2 && !asked[1] && !asked[2], `the first one used up the time of all: ${asked}`);
+
+  // The holder's registry sends each layer in pieces, for longer than the other provider waits without news. The holder
+  // downloads only two at a time for others, so the third shows no bytes of its own for as long.
+  const pieces = 8, layers = registry.layers.map(layer => layer.digest.slice(7));
+  const slowly = async (url, options) => !layers.some(layer => String(url).includes(`cdn.test/blobs/sha256:${layer}`)) ? registry.fetch(url, options) : new Response(new ReadableStream({
+    async start(controller) {
+      const body = registry.bytes(/sha256:([0-9a-f]{64})/.exec(url)[1]);
+      for (let piece = 0; piece < pieces; piece++) {
+        await delay(400);
+        controller.enqueue(new Uint8Array(body.subarray(Math.floor(piece * body.length / pieces), Math.floor((piece + 1) * body.length / pieces))));
+      }
+      controller.close();
+    },
+  }));
+  const holder = await open("holder", { fetch: slowly, timing: { ...quick, abandonedMs: 600_000 } });
+  const server = createHttpServer((request, response) => { void holder.serve(request, response, new URL(request.url, "http://x").pathname, member); }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const peer = { id: "holder", request: async (path, signal) => {
+    const outgoing = requestHttp({ port: server.address().port, path, signal }).end();
+    return (await once(outgoing, "response"))[0];
+  } };
+  const patient = await open("patient", { fetch: () => assert.fail("the holder has it"), network: async () => ({ before: [peer], after: [] }), timing: { ...quick, silenceMs: 2_500, peerMs: 600_000 } });
+  assert.deepEqual((await collect(join(directory, "out-patient"), patient, registry.image, t.signal)).registry, 0);
+});
+
+test("a layer that goes on past its named size is cut off", async t => {
+  const registry = standInRegistry(files(1)), directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-peer-")));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const layer = registry.layers[0].digest.slice(7), chunk = 65_536, chunks = 1_000;
+  let sent = 0;
+  // It ends at last, so that a missing limit fails this test instead of filling the disk.
+  const endless = function* () { for (sent = 0; sent < chunks; sent++) yield Buffer.alloc(chunk); };
+  const fetch = async (url, options) => String(url).includes(`cdn.test/blobs/sha256:${layer}`) ? new Response(ReadableStream.from(endless())) : registry.fetch(url, options);
+  const store = await openImageLayers(join(directory, "store"), { room: () => 2 ** 30, fetch });
+  await assert.rejects(collect(join(directory, "out"), store, registry.image, t.signal), /sent more bytes than sha256:/);
+  assert.ok(sent < chunks / 10, `${sent} chunks were taken`);
+  assert.deepEqual((await readdir(join(directory, "store"))).filter(name => name.includes(layer) || name.includes("partial")), []);
+
+  // A neighbour is held to the size in the manifest too, and then the registry is used.
+  const peer = { id: "endless", request: async path => Object.assign(Readable.from(path.includes(layer) ? endless() : [registry.bytes(/([0-9a-f]{64})\?/.exec(path)[1])]), { statusCode: 200, headers: {} }) };
+  const other = await openImageLayers(join(directory, "other"), { room: () => 2 ** 30, fetch: registry.fetch, network: async () => ({ before: [peer], after: [] }), timing: quick });
+  assert.ok((await collect(join(directory, "out-other"), other, registry.image, t.signal)).registry >= layerSize(registry));
+  assert.ok(sent < chunks / 10, `${sent} chunks were taken`);
 });
 
 test("a download that waits can be cancelled, and one slow registry holds up neither other images nor uploads", async t => {
