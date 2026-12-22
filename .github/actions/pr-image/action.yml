@@ -1,16 +1,9 @@
 name: Check a native guest image
-description: Look up a guest image in the cache, or restore or build it and check it.
+description: Restore a guest image from the cache or build it, and check it.
 inputs:
   variant:
     description: Native image variant
     required: true
-  lookup:
-    description: Check cache availability without downloading
-    default: 'false'
-outputs:
-  hit:
-    description: Exact cache match
-    value: ${{ steps.cache.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -19,45 +12,35 @@ runs:
       shell: bash
       run: |
         image="$(git ls-files -s -- native/vm-image scripts/build-native-vm-image.sh ':!native/vm-image/*_test.go' ':!native/vm-image/LGPL-2.1.txt' | git hash-object --stdin)"
-        kernel="$(git ls-files -s -- native/vm-image/kernel.Dockerfile native/vm-image/build-kernel.sh 'native/vm-image/kernel*.config' native/vm-image/patches | git hash-object --stdin)"
+        kernel="$(git ls-files -s -- native/vm-image/kernel.Dockerfile native/vm-image/build-kernel.sh native/vm-image/container-build.sh 'native/vm-image/kernel*.config' native/vm-image/patches | git hash-object --stdin)"
         printf 'image=%s\nkernel=%s\n' "$image" "$kernel" >> "$GITHUB_OUTPUT"
     - id: cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
-        lookup-only: ${{ inputs.lookup }}
         key: native-image-${{ inputs.variant }}-${{ steps.inputs.outputs.image }}
         path: native-assets/images/${{ inputs.variant }}
     # The kernel and BusyBox. An agent change keeps this key, so the build below compiles no kernel.
     - id: kernel
-      if: inputs.lookup != 'true' && steps.cache.outputs.cache-hit != 'true'
+      if: steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         key: native-kernel-${{ inputs.variant }}-${{ steps.inputs.outputs.kernel }}
         path: build/native-kernel/${{ inputs.variant }}
-    - if: inputs.lookup != 'true' && steps.cache.outputs.cache-hit != 'true'
+    - if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
         VARIANT: ${{ inputs.variant }}
-      run: |
-        if [[ "$RUNNER_ENVIRONMENT" != github-hosted || ( "$VARIANT" != x86_64 && "$RUNNER_ARCH" != ARM64 ) ]]; then
-          echo "::error::The $VARIANT cache disappeared after lookup. Rerun to select a Docker builder."
-          exit 1
-        fi
-        if [[ "$VARIANT" == x86_64 && "$RUNNER_ARCH" == ARM64 ]]; then
-          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install amd64
-        fi
-        NATIVE_VM_KERNEL_DIR="$PWD/build/native-kernel/$VARIANT" NATIVE_VM_IMAGE_DIR="$PWD/native-assets/images/$VARIANT" scripts/build-native-vm-image.sh "$VARIANT"
-    - if: inputs.lookup != 'true'
-      shell: bash
+      run: NATIVE_VM_KERNEL_DIR="$PWD/build/native-kernel/$VARIANT" NATIVE_VM_IMAGE_DIR="$PWD/native-assets/images/$VARIANT" scripts/build-native-vm-image.sh "$VARIANT"
+    - shell: bash
       env:
         VARIANT: ${{ inputs.variant }}
       run: node scripts/fleet-ci/check-image.mjs "$VARIANT"
-    - if: inputs.lookup != 'true' && steps.cache.outputs.cache-hit != 'true'
+    - if: steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         key: ${{ steps.cache.outputs.cache-primary-key }}
         path: native-assets/images/${{ inputs.variant }}
-    - if: inputs.lookup != 'true' && steps.cache.outputs.cache-hit != 'true' && steps.kernel.outputs.cache-hit != 'true'
+    - if: steps.cache.outputs.cache-hit != 'true' && steps.kernel.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         key: ${{ steps.kernel.outputs.cache-primary-key }}

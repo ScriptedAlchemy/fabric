@@ -8,8 +8,9 @@
 #   scripts/build-native-vm-image.sh x86_64     # x86-64, same recipe
 #
 # NATIVE_VM_IMAGE_DIR=<directory> writes there instead. The builds run in
-# Docker. build-kernel.sh compiles the kernel, which takes a few minutes until
-# Docker has it cached; Dockerfile adds the agent, which takes seconds.
+# Docker, or with buildah where there is none. build-kernel.sh compiles the
+# kernel, which takes a few minutes until Docker has it cached; Dockerfile adds
+# the agent, which takes seconds.
 # NATIVE_VM_KERNEL_DIR=<directory> keeps the kernel part there and reuses the one
 # it finds. A part from other sources or for another variant is built again.
 set -euo pipefail
@@ -30,7 +31,7 @@ started=$SECONDS
 recipe="$root/native/vm-image"
 part="${NATIVE_VM_KERNEL_DIR:-$staging/kernel}"
 join() {
-  docker build --platform "$platform" --build-arg "NATIVE_VM_VARIANT=$variant" --build-context "kernel=$part" \
+  "$recipe/container-build.sh" --platform "$platform" --build-arg "NATIVE_VM_VARIANT=$variant" --build-context "kernel=$part" \
     --target "$1" --output "type=local,dest=$staging" "$recipe"
 }
 if [ -f "$part/kernel.json" ]; then

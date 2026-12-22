@@ -39,10 +39,10 @@ test("the smoke workflow checks stacked and retargeted pull requests without ski
     assert.ok(types.includes(type), `pull_request subscribes to ${type}`);
   }
   // A base edit needs fresh validation; title/body edits also run it. Skipping those jobs could replace a failed check.
-  for (const name of ["checks", "kernel", "smoke", "linux-helpers"]) {
+  for (const name of ["checks", "kernel", "smoke", "linux-helpers", "image"]) {
     const job = workflow.match(new RegExp(`^  ${name}:\\n((?:    .*\\n|\\n)*)`, "m"))?.[1];
     assert.ok(job, `the ${name} job exists`);
-    const guard = { smoke: "${{ !cancelled() && needs.kernel.outputs.wasm == 'success' }}", kernel: undefined }; // kernel needs route
+    const guard = { smoke: "${{ !cancelled() && needs.kernel.outputs.wasm == 'success' }}" };
     const trusted = "${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}";
     assert.equal(job.match(/^    if: (.+)$/m)?.[1], name in guard ? guard[name] : trusted, `the ${name} job is not filtered by PR activity`);
   }
@@ -65,8 +65,6 @@ test("the canary builds, boots and verifies the same packages it publishes", () 
   assert.match(workflow, /mac-helper:\n[\s\S]*?fabric-macos-[\s\S]*build-mac-helper\.mjs native-assets\n[\s\S]*?name: native-darwin-arm64\n/);
   assert.match(workflow, /linux-helpers:\n[\s\S]*?fabric-live-arm64[\s\S]*build-native\.mjs --helpers-only native-assets\/linux-arm64\n[\s\S]*?name: native-linux-arm64\n/);
   const image = workflow.match(/^  image:\n((?:    .*\n|\n)*)/m)?.[1];
-  assert.deepEqual([...image.matchAll(/- variant: (\S+)\n\s+runner: (\S+)/g)].map(([, variant, runner]) => [variant, /-arm$/.test(runner)]),
-    [["arm64", true], ["arm64-64k", true], ["x86_64", false]]);
   assert.match(image, /uses: \.\/\.github\/actions\/pr-image\n\s+with:\n\s+variant: \$\{\{ matrix\.variant \}\}\n/);
   assert.match(image, /name: native-image-\$\{\{ matrix\.variant \}\}\n\s+path: native-assets\n/);
   assert.match(preview, /needs: \[kernel, mac-helper, linux-helpers, image\]/);
