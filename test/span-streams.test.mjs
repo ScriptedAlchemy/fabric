@@ -586,7 +586,7 @@ for (const [finish, fd, outcome] of [
 for (const [name, outcome, arrives] of [
   ["a kill", { signal: 9 }],
   ["a kill that came after it ended", { status: 0 }],
-  ["a kill that lost its outcome", { error: "lost process" }, { signal: 9, lost: true }],
+  ["a kill before it could start", { error: "no such file", neverStarted: true }, { signal: 9, lost: true }],
 ]) {
   test(`the origin hears how a placed process ended when its stub went first: ${name}`, async t => {
     const { span, agents, capture } = await topology(t);
@@ -599,7 +599,7 @@ for (const [name, outcome, arrives] of [
     // What the origin agent sends when its stub is killed.
     await alpha.emit({ t: "signal", id, signal: 9 }, { t: "closed", id, fd: 1 }, { t: "closed", id, fd: 2 }, { t: "stub-done", id });
     await take(beta, "closed", id, 2);
-    await beta.emit({ t: "stats", id, ...usage }, { t: "exit", id, ...outcome });
+    await beta.emit(...(outcome.neverStarted ? [] : [{ t: "stats", id, ...usage }]), { t: "exit", id, ...outcome });
     assert.deepEqual(await take(alpha, "exit", id), { t: "exit", id, ...(arrives ?? outcome) });
     await alpha.emit({ t: "stats", id: root.id, ...usage }, { t: "exit", id: root.id, status: 0 });
     assert.deepEqual((await run).exit, { status: 0 });

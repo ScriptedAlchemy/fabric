@@ -4,7 +4,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -302,6 +301,12 @@ type proc struct {
 	stdin   *outbox[[]byte] // holds at most the credit this member granted for fd 0
 	out     [3]*allowance   // what this member may still send of fds 1 and 2
 	outputs [3]*os.File     // this member's ends of the process's fds 1 and 2
+	joins   [3]*joiner      // how the process's fds 1 and 2 are read
+}
+
+func (p *proc) sentInput() {
+	p.joins[1].sentInput()
+	p.joins[2].sentInput()
 }
 
 func (p *proc) deliver(f Frame) {
@@ -309,10 +314,12 @@ func (p *proc) deliver(f Frame) {
 	case In:
 		if p.stdin != nil {
 			p.stdin.push(v.Data)
+			p.sentInput()
 		}
 	case InEnd:
 		if p.stdin != nil {
 			p.stdin.close()
+			p.sentInput()
 		}
 	case Signal:
 		// SIGKILL ends the process with everything it started, as ending its command does.
@@ -498,7 +505,7 @@ func (m *member) run(st *starting, process *os.Process, fds *pipes, cgroup strin
 	s := st.spawn
 	id := s.ID
 	p := &proc{m: m, id: id, root: rootOf(s), cgroup: cgroup, pid: process.Pid, out: [3]*allowance{nil, newAllowance(), newAllowance()},
-		outputs: [3]*os.File{nil, fds.parent[1], fds.parent[2]}}
+		outputs: [3]*os.File{nil, fds.parent[1], fds.parent[2]}, joins: [3]*joiner{nil, newJoiner(fds.parent[1]), newJoiner(fds.parent[2])}}
 	socketInput := s.Sockets&1 != 0
 	var inputDone chan struct{}
 	if fds.parent[0] != nil {
@@ -520,7 +527,7 @@ func (m *member) run(st *starting, process *os.Process, fds *pipes, cgroup strin
 		outputs.Add(1)
 		go func() {
 			defer outputs.Done()
-			pump(fds.parent[fd], p.out[fd], func(b []byte) { m.toHub.push(Out{ID: id, FD: fd, Data: b}) })
+			pump(p.joins[fd], p.out[fd], func(b []byte) { m.toHub.push(Out{ID: id, FD: fd, Data: b}) })
 			if s.Sockets&(1<<fd) != 0 {
 				m.toHub.push(OutEnd{ID: id, FD: fd})
 			}
@@ -591,25 +598,4 @@ func exitFrame(id string, ws syscall.WaitStatus) Exit {
 	}
 	status := ws.ExitStatus()
 	return Exit{ID: id, Status: &status}
-}
-
-// pump reads r until end of file and hands each chunk to emit. It reads only what allow lets it send, so a writer
-// whose receiver is slow blocks as it would on a full pipe.
-func pump(r io.ReadCloser, allow *allowance, emit func([]byte)) {
-	defer r.Close()
-	for {
-		n := allow.wait(32 << 10)
-		if n == 0 {
-			return
-		}
-		buf := make([]byte, n)
-		n, err := r.Read(buf)
-		if n > 0 {
-			allow.spend(n)
-			emit(buf[:n])
-		}
-		if err != nil {
-			return
-		}
-	}
 }
