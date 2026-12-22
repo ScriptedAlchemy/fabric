@@ -1,4 +1,4 @@
-import { lstat, mkdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { field } from "@fabric/contract/wire";
 import { DiskBackingError, requireDisk } from "@fabric/guest/disk-backing";
@@ -43,6 +43,11 @@ export async function requireStagingDisk(real: string, shown: string, hint: stri
 
 export async function stagingDirectory(home: string, label: string): Promise<string> {
   return diskDirectory(stagingPath(home, label), homeHint);
+}
+
+/** A new private directory in staging. Its name starts with this process's ID, so `fabric clean` can tell when its owner is gone. */
+export async function stagingScratch(home: string, label: string) {
+  return mkdtemp(join(await stagingDirectory(home, label), `${process.pid}-`));
 }
 
 /** Create `path` as a private directory on a disk and answer its real path. */

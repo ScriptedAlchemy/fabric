@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createWriteStream } from "node:fs";
 import type { BigIntStats } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readdir, readlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readlink, writeFile } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -13,7 +13,7 @@ import type { Command } from "./local.ts";
 import { withdrawalConfirmed } from "./share.ts";
 import { gitBlobs, projectGitFiles } from "./git-workspace.ts";
 import { padding, sameEntry, tarEntry, zeros } from "./group-root.ts";
-import { stagingDirectory } from "./staging.ts";
+import { stagingScratch } from "./staging.ts";
 import { UsageError } from "./usage.ts";
 
 /** Where a copied run's guest finds the archive, and the declared outputs it hands back. */
@@ -197,7 +197,7 @@ async function* batched(chunks: AsyncIterable<Buffer>) {
  */
 export async function stageProjectCopy(home: string, project: string, outputs: readonly string[], signal: AbortSignal): Promise<ProjectCopy> {
   const started = performance.now();
-  const scratch = await mkdtemp(join(await stagingDirectory(home, "project-copy"), "copy-"));
+  const scratch = await stagingScratch(home, "project-copy");
   const discard = () => removeTree(scratch);
   try {
     const archiveDirectory = join(scratch, "archive"), outputsDirectory = join(scratch, "outputs");

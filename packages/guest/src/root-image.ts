@@ -913,8 +913,11 @@ async function cacheLockFile(cache: string, key: string) {
   if (lock && owned(lock) && lock.dev === parent.dev && lock.size === 0n && lock.nlink === 1n) return lock;
 }
 
+/** The directories of a Fabric home that hold cache entries. */
+const cacheKinds = ["roots", "image-archives", "group-archives"] as const;
+
 export interface CachedImage {
-  kind: "roots" | "image-archives";
+  kind: typeof cacheKinds[number];
   key: string;
   bytes: number;
   built: number;
@@ -1017,7 +1020,7 @@ async function inspectCachedImage(cache: string, kind: CachedImage["kind"], name
   if (!directory) return;
   const unverified = (where = path): undefined => { if (artifact) report?.(where); };
   if (!lock || locked && !sameFile(locked, lock) || !ownedDirectory(directory) || directory.dev !== lock.dev) return unverified();
-  const archive = kind === "image-archives";
+  const archive = kind !== "roots";
   const file = archive ? "root.tar" : "root.img";
   const metadata = archive ? "archive.json" : "root.json";
   const children = await readdir(path);
@@ -1128,7 +1131,7 @@ export async function cachedImages(home: string, onUnreadable?: (path: string) =
   const images: CachedImage[] = [];
   const seen = new Set<string>();
   if (!(await cacheStat(home).catch(error => skipUnreadable(error, home, onUnreadable)))?.isDirectory()) return images;
-  for (const kind of ["roots", "image-archives"] as const) {
+  for (const kind of cacheKinds) {
     const cache = join(home, kind);
     if (!ownedDirectory(await cacheStat(cache).catch(error => skipUnreadable(error, cache, onUnreadable)))) continue;
     const names = await readdir(cache).catch(error => skipUnreadable(error, cache, onUnreadable));
@@ -1148,7 +1151,7 @@ export async function cachedImages(home: string, onUnreadable?: (path: string) =
 
 export async function removeCachedImage(home: string, entry: CachedImage) {
   const { kind, key } = entry;
-  if (kind !== "roots" && kind !== "image-archives" || entry.pinned || entry.busy) return false;
+  if (!cacheKinds.includes(kind) || entry.pinned || entry.busy) return false;
   const cache = join(home, kind), name = basename(entry.path);
   try {
     if (!(await cacheStat(home))?.isDirectory() || !ownedDirectory(await cacheStat(cache)) || entry.path !== join(cache, name)) return false;

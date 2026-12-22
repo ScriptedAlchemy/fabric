@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 function fleetJobRefusal(env, event, policy) {
   const repository = env.GITHUB_REPOSITORY;
-  const mac = policy === "fabric-mac";
+  const mac = policy === "fabric-mac" || policy === "fabric-mac-main";
   if (policy !== "fabric" && !mac) {
     const ref = env.GITHUB_REF;
     const workflow = env.GITHUB_WORKFLOW_REF;
@@ -16,9 +16,11 @@ function fleetJobRefusal(env, event, policy) {
   if (!repository || !env.GITHUB_WORKFLOW_REF?.startsWith(`${repository}/.github/workflows/unkernel.yml@`)) {
     return `workflow ${env.GITHUB_WORKFLOW_REF ?? "unknown"} is not this repository's unkernel.yml`;
   }
-  if (mac && (!["route", "mac-helper"].includes(env.GITHUB_JOB) || env.GITHUB_EVENT_NAME !== "pull_request")) {
-    return "the Mac runner accepts only the route and mac-helper jobs of a pull request";
+  // Branches from before route moved to the live Span still send it here.
+  if (mac && !["route", "mac-helper"].includes(env.GITHUB_JOB)) {
+    return "the Mac runner accepts only the route and mac-helper jobs";
   }
+  if (policy === "fabric-mac" && env.GITHUB_EVENT_NAME !== "pull_request") return "this Mac accepts only pull requests";
   switch (env.GITHUB_EVENT_NAME) {
     case "push":
     case "workflow_dispatch":

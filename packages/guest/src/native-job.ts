@@ -328,7 +328,9 @@ export async function checkNativeImage(imageDir: string, signal?: AbortSignal) {
   for (const name of [kernel, manifest.initramfs]) {
     const file = await readFile(join(imageDir, name), { signal });
     const entry = field(manifest.files, name);
-    if (!isRecord(entry) || file.length !== entry.bytes || sha256(file) !== entry.sha256) throw new Error(`${name} does not match its manifest`);
+    if (!isRecord(entry) || file.length !== entry.bytes || sha256(file) !== entry.sha256) {
+      throw new Error(`${name} does not match its manifest; a native image's kernel and initramfs must come from one build`);
+    }
   }
   return { kernel, imageDigest: sha256(bytes), pageSize };
 }
