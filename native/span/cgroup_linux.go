@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,13 +61,15 @@ func newCgroups() *cgroups {
 	return c
 }
 
-// delegateLimits lets the cgroups inside dir limit memory and processes, or changes nothing. It asks for both at once: where
-// dir has processes the kernel refuses memory but accepts pids alone, and then no process can start in the cgroups inside.
+// delegateLimits lets the cgroups inside dir limit memory, processes and, where the kernel has it, processor time, or changes
+// nothing. It asks for all at once: where dir has processes the kernel refuses memory but accepts pids or cpu alone, and
+// then no process can start in the cgroups inside.
 func delegateLimits(dir string) {
-	control := filepath.Join(dir, "cgroup.subtree_control")
-	os.WriteFile(control, []byte("+memory +pids"), 0)
-	// Apart, so that a kernel without the processor controller still limits the rest.
-	os.WriteFile(control, []byte("+cpu"), 0)
+	limits := "+memory +pids"
+	if available, err := os.ReadFile(filepath.Join(dir, "cgroup.controllers")); err == nil && slices.Contains(strings.Fields(string(available)), "cpu") {
+		limits += " +cpu"
+	}
+	os.WriteFile(filepath.Join(dir, "cgroup.subtree_control"), []byte(limits), 0)
 }
 
 // reserveThreads keeps the member itself able to start threads: everything its commands start together stays this far
