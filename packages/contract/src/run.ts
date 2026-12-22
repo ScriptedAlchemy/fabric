@@ -44,11 +44,11 @@ export interface GitSource {
   /** A clone on the submitter that has the commit. What the remote lacks travels from it. */
   readonly repository?: string;
   /**
-   * Also bring the commits behind this one, without their old files: enough for `git log` and `git merge-base`. `base` is
-   * the full name of a commit to compare with, never a branch: the submitter resolves it, for example to the tip of the
-   * target branch. Its files and those of the merge base come too, for `git diff base...HEAD`.
+   * Also bring the commits behind this one, with their trees but without old files: enough for `git log`,
+   * `git merge-base` and `git diff --name-only`. A commit that is not behind this one is not there, so to compare with a
+   * branch that has moved on, name a test merge of the two.
    */
-  readonly history?: boolean | { readonly base: string };
+  readonly history?: boolean;
 }
 
 export type JobSink = (bytes: Uint8Array) => void | Promise<void>;
