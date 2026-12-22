@@ -76,9 +76,24 @@ Each pin has a publisher ID and the SHA-256 digest of its artifact manifest, in 
 
 Pass `platform: "linux/amd64"` for checks that must run on x86-64, such as a build that ships an x86-64 binary. Fabric picks the eligible x86-64 providers, so the caller names no machine. The guests run natively and Fabric never emulates the other architecture. If no ready provider can run the platform, the session is refused. All members of a session run one instruction set, so a session cannot combine ARM64 and x86-64 machines. The resident application sees `process.arch` as `x64`. An available-resources member on x86-64 gets at most 64 vCPUs, the most its guest kernel brings online.
 
-Pass `platform: "linux/amd64"` for checks that must run on x86-64, such as a build that ships an x86-64 binary. Fabric picks the eligible x86-64 providers, so the caller names no machine. The guests run natively and Fabric never emulates the other architecture. If no ready provider can run the platform, the session is refused. All members of a session run one instruction set, so a session cannot combine ARM64 and x86-64 machines. The resident application sees `process.arch` as `x64`. An available-resources member on x86-64 gets at most 64 vCPUs, the most its guest kernel brings online.
+An available-resources session gives each member its own Linux guest and places processes between them at `exec`. Guests [do not share memory](../span.md#what-span-does-not-do). Use this for ordinary work.
 
-An available-resources session gives each member its own Linux guest and places processes between them at `exec`. Guests [do not share memory](../span.md#what-span-does-not-do). The two-host coherent guest in [PR #73](https://github.com/ScriptedAlchemy/fabric/pull/73) is a separate backend and is intended to run behind this same session API later.
+`memory: "coherent"` is experimental. It opens one Linux guest across two hosts, for a single process that needs more memory than one machine has. Sharing data between the hosts is slow, and a guest on an earlier setup often hung at startup for a reason nobody has found. Fabric never chooses it for you:
+
+```js
+await using span = await fabric.session({ memory: "coherent" });
+```
+
+A coherent session is one Linux guest with one kernel. It promises:
+
+- Threads of one process can run on different hosts and share writable memory, atomics and futexes. Memory follows the ARM64 memory model.
+- `run()`, `import()`, cancellation and `close()` work as in any session, and every CPU and process is in the one guest.
+- Losing a host ends the guest. The running command, later commands and `close()` report the loss. Fabric replays nothing.
+- The session is refused when this home has no backend that provides coherent memory. Fabric never opens separate guests in its place.
+
+The option states a requirement, so it cannot be combined with `providers`, `origin`, `cpus`, `memoryMiB`, `resources`, `backend`, `image`, `root` or `platform`. Fabric mounts and direct networking are not supported yet. Files live in guest RAM and disappear with the session. Today an operator prepares two ARM64 Linux hosts and names them in `coherent.json`. [Set up the coherent backend](../../native/coherent/README.md#open-an-sdk-session)
+
+A page that two hosts write in turn crosses the network on every turn. Keep each thread's data on the host that uses it.
 
 The first import that passes release checks starts the guest Node host. Later imports create their own typed service instances in that same process. Call the contract's unary methods with `await` and its streaming methods with `for await`. Both accept `{ signal }` as a second argument. Instance creation, calls and pending stream pulls have no default time limit, so pass a signal to bound them. One message carries at most 1 MiB of JSON, and each string in it at most 65,536 characters. The guest host itself must start within 30 seconds. If it does not start, a later import can try again. If it exits after starting, open a new session. An import accepts `signal` and JSON `configuration` alongside `release`. Calling `ci.close()` ends that instance. Closing the session disposes its instances and stops the guest host and Span members.
 

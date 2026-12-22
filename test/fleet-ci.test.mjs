@@ -13,7 +13,7 @@ import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
 import slotLimits from "../scripts/fleet-ci/coordinator/slots.json" with { type: "json" };
-import { advertiser, buildTemplate, prepareJob, serveSlots, tools, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
+import { advertiser, buildTemplate, prepareJob, serveSlots, startService, tools, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
 import { downloadGoModules } from "../scripts/go-download.mjs";
 import { lockedPackages, lockOf } from "../scripts/fleet-ci/npm-cache.mjs";
 import { chooseRunners, kernelRunner, placesTaken } from "../scripts/fleet-ci/routing.mjs";
@@ -319,6 +319,14 @@ test("the Mac runner stays advertised while any slot is online, and updates appl
   assert.deepEqual(calls, [true, false, false]);
 });
 
+test("a Mac install outlasts the old service's shutdown, and reports a service that never starts", async () => {
+  let attempts = 0, waited = 0;
+  const pause = async milliseconds => { waited += milliseconds; };
+  await startService(() => { if (++attempts <= 31) throw new Error("Bootstrap failed: 5"); }, pause);
+  assert.equal(waited, 31_000);
+  await assert.rejects(startService(() => { throw new Error("Bootstrap failed: 5"); }, pause), /Bootstrap failed/);
+});
+
 test("a Mac runner counts as working only once it listens for jobs", async t => {
   const start = script => {
     const child = spawn("sh", ["-c", script]);
@@ -567,6 +575,16 @@ test("a job that can run on a Fabric runner stops within the 35-minute job limit
       assert.equal(chooseRunners(snapshot(1, 4, 2), { internal: true }, 1).warmKernel.startsWith("fabric-jit-"), true);
     } else assert.ok(Number(timeout) >= 1 && Number(timeout) <= 35, job.split(":")[0] + " has timeout " + timeout);
   }
+});
+
+test("the runner reaches QEMU's DNS forwarder only behind QEMU", () => {
+  const start = readFileSync(new URL("../scripts/fleet-ci/start.sh", import.meta.url), "utf8");
+  const line = start.split("\n").find(line => line.includes("10.0.2.3/32"));
+  const routes = route => spawnSync("bash", ["-c", `ip() { if [[ $* == "-4 route show default" ]]; then echo "${route}"; else echo "ran ip $*"; fi; }\nset -euo pipefail\n${line}`],
+    { encoding: "utf8" });
+  assert.equal(routes("default via 10.0.2.2 dev eth0 ").stdout, "ran ip route add 10.0.2.3/32 dev eth0\n");
+  const mac = routes("default via 192.0.2.1 dev eth0 ");
+  assert.deepEqual([mac.status, mac.stdout, mac.stderr], [0, "", ""]);
 });
 
 test("the demo smokes keep their Fabric home on the runner's work disk", () => {

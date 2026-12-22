@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { formatReport, networkFor, runBenchmark, validateRecord, writeRecord } from "../src/index.ts";
+import { median } from "../src/derive.ts";
 import { portableBenchmark } from "../src/local.ts";
 import { browserProvider } from "../src/browser.ts";
 import { readLocalMachineIdentity } from "../src/machine-identity.ts";
@@ -36,6 +37,11 @@ const bench: Benchmark<string, void> = {
   async prepare() {},
   async run(arm, _, measure) { await measure({ work: "hash", job: { ...job, backend: arm } }); },
 };
+
+test("median stays finite at both ends of the number range", () => {
+  assert.equal(median([-Number.MAX_VALUE, Number.MAX_VALUE]), 0);
+  assert.equal(median([Number.MAX_VALUE, Number.MAX_VALUE]), Number.MAX_VALUE);
+});
 
 test("the browser records the same machine identity as the local benchmark", {
   skip: !["darwin", "linux"].includes(process.platform),
