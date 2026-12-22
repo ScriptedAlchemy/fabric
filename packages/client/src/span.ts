@@ -98,6 +98,10 @@ interface Member {
   receipt?: GuestReceipt;
   backend?: GuestReceipt["backend"];
   ended: boolean;
+  /** Set when the span went on without this member. */
+  lost?: true;
+  /** Ends this member's guest alone. */
+  cancelled: AbortController;
   rootStagingMs?: number;
   prepared?: true;
   admissionMs?: number;
@@ -245,7 +249,7 @@ export function startSpan(options: SpanOptions): Span {
   const signal = AbortSignal.any([options.signal, cancelled.signal]);
   signal.throwIfAborted();
   const members = new Map(providers.map((provider): [ProviderId, Member] =>
-    [provider.id, { provider, outstanding: 0, running: 0, dispatched: 0, unreported: new Set(), frames: new SpanFrameReader(), sending: Promise.resolve(), writes: new Set(), writeBytes: 0, ended: false }]));
+    [provider.id, { provider, outstanding: 0, running: 0, dispatched: 0, unreported: new Set(), frames: new SpanFrameReader(), sending: Promise.resolve(), writes: new Set(), writeBytes: 0, ended: false, cancelled: new AbortController() }]));
   const selectedOrigin = members.get(options.origin);
   if (!selectedOrigin || members.size !== providers.length) throw new Error("Span needs distinct providers and an origin among them");
   const origin = selectedOrigin;
@@ -352,6 +356,7 @@ export function startSpan(options: SpanOptions): Span {
   }
 
   function relay(member: Member, frame: SpanFrame) {
+    if (member.lost) return Promise.resolve();
     return send(member, frame).catch(error => {
       if (phase !== "draining") fail(member, errorMessage(error));
     });
@@ -458,7 +463,7 @@ export function startSpan(options: SpanOptions): Span {
     });
     draining = (async () => {
       await end(origin);
-      if (!failure) await Promise.all([...members.values()].filter(peer => peer !== origin).map(end));
+      if (!failure) await Promise.all([...members.values()].filter(peer => peer !== origin && !peer.lost).map(end));
     })();
   }
 
@@ -470,8 +475,26 @@ export function startSpan(options: SpanOptions): Span {
     }
   }
 
+  /** Go on without a member. Its processes end as lost, and new ones go to the members that are left. */
+  function lose(member: Member, detail: string) {
+    const error = `Span ${label(member)}: ${detail}`;
+    member.lost = true;
+    member.warning = error;
+    for (const [id, process] of [...processes]) {
+      if (process.state !== "running" || process.target !== member) continue;
+      end(id, process, { error });
+      // A dispatch without an exit may already have run. Only a member can confirm it could not start.
+      relay(origin, { t: "exit", id, signal: 9, lost: true });
+      retireProcess(id, process);
+    }
+    member.cancelled.abort(new Error(error));
+    relay(origin, capacity());
+  }
+
   function fail(member: Member | undefined, detail: string) {
-    if (phase === "failed" || signal.aborted) return;
+    if (phase === "failed" || signal.aborted || member?.lost) return;
+    // The root commands run in the origin, so the span can go on without any other member.
+    if (phase === "running" && member && member !== origin) return lose(member, detail);
     const tail = phase === "starting" && member ? startupStderr.get(member) : undefined;
     let error = member ? `Span ${label(member)}: ${detail}` : detail;
     if (tail) {
@@ -519,7 +542,7 @@ export function startSpan(options: SpanOptions): Span {
     let remote = 0, running = 0;
     const names: string[] = [];
     for (const peer of members.values()) {
-      if (peer === origin) continue;
+      if (peer === origin || peer.lost) continue;
       remote += peer.hello!.cpus;
       running += peer.running + peer.unreported.size;
       names.push(peer.hello!.member);
@@ -528,7 +551,7 @@ export function startSpan(options: SpanOptions): Span {
   }
 
   function deliver(member: Member, frame: SpanFrame) {
-    if (phase === "failed") return;
+    if (phase === "failed" || member.lost) return;
     if (frame.t === "links-ready") {
       if (member.linksReady) throw new Error("duplicate provider link readiness");
       member.linksReady = true;
@@ -575,7 +598,7 @@ export function startSpan(options: SpanOptions): Span {
         relay(origin, { t: "exit", id: frame.id, signal: 9, lost: true });
         return;
       }
-      const peers = [...members.values()].filter(peer => peer !== origin);
+      const peers = [...members.values()].filter(peer => peer !== origin && !peer.lost);
       let target: Member | undefined;
       if (frame.target !== undefined) {
         // A pinned process runs on the one other member that advertised the name, or nowhere. The origin checked the name
@@ -592,7 +615,12 @@ export function startSpan(options: SpanOptions): Span {
         const free = (peer: Member) => peer.hello!.cpus - peer.running - peer.unreported.size;
         for (const peer of peers) if (!target || free(peer) > free(target)) target = peer;
       }
-      if (!target) throw new Error("spawn without another member");
+      if (!target) {
+        if (members.size === 1) throw new Error("spawn without another member");
+        // The origin asked before it heard that the last other member was lost.
+        relay(origin, { t: "exit", id: frame.id, signal: 9, lost: true });
+        return;
+      }
       void start(frame, target, owner).catch(error => { if (phase !== "draining") fail(target, errorMessage(error)); });
       return;
     }
@@ -660,7 +688,7 @@ export function startSpan(options: SpanOptions): Span {
       const submittedAt = now();
       const binary = agent(member.provider);
       const result = await submit(member.provider, {
-        signal, agent: binary, span: { jobs: roster, agentBytes: binary.byteLength, ...(roster.length > 1 && { wire: spanWire }) },
+        signal: AbortSignal.any([signal, member.cancelled.signal]), agent: binary, span: { jobs: roster, agentBytes: binary.byteLength, ...(roster.length > 1 && { wire: spanWire }) },
         stagingRoot() { delete member.prepared; member.rootStagingMs ??= now() - submittedAt; },
         prepared() { member.prepared = true; },
         admitted() { member.admissionMs = now() - submittedAt; },
@@ -677,7 +705,7 @@ export function startSpan(options: SpanOptions): Span {
           try {
             member.frames.push(bytes, frame => {
               deliver(member, frame);
-              if (signal.aborted) return false;
+              if (signal.aborted || member.lost) return false;
             });
           } catch (error) { fail(member, errorMessage(error)); }
         },
@@ -702,6 +730,7 @@ export function startSpan(options: SpanOptions): Span {
       });
       member.ended = true;
       if ("receipt" in result) member.receipt = result.receipt;
+      if (member.lost) return;
       if ("error" in result) memberEndedWithError(member, result.error, result.outcome === "lost" || result.outcome === "unknown");
       else {
         try { member.frames.finish(); }
