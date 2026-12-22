@@ -204,18 +204,18 @@ type StandingGuest = Awaited<ReturnType<typeof openStandingGuest>>;
  * arrives the command has not run. The second is the last thing the launcher writes, once the exit status is the
  * command's own, so the last bytes of the stream wait until more follow or it ends.
  */
-function startMark() {
-  const line = `fabric-job: started ${randomUUID()}`;
+export function startMark(line = `fabric-job: started ${randomUUID()}`) {
   const mark = Buffer.from(`${line}\n`);
   let before: Buffer | undefined = Buffer.alloc(0);
   let held = Buffer.alloc(0);
   /** The end of the stream, for the reason when the launcher fails. */
   let tail = Buffer.alloc(0);
-  /** Passes on all but the bytes that could still be the second mark. */
+  /** Passes on all but the end of the bytes that could still become the second mark, so output arrives as it comes. */
   const hold = (data: Buffer) => {
     tail = Buffer.concat([tail, data]).subarray(-2000);
     held = Buffer.concat([held, data]);
-    const keep = Math.min(held.length, mark.length);
+    let keep = Math.min(held.length, mark.length);
+    while (keep > 0 && !held.subarray(held.length - keep).equals(mark.subarray(0, keep))) keep--;
     const out = held.subarray(0, held.length - keep);
     held = held.subarray(held.length - keep);
     return out.length ? out : undefined;
@@ -241,6 +241,21 @@ function startMark() {
       return { ended, rest: rest.length ? rest : undefined, said: tail.toString().trim() };
     },
   };
+}
+
+/**
+ * Why a job that was not cancelled has no outcome of its own, or nothing when it has one. A status is the command's only
+ * when the launcher's second mark ends standard error. The kernel ends the launcher with a job past its memory limit,
+ * and a job cannot signal its launcher, so a launcher ended by a signal after the start passes that signal on.
+ */
+export function launcherVerdict(said: { unstarted: string | undefined; ended: boolean; tail: string }, ended: { signal: number | null }, memoryMiB: number) {
+  if (said.unstarted !== undefined) {
+    // The launcher runs within the job's memory limit, and the kernel ends it there without a word.
+    const killed = ended.signal === null ? "" : ` The launcher was ended by ${signalName(ended.signal)}${
+      ended.signal === constants.signals.SIGKILL ? `, most likely past the job's ${memoryMiB} MiB of memory` : ""}.`;
+    return `The job's command did not run.${killed} ${said.unstarted}`.trim();
+  }
+  if (!said.ended && ended.signal === null) return `The job's launcher ended before it could say how the command ended. ${said.tail}`.trim();
 }
 
 /** Passes a job's input on as the chunks a command reads. A write settles once the command takes it. */
@@ -419,13 +434,8 @@ export function standingGuests({ provider, agent, cpus, memoryMiB, root, workDis
         const unstarted = mark.unstarted();
         const { ended, rest, said } = mark.finish();
         if (rest) await keep(rest);
-        if (unstarted !== undefined && !signal.aborted) {
-          // The launcher runs within the job's memory limit, and the kernel ends it there without a word.
-          const killed = result.signal === null ? "" : ` The launcher was ended by ${signalName(result.signal)}${
-            result.signal === constants.signals.SIGKILL ? `, most likely past the job's ${job.memoryMiB} MiB of memory` : ""}.`;
-          throw new Error(`The job's command did not run.${killed} ${unstarted}`.trim());
-        }
-        if (!ended && !signal.aborted) throw new Error(`The job's launcher ended before it could say how the command ended. ${said}`);
+        const lost = signal.aborted ? undefined : launcherVerdict({ unstarted, ended, tail: said }, result, job.memoryMiB);
+        if (lost !== undefined) throw new Error(lost);
         const { stdout, stderr, truncated } = captured.finish();
         return { exitCode: result.exitCode, signal: result.signal === null ? null : signalName(result.signal), stdout, stderr, truncated, backend,
           placement: { mode: "local", ...(guest.observed && { guest: guest.observed }) },

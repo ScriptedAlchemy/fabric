@@ -697,7 +697,7 @@ func superviseJob(child *exec.Cmd, forward func(os.Signal), wait func() syscall.
 	defer signal.Stop(signals)
 	if err := child.Start(); err != nil {
 		status := jobFailed(err)
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
 			return 127, true
 		}
 		if errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.ENOEXEC) {

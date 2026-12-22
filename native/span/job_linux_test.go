@@ -96,7 +96,8 @@ func TestStartFailureStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait := func() syscall.WaitStatus { return 0 }
-	for name, want := range map[string]int{script: 126, filepath.Join(dir, "missing"): 127, dir: 126} {
+	// A bare name that no directory of PATH holds fails before any exec.
+	for name, want := range map[string]int{script: 126, filepath.Join(dir, "missing"): 127, dir: 126, "fabric-no-such-command": 127} {
 		if code, own := superviseJob(exec.Command(name), func(os.Signal) {}, wait); code != want || !own {
 			t.Errorf("%s: %d, %v", name, code, own)
 		}

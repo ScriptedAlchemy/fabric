@@ -353,10 +353,10 @@ async function keeper(t, options = {}) {
     backend: { kind: "native-vm", cost: "native", hypervisor: probe.hypervisor, nativeLinuxImage: probe.imageDigest },
     log: line => t.diagnostic(line), ...options });
   t.after(() => guests.close());
-  const send = (script, { project = "example", memoryMiB = 256, folders = [], output, network, sha256 = root.sha256 } = {}) => guests.run(
-    { command: "sh", args: ["-c", script], cpus: 1, memoryMiB, user: "dev", root: { image: root.image, sha256 }, ...(network && { network }),
+  const send = (script, { project = "example", memoryMiB = 256, folders = [], output, network, sha256 = root.sha256, argv = ["sh", "-c", script], signal = t.signal } = {}) => guests.run(
+    { command: argv[0], args: argv.slice(1), cpus: 1, memoryMiB, user: "dev", root: { image: root.image, sha256 }, ...(network && { network }),
       standing: { project, submitter: "one" } },
-    { id: randomUUID(), signal: t.signal, onEvent: event => { if (event.type === "output") output?.(); } }, folders);
+    { id: randomUUID(), signal, onEvent: event => { if (event.type === "output") output?.(event); } }, folders);
   return { directory, root, send };
 }
 const bootId = "cat /proc/sys/kernel/random/boot_id";
@@ -427,6 +427,20 @@ test("a job cannot lift its core limit or its disk limit, and one that never ran
   // What the launcher says before its command starts is not the command's.
   await assert.rejects(send("true", { memoryMiB: 1 }), /did not run/);
   assert.equal((await send("echo own >&2; exit 125")).stderr, "own\n");
+  // A job past its memory limit is ended by the kernel with its launcher, and that is its outcome.
+  const hungry = await send("echo up >&2; tail /dev/zero", { memoryMiB: 64 });
+  assert.deepEqual([hungry.exitCode, hungry.signal, hungry.stderr], [null, "SIGKILL", "up\n"]);
+  // A name that no directory of PATH holds is the command's own failure, as from a shell.
+  const missing = await send("", { argv: ["fabric-no-such-command"] });
+  assert.equal(missing.exitCode, 127, JSON.stringify(missing));
+  // A short line of standard error arrives while the job still runs.
+  const cancel = new AbortController();
+  const heard = Promise.withResolvers();
+  const quiet = send("echo waiting >&2; sleep 60; echo done >&2", { signal: cancel.signal, output: event => heard.resolve(Buffer.from(event.data).toString()) })
+    .catch(() => undefined);
+  assert.equal(await Promise.race([heard.promise, quiet.then(() => "the job ended first")]), "waiting\n");
+  cancel.abort(new Error("heard it"));
+  await quiet;
   // The launcher's marks are nowhere a job can read them, so it cannot claim a status that is not its own.
   const seen = await send("tr '\\0' ' ' </proc/1/cmdline >&2; echo");
   assert.equal(seen.exitCode, 0);
