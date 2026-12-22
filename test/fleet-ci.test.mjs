@@ -14,7 +14,6 @@ import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-
 import { buildTemplate, parseSlots, prepareJob, retireReason, serveSlots, slotHosts, startService, tools, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
 import { downloadGoModules } from "../scripts/go-download.mjs";
 import { lockedPackages, lockOf } from "../scripts/fleet-ci/npm-cache.mjs";
-import { kernelRunner } from "../scripts/fleet-ci/routing.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
 const fleet = workflow.match(/^  fleet:\n((?:    .*\n|\n)*)/m)?.[1] ?? "";
@@ -158,6 +157,7 @@ test("a pull request keeps its checked guest images in the cache and uploads non
   const action = readFileSync(new URL("../.github/actions/pr-image/action.yml", import.meta.url), "utf8");
   assert.match(action, /actions\/cache\/save@/);
   assert.doesNotMatch(action, /upload-artifact/);
+  assert.match(workflow.split("\n  image:\n")[1], /- if: github\.event_name != 'pull_request'\n +uses: actions\/upload-artifact@.*\n +with:\n +name: native-image-/);
 });
 
 test("CI rebuilds a guest image, and its kernel, only for files that can change them", t => {
@@ -295,22 +295,25 @@ test("another Mac's hook admits pull requests and never main", t => {
   for (const name of ["push", "workflow_dispatch"]) run(name, {}, { ...helper, GITHUB_REF: "refs/heads/main" }, /only pull requests/);
 });
 
-test("every job names a Fabric runner, except builds that need Docker and the preview, and a fork starts none", () => {
+test("every job names a Fabric runner, except the preview, and a fork starts none", () => {
   const jobs = Object.fromEntries(workflow.split("\njobs:\n")[1].split(/\n(?=  [a-z-]+:\n)/).map(job => [job.match(/^ *([a-z-]+):\n/m)[1], job]));
   const field = (job, name) => jobs[job].match(new RegExp(`^    ${name}: (.+)$`, "m"))?.[1];
   assert.deepEqual(Object.fromEntries(Object.keys(jobs).map(job => [job, field(job, "runs-on")])), {
-    route: armLabel, checks: x64Label, fleet: armLabel, "linux-helpers": armLabel, "mac-helper": "${{ github.event_name == 'pull_request' && 'fabric-macos-arm64' || 'fabric-macos-arm64-main' }}",
-    kernel: "${{ needs.route.outputs.kernel }}",
+    checks: x64Label, fleet: armLabel, "linux-helpers": armLabel, "mac-helper": "${{ github.event_name == 'pull_request' && 'fabric-macos-arm64' || 'fabric-macos-arm64-main' }}",
+    kernel: armLabel,
     smoke: `\${{ matrix.arch == 'x64' && '${x64Label}' || '${armLabel}' }}`,
-    image: `\${{ needs.route.outputs[matrix.variant] == 'true' && '${armLabel}' || matrix.runner }}`,
+    image: "${{ matrix.runner }}",
     preview: "ubuntu-26.04",
   });
   const trusted = "${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}";
-  for (const job of ["route", "checks", "fleet", "linux-helpers", "mac-helper"]) assert.equal(field(job, "if"), trusted, job);
+  for (const job of ["checks", "fleet", "kernel", "image", "linux-helpers", "mac-helper"]) assert.equal(field(job, "if"), trusted, job);
+  // An image builds on its own architecture. Nothing here emulates another.
+  assert.deepEqual([...jobs.image.matchAll(/- variant: (\S+)\n +runner: (\S+)/g)].map(match => match.slice(1)),
+    [["arm64", armLabel], ["arm64-64k", armLabel], ["x86_64", x64Label]]);
+  const handoff = readFileSync(new URL("../.github/workflows/disk-handoff.yml", import.meta.url), "utf8");
+  assert.deepEqual([...handoff.matchAll(/^    runs-on: (.+)$/gm)].map(match => match[1]), [x64Label, armLabel]);
   // These run only after one of the jobs above, or on main.
-  assert.equal(field("kernel", "needs"), "route");
   assert.equal(field("smoke", "needs"), "kernel");
-  assert.equal(field("image", "needs"), "route");
   assert.match(field("preview", "if"), /^github\.ref == 'refs\/heads\/main' && /);
 });
 
@@ -422,26 +425,11 @@ test("Linux checks report the architecture and verify runner isolation before ch
   }
 });
 
-test("a kernel job that needs a Docker build runs on a hosted machine that can do it", () => {
-  const images = { arm64: true, largePages: true, x64: true };
-  assert.equal(kernelRunner({ wasm: true, images }), armLabel);
-  assert.equal(kernelRunner({ wasm: false, images }), "ubuntu-26.04-arm");
-  for (const [missing, expected] of [[["arm64"], "ubuntu-26.04-arm"], [["largePages"], "ubuntu-26.04-arm"], [["x64"], "ubuntu-26.04"],
-    [["arm64", "x64"], "ubuntu-26.04-arm"]]) {
-    const files = { ...images, ...Object.fromEntries(missing.map(name => [name, false])) };
-    assert.equal(kernelRunner({ wasm: true, images: files }), expected, missing.join());
-  }
-});
-
 test("a job that can run on a Fabric runner stops within the 35-minute job limit there", () => {
   const jobs = workflow.split("\njobs:\n")[1].split(/\n  (?=[a-z-]+:\n)/).map(job => job.replace(/^ +/, ""));
   for (const job of jobs.filter(job => !job.startsWith("preview:"))) {
     const timeout = job.match(/\n    timeout-minutes: (.+)/)?.[1];
-    if (job.startsWith("kernel:")) {
-      assert.equal(timeout, "${{ startsWith(needs.route.outputs.kernel, 'fabric-live-') && 35 || 360 }}");
-    } else if (job.startsWith("image:")) {
-      assert.equal(timeout, "${{ needs.route.outputs[matrix.variant] == 'true' && 35 || 60 }}");
-    } else assert.ok(Number(timeout) >= 1 && Number(timeout) <= 35, job.split(":")[0] + " has timeout " + timeout);
+    assert.ok(Number(timeout) >= 1 && Number(timeout) <= 35, job.split(":")[0] + " has timeout " + timeout);
   }
 });
 
@@ -462,35 +450,11 @@ test("the demo smokes keep their Fabric home on the runner's work disk", () => {
   assert.match(smoke, /\n      - if: matrix\.arch == 'x64'\n        env:\n          FABRIC_HOME: \$\{\{ runner\.temp \}\}\/fabric-home\n        run: npm run test:demos\n/);
 });
 
-test("the route job sends a kernel build to a Docker machine only for what this run builds", t => {
-  const dir = mkdtempSync(join(tmpdir(), "fabric-routing-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const output = join(dir, "output");
-  const kernel = env => {
-    const result = spawnSync(process.execPath, [fileURLToPath(new URL("../scripts/fleet-ci/routing.mjs", import.meta.url))],
-      { env: { GITHUB_OUTPUT: output, WASM_READY: "true", ...env }, encoding: "utf8" });
-    assert.equal(result.status, 0, result.stderr);
-    const text = readFileSync(output, "utf8");
-    rmSync(output);
-    return text;
-  };
-  const ready = { ARM_READY: "true", LARGE_PAGES_READY: "true", X64_READY: "true" };
-  assert.equal(kernel({ BUILDS_IMAGES: "true", ...ready }), `kernel=${armLabel}\n`);
-  assert.equal(kernel({ BUILDS_IMAGES: "true", ...ready, X64_READY: "" }), "kernel=ubuntu-26.04\n");
-  assert.equal(kernel({ BUILDS_IMAGES: "false" }), `kernel=${armLabel}\n`);
-  const route = workflow.split("\n  route:\n")[1].split("\n  checks:\n")[0];
-  assert.match(route, /BUILDS_IMAGES: \$\{\{ github\.event_name == 'pull_request' \}\}/);
-  for (const [output, step] of [["arm64", "arm"], ["arm64-64k", "large"], ["x86_64", "x64"]]) {
-    assert.ok(route.includes(`      ${output}: \${{ steps.${step}.outputs.hit }}\n`), output);
-  }
-});
-
 test("PR checks keep independent failure results", () => {
   const kernel = workflow.split("\n  kernel:\n")[1].split("\n  smoke:\n")[0];
   assert.match(kernel, /wasm: \$\{\{ steps\.upload\.outcome \}\}/);
   assert.match(kernel, /- id: upload\n +uses: actions\/upload-artifact@[^\n]+\n +with:\n +name: subtree-kernel/);
-  const images = [...kernel.matchAll(/- if: \$\{\{ !cancelled\(\) && github\.event_name == 'pull_request' && steps\.sources\.outcome == 'success' \}\}\n +uses: \.\/\.github\/actions\/pr-image\n +with:\n +variant: (\S+)/g)];
-  assert.deepEqual(images.map(match => match[1]), ["arm64", "arm64-64k", "x86_64"]);
+  assert.match(workflow.split("\n  image:\n")[1], /^    if: .+\n    strategy:\n      fail-fast: false\n/);
   assert.match(workflow, /smoke:\n    needs: kernel\n/);
   assert.match(workflow, /working-directory: scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.5\n +run: go test -mod=readonly -race/);
 });
