@@ -1,9 +1,9 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { constants, cpSync, copyFileSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -17,6 +17,13 @@ const label = "fabric-macos-arm64";
 const service = "com.fabric.ci-mac";
 const runnerVersion = "2.339.1";
 const runnerDigest = "7858ee3f0b31047857e4d2a5ab1858ac57dc585152033cc3c806434376826962";
+/** What setup-node and setup-go would otherwise download for every job. Each is unpacked into the runner's tool cache. */
+export const tools = [
+  { name: "node", version: "26.15.1", url: "https://nodejs.org/dist/v26.15.1/node-v26.15.1-darwin-arm64.tar.gz",
+    sha256: "61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515" },
+  { name: "go", version: "1.27.4", url: "https://go.dev/dl/go1.27.4.darwin-arm64.tar.gz",
+    sha256: "91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4" },
+];
 const home = join(homedir(), ".local/share/fabric-ci-mac");
 const template = join(home, "runner");
 // Outside the home directory, which the sandbox closes to the job.
@@ -73,17 +80,52 @@ export async function serveSlots(count, serveJob, advertise, stop, pauseMs = 5_0
   }));
 }
 
+async function fetchPinned(url, sha256) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (createHash("sha256").update(bytes).digest("hex") !== sha256) throw new Error("the archive does not match its pinned digest");
+      return bytes;
+    } catch (error) {
+      if (attempt === 5) throw new Error(`${url}: ${error.message}`, { cause: error });
+      await setTimeout(1000 * 2 ** attempt);
+    }
+  }
+}
+
+const unpack = (bytes, directory, ...options) => {
+  mkdirSync(directory, { recursive: true });
+  execFileSync("tar", ["-xzf", "-", "-C", directory, ...options], { input: bytes });
+};
+
+/** Give a runner the tools and Go modules its jobs need. Each job then gets a copy, and no job can write the original. */
+export async function fillDownloads(runner, fetchTool = ({ url, sha256 }) => fetchPinned(url, sha256)) {
+  const cached = ({ name, version }) => join(runner, "_work/_tool", name, version, "arm64");
+  for (const tool of tools) {
+    unpack(await fetchTool(tool), cached(tool), "--strip-components=1");
+    writeFileSync(`${cached(tool)}.complete`, "");
+  }
+  const scratch = mkdtempSync(join(tmpdir(), "fabric-ci-go-"));
+  try {
+    // Loaded here because the installed service has only the files it runs.
+    const { downloadGoModules } = await import("../go-download.mjs");
+    await downloadGoModules(["native/vz/network", "native/vm-image/agent", "native/bazel"].map(path => join(import.meta.dirname, "../..", path)),
+      { go: join(cached(tools.find(({ name }) => name === "go")), "bin/go"), env: { GOMODCACHE: scratch, GOTOOLCHAIN: "local" } });
+    // Only the archives: Go checks them against go.sum when a job unpacks them.
+    cpSync(join(scratch, "cache/download"), join(runner, "home/go/pkg/mod/cache/download"), { recursive: true });
+  } finally { await removeJob(scratch); }
+}
+
 async function install() {
-  const archive = `https://github.com/actions/runner/releases/download/v${runnerVersion}/actions-runner-osx-arm64-${runnerVersion}.tar.gz`;
-  const response = await fetch(archive);
-  if (!response.ok) throw new Error(`${archive}: HTTP ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (createHash("sha256").update(bytes).digest("hex") !== runnerDigest) throw new Error("The runner archive does not match its pinned digest.");
+  const bytes = await fetchPinned(`https://github.com/actions/runner/releases/download/v${runnerVersion}/actions-runner-osx-arm64-${runnerVersion}.tar.gz`, runnerDigest);
   // Try the new files first. Until they work, the installed service keeps serving with its own.
   const next = join(home, "next");
   await rm(next, { recursive: true, force: true });
   mkdirSync(next, { recursive: true, mode: 0o700 });
-  execFileSync("tar", ["-xzf", "-", "-C", next], { input: bytes });
+  unpack(bytes, next);
+  await fillDownloads(next);
   await check(next);
   const domain = `gui/${process.getuid()}`;
   try { execFileSync("launchctl", ["bootout", `${domain}/${service}`], { stdio: "ignore" }); } catch { /* Not installed yet. */ }
@@ -140,8 +182,9 @@ async function serveJob(advertise, stop) {
 async function startRunner(name, root, { source = template, runnerLabel = label, output = "inherit" } = {}) {
   const file = name => join(import.meta.dirname, name);
   mkdirSync(jobs, { recursive: true, mode: 0o700 });
-  cpSync(source, root, { recursive: true, mode: constants.COPYFILE_FICLONE, verbatimSymlinks: true });
-  for (const directory of ["home", "tmp", "tools"]) mkdirSync(join(root, directory));
+  // Clones on APFS. In a child process, because the other slots share this one.
+  await run("cp", ["-Rc", source, root]);
+  for (const directory of ["home", "tmp", "tools"]) mkdirSync(join(root, directory), { recursive: true });
   // Actions cache keys depend on the compressor, and the hosted runners that fill the cache have zstd.
   symlinkSync("/opt/homebrew/bin/zstd", join(root, "tools/zstd"));
   for (const name of ["mac-job-started.sh", "hook.mjs"]) copyFileSync(file(name), join(root, name));
