@@ -1,7 +1,8 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { access, chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { createServer } from "node:https";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
@@ -13,7 +14,7 @@ import { cleanStores } from "../src/host-store.ts";
 import { storageOverview } from "../src/storage.ts";
 import { nearCommits, packCommit, publicAddress } from "../src/git-source.ts";
 
-const signal = AbortSignal.timeout(120_000);
+const { signal } = new AbortController();
 /** Above every process ID that Linux and macOS give out. */
 const deadPid = 2_147_483_647;
 
@@ -49,7 +50,7 @@ async function prepare(sources, source, submitter = "me") {
   const near = await nearCommits(source, signal);
   const answer = await sources.checkout(source, submitter, near, signal);
   if ("directory" in answer) return { checkout: answer, sent: 0 };
-  const pack = await buffer(await packCommit(source, near, answer.have, signal));
+  const pack = await buffer(await packCommit(source, near, answer, signal));
   await sources.receive(source, submitter, Readable.from([pack]), signal);
   const checkout = await sources.checkout(source, submitter, near, signal);
   assert.ok("directory" in checkout, checkout.reason);
@@ -128,10 +129,10 @@ test("a pack without the commit, or with damage, is refused and leaves nothing",
   const { sources, address, clone, commit, machine } = await fixture(t);
   const mine = await commit({ "a.txt": "mine" }, clone), other = await commit({ "a.txt": "other" }, clone);
   const source = { git: address, commit: mine, repository: clone };
-  const pack = await buffer(await packCommit({ ...source, commit: other }, [], [], signal));
+  const pack = await buffer(await packCommit({ ...source, commit: other }, [], { have: [], history: [] }, signal));
   const send = bytes => sources.receive(source, "me", Readable.from([bytes]), signal);
   await assert.rejects(send(pack), /git index-pack failed: .*did not receive expected object/);
-  const damaged = Buffer.from(await buffer(await packCommit(source, [], [], signal)));
+  const damaged = Buffer.from(await buffer(await packCommit(source, [], { have: [], history: [] }, signal)));
   damaged[damaged.length >> 1] ^= 1;
   await assert.rejects(send(damaged), /git index-pack failed/);
   await assert.rejects(send(damaged.subarray(0, 100)), /git index-pack failed/);
@@ -145,6 +146,9 @@ test("an address or name that could carry a login, an option or another object i
     assert.throws(() => checkCommit({ git, commit: first }), error => error.name === "GitSourceError" && !error.message.includes("secret"));
   }
   for (const commit of ["main", first.slice(0, 12), "--all", `${first}^`]) assert.throws(() => checkCommit({ git: "https://host/a", commit }), /full object name/);
+  for (const history of [{ base: "main" }, { base: first.slice(0, 12) }, { base: "0".repeat(64) }, {}, "main", null, 1]) {
+    assert.throws(() => checkCommit({ git: "https://host/a", commit: first, history }), /full object name|history is/, JSON.stringify(history));
+  }
   git(clone, ["tag", "-am", "tag", "v1"]);
   const tag = git(clone, ["rev-parse", "v1"]);
   const pack = execFileSync("git", ["pack-objects", "-q", "--stdout"], { cwd: clone, env: environment, input: `${tag}\n${git(clone, ["rev-list", "--objects", "--all"])}\n` });
@@ -173,7 +177,7 @@ test("a hostile repository runs nothing and writes nothing outside its checkout"
     const inner = git(clone, ["mktree"], `100644 blob ${blob}\tconfig\n`);
     const tree = git(clone, ["mktree"], `040000 tree ${inner}\t${name}\n`);
     const bad = git(clone, ["commit-tree", "-m", "bad", tree]);
-    const pack = await buffer(await packCommit({ git: address, commit: bad, repository: clone }, [], [], signal));
+    const pack = await buffer(await packCommit({ git: address, commit: bad, repository: clone }, [], { have: [], history: [] }, signal));
     await assert.rejects(sources.receive({ git: address, commit: bad }, "me", Readable.from([pack]), signal), /git index-pack failed/, name);
   }
 });
@@ -216,7 +220,7 @@ test("what a killed fetch left is ignored and removed, and a full disk or a canc
   await assert.rejects(full.checkout({ git: address, commit: first }, "me", [], signal), /leaves no room for the Git source/);
   const cancelled = new AbortController();
   const stalled = new Readable({ read() {} });
-  stalled.push((await buffer(await packCommit({ git: address, commit: first, repository: clone }, [], [], signal))).subarray(0, 50));
+  stalled.push((await buffer(await packCommit({ git: address, commit: first, repository: clone }, [], { have: [], history: [] }, signal))).subarray(0, 50));
   const receiving = sources.receive({ git: address, commit: first }, "me", stalled, cancelled.signal);
   setTimeout(() => cancelled.abort(new Error("cancelled")), 200);
   await assert.rejects(receiving, /cancelled/);
@@ -292,4 +296,104 @@ test("fabric clean removes a repository after a week, and a dead provider's chec
   assert.equal(git(running.directory, ["rev-parse", "HEAD"]), first);
   const again = await sources.checkout({ git: address, commit: first }, "me", [], signal);
   assert.equal(await readFile(join(again.directory, "a.txt"), "utf8"), "one");
+});
+
+test("a job that asks for history can list the commits and compare with the base, without the old files", async t => {
+  const { sources, address, remote, commit, first } = await fixture(t);
+  git(remote, ["config", "uploadpack.allowFilter", "true"]);
+  git(remote, ["checkout", "-qb", "change", first]);
+  const head = await commit({ "change.txt": "change" });
+  git(remote, ["checkout", "-q", "main"]);
+  const main = await commit({ "a.txt": "two" });
+  const source = { git: address, commit: head, history: { base: main } };
+  const { checkout } = await prepare(sources, { ...source, repository: undefined });
+  const { directory } = checkout;
+  assert.equal(git(directory, ["log", "--format=%H", `${main}..HEAD`]), head);
+  assert.equal(git(directory, ["merge-base", main, "HEAD"]), first);
+  assert.equal(git(directory, ["diff", "--name-only", `${main}...HEAD`]), "change.txt");
+  assert.match(git(directory, ["diff", `${main}...HEAD`]), /\+change/);
+  assert.equal(git(directory, ["diff", "--stat", main, "HEAD"]).includes("a.txt"), true);
+  git(directory, ["fsck"]);
+  await checkout.close();
+  // The next one fetches nothing, and a job without history still gets one commit.
+  await rename(remote, `${remote}-gone`);
+  const again = await sources.checkout(source, "someone else", [], signal);
+  assert.equal(git(again.directory, ["log", "--format=%H", `${main}..HEAD`]), head);
+  const plain = await sources.checkout({ git: address, commit: head }, "me", [], signal);
+  assert.equal(git(plain.directory, ["rev-list", "--count", "HEAD"]), "1");
+  // A commit behind one that is here needs no remote either.
+  assert.ok("directory" in await sources.checkout({ git: address, commit: first, history: true }, "me", [], signal));
+});
+
+test("history of a private repository travels from the submitter and serves only that submitter", async t => {
+  const { sources, clone, commit, first, home } = await fixture(t);
+  const address = pathToFileURL(join(home, "private")).href;
+  const second = await commit({ "a.txt": "two" }, clone), third = await commit({ "new.txt": "new" }, clone);
+  const source = { git: address, commit: third, repository: clone, history: { base: second } };
+  const { checkout, sent } = await prepare(sources, source);
+  assert.equal(git(checkout.directory, ["log", "--format=%H"]), [third, second, first].join("\n"));
+  assert.equal(git(checkout.directory, ["diff", "--name-only", `${second}...HEAD`]), "new.txt");
+  // The next commit sends only what is new.
+  const fourth = await commit({ "new.txt": "newer" }, clone);
+  const next = await prepare(sources, { ...source, commit: fourth });
+  assert.ok(next.sent < 1500 && next.sent < sent, `sent ${next.sent} of ${sent} bytes`);
+  assert.equal(git(next.checkout.directory, ["rev-list", "--count", "HEAD"]), "4");
+  const thief = await sources.checkout({ git: address, commit: third, history: true }, "someone else", [], signal);
+  assert.deepEqual([thief.have, thief.history], [[], []]);
+});
+
+test("a commit that one submitter sent with its history stays out of what others can fetch", async t => {
+  const { sources, address, clone, commit, remote } = await fixture(t);
+  git(remote, ["config", "uploadpack.allowFilter", "true"]);
+  const mine = await commit({ "secret.txt": "mine" }, clone);
+  await prepare(sources, { git: address, commit: mine, repository: clone, history: true });
+  for (const history of [true, false]) {
+    const thief = await sources.checkout({ git: address, commit: mine, history }, "someone else", [], signal);
+    assert.match(thief.reason, /not our ref/);
+    assert.ok(!thief.have.includes(mine) && !thief.history.includes(mine));
+  }
+});
+
+/** A smart HTTPS server over the repositories in `root`, as a forge serves them. */
+async function serve(t, root) {
+  const key = join(root, "key.pem"), cert = join(root, "cert.pem");
+  execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", key, "-out", cert,
+    "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1", "-days", "1"], { stdio: "ignore" });
+  const server = createServer({ key: await readFile(key), cert: await readFile(cert) }, (request, response) => {
+    const url = new URL(request.url, "https://localhost");
+    const backend = spawn("git", ["http-backend"], { env: { ...environment, GIT_PROJECT_ROOT: root, GIT_HTTP_EXPORT_ALL: "1", PATH_INFO: url.pathname,
+      QUERY_STRING: url.search.slice(1), REQUEST_METHOD: request.method, CONTENT_TYPE: request.headers["content-type"] ?? "",
+      HTTP_CONTENT_ENCODING: request.headers["content-encoding"] ?? "", GIT_PROTOCOL: request.headers["git-protocol"] ?? "" } });
+    request.pipe(backend.stdin);
+    const chunks = [];
+    backend.stdout.on("data", chunk => chunks.push(chunk));
+    backend.on("close", () => {
+      const output = Buffer.concat(chunks), split = output.indexOf("\r\n\r\n");
+      const headers = Object.fromEntries(output.subarray(0, split).toString().split("\r\n").map(line => line.split(": ")));
+      const status = Number.parseInt(headers.Status ?? "200");
+      delete headers.Status;
+      response.writeHead(status, headers).end(output.subarray(split + 4));
+    });
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const before = process.env.GIT_SSL_CAINFO;
+  t.after(() => { if (before === undefined) delete process.env.GIT_SSL_CAINFO; else process.env.GIT_SSL_CAINFO = before; });
+  process.env.GIT_SSL_CAINFO = cert;
+  return { origin: `https://127.0.0.1:${server.address().port}`, cert };
+}
+
+test("a machine fetches over https, with and without history, and trusts only a certificate it knows", async t => {
+  const { home, machine, remote, commit, first } = await fixture(t);
+  git(remote, ["config", "uploadpack.allowFilter", "true"]);
+  const second = await commit({ "a.txt": "two" });
+  const { origin } = await serve(t, home);
+  const address = `${origin}/remote/.git`, sources = gitSources(machine, { floorBytes: 0 });
+  const plain = await sources.checkout({ git: address, commit: second }, "me", [], signal);
+  assert.equal(await readFile(join(plain.directory, "a.txt"), "utf8"), "two");
+  const past = await sources.checkout({ git: address, commit: second, history: true }, "me", [], signal);
+  assert.equal(git(past.directory, ["log", "--format=%H"]), `${second}\n${first}`);
+  delete process.env.GIT_SSL_CAINFO;
+  const refused = await gitSources(join(home, "other"), { floorBytes: 0 }).checkout({ git: address, commit: second }, "me", [], signal);
+  assert.match(refused.reason, /certificate/i);
 });
