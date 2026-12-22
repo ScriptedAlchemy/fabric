@@ -1,11 +1,12 @@
 import { lstat, readdir, realpath, statfs } from "node:fs/promises";
 import { field } from "@fabric/contract/wire";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { cachedImages, removeCachedImage } from "@fabric/guest/root-image";
 import type { CachedImage } from "@fabric/guest/root-image";
-import { fabricHome } from "@fabric/provider/provider-identity";
-import { diskUsage, skippedPath } from "./disk-usage.ts";
+import { fabricHome, recordedHomes } from "@fabric/provider/provider-identity";
+import { providerAnswers } from "./control-socket.ts";
+import { diskUsage, ifReadable, skippedPath } from "./disk-usage.ts";
 import { environmentName, readRecord } from "./environment-store.ts";
 import { cleanStores, type StoreAction } from "./host-store.ts";
 import { UsageError } from "./usage.ts";
@@ -188,6 +189,17 @@ async function available(path: string): Promise<number | undefined> {
   }
 }
 
+/** The other homes on this machine that Fabric used as this user. Read only: removing one is the operator's choice. */
+async function otherHomes(home: string, unreadable: Set<string>) {
+  const homes = [];
+  for (const { path, used } of await recordedHomes()) {
+    // Homes inside this one are counted in it, such as those of a benchmark's providers in staging.
+    if (path === home || path.startsWith(home + sep) || !await ifReadable(path, unreadable, lstat(path))) continue;
+    homes.push({ path, used, bytes: await diskUsage(path, new Set(), unreadable), running: await providerAnswers(path) });
+  }
+  return homes.sort((a, b) => a.path.localeCompare(b.path));
+}
+
 export async function storageOverview(home = fabricHome()) {
   const cache = await manageCache(home, cachePolicy(), true);
   const resolvedHome = cache.home;
@@ -231,19 +243,21 @@ export async function storageOverview(home = fabricHome()) {
       name === "span-scratch" ? "Span scratch" :
       name === "fleet-roots" ? "provider" :
       name === "staging" ? "staging" :
+      name === "builds" ? "running builds" :
       name === "root-digests" ? "archive digests" :
       /^jobs\.sqlite(?:-wal|-shm)?$/.test(name) ? "history" : "protected";
     // Everything outside verified idle entries stays protected, even when
     // the cache directories contain unknown files or unfinished builds.
     const idle = bytesOf(cache.entries.filter(entry => entry.kind === name && !protectedImage(entry)));
-    const unused = bytesOf(stores.filter(item => item.store === name));
+    const unused = bytesOf(stores.filter(item => item.store === name || item.path === path));
     const reclaimable = bytesOf(cache.actions.filter(entry => entry.kind === name)) + unused;
     usage.push({ name, path, bytes, owner, incomplete,
       reclaimable, protectedBytes: Math.max(0, bytes - idle - unused) });
   }
   usage.sort((a, b) => a.name.localeCompare(b.name));
+  const homes = await otherHomes(resolvedHome, unreadable);
   const unreadablePaths = [...unreadable].sort();
-  return { home: resolvedHome, available: await available(resolvedHome), policy: cache.policy, usage, total: bytesOf(usage),
+  return { home: resolvedHome, homes, available: await available(resolvedHome), policy: cache.policy, usage, total: bytesOf(usage),
     environments,
     images: cache.entries, cacheBytes: cache.total, reclaimable: cache.reclaimable + bytesOf(stores),
     protectedBytes: usage.reduce((sum, row) => sum + row.protectedBytes, 0),
@@ -270,7 +284,7 @@ function describe({ budgetMiB, days }: Policy) {
 }
 
 function showStorage(overview: Awaited<ReturnType<typeof storageOverview>>) {
-  const { home, total, available, policy, usage, protectedBytes, reclaimable, incomplete, unreadablePaths, environments } = overview;
+  const { home, total, available, policy, usage, protectedBytes, reclaimable, incomplete, unreadablePaths, environments, homes } = overview;
   console.log(`${display(home)} · ${size(total)} on disk${incomplete ? " (incomplete)" : ""}${available === undefined ? "" : ` · ${size(available)} available`}`);
   console.log(`${describe(policy)} · ${size(overview.cacheBytes)} in verified images and builds`);
   for (const row of usage) {
@@ -285,6 +299,12 @@ function showStorage(overview: Awaited<ReturnType<typeof storageOverview>>) {
     console.log("Named environments and snapshots");
     for (const row of environments) {
       console.log(`${size(row.bytes).padStart(11)}  ${row.kind.padEnd(11)} ${row.name}${row.incomplete ? " · incomplete" : ""}`);
+    }
+  }
+  if (homes.length) {
+    console.log("Other Fabric homes on this machine, not counted above");
+    for (const row of homes) {
+      console.log(`${size(row.bytes).padStart(11)} · ${display(row.path)} · ${row.running ? "running" : "stopped"} · last used ${new Date(row.used).toISOString().slice(0, 10)}`);
     }
   }
   const retained = Math.max(0, total - reclaimable - protectedBytes);

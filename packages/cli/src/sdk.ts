@@ -13,8 +13,6 @@ import type { EnvironmentRecord } from "./environment-store.ts";
 import type { TaskSource } from "./environment-task.ts";
 import { openControl } from "./exposes/control.ts";
 import { history } from "./jobs.ts";
-import { openActor } from "./sdk-actor.ts";
-import type { ActorDefinition } from "./sdk-actor.ts";
 import { taskCommand } from "./remote-task.ts";
 import type { TaskCallOptions, TaskArguments } from "./remote-task.ts";
 import { discoverCapabilities } from "./sdk-capabilities.ts";
@@ -29,11 +27,9 @@ import type { RunPlan } from "./sdk-task-plan.ts";
 import type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
 import type { OpenSpan, OpenSpanOptions } from "./exposes/span.ts";
 
-export { ActorOutcomeUnknown } from "./sdk-actor.ts";
 export { buildImage, ImageSetupError } from "./container-image.ts";
 export type { BuildImageOptions, BuiltImage, ExecOptions, ExecResult, ImageRecipe, ImageSetup } from "./container-image.ts";
 export type { BindingClient, BindingOptions, BindingTaskMethods, BindingTaskOptions } from "./bindgen-types.ts";
-export type { ActorDefinition, ActorStatus, ActorValue } from "./sdk-actor.ts";
 export type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
 export type { ProviderPlan, RunPlan } from "./sdk-task-plan.ts";
 export type { JobRecord, RegisteredRecord, SettledRecord, SettledState } from "./job-record.ts";
@@ -494,30 +490,6 @@ export function createFabric(options: { home?: string; project?: string; manifes
         },
         mapSettled(inputs: readonly (readonly string[])[], options: TaskMapOptions = {}) {
           return retain(collect(inputs, options, true));
-        },
-      };
-    },
-    async actor(name: string, definition?: ActorDefinition) {
-      lifetime.signal.throwIfAborted();
-      const actor = await retain(openActor(home, name, definition, (env, argv, stdin, signal, onJob, ticket) =>
-        job(["env", "exec", env, "--report-fd", "3", "--record-fd", String(recordFd), "--actor-dispatch", ticket, "--stdin", "--", ...argv],
-          { stdin, ...(signal && { signal }), onRecord(record) {
-            if (record.type === "registered") onJob(record.id);
-          } }), lifetime.signal));
-      return {
-        ...actor,
-        async call(message: Parameters<typeof actor.call>[0], options?: Parameters<typeof actor.call>[1]) {
-          lifetime.signal.throwIfAborted();
-          const signal = options?.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal;
-          return retain(actor.call(message, { ...options, signal }));
-        },
-        async recover(...args: Parameters<typeof actor.recover>) {
-          lifetime.signal.throwIfAborted();
-          await retain(actor.recover(...args));
-        },
-        async remove() {
-          lifetime.signal.throwIfAborted();
-          await retain(actor.remove());
         },
       };
     },

@@ -10,7 +10,7 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 
-// Serve Fabric's route and mac-helper CI jobs from trusted Apple silicon Macs, each in its own single-use sandboxed runner.
+// Serve Fabric's mac-helper CI jobs from trusted Apple silicon Macs, each in its own single-use sandboxed runner.
 // One Mac runs the service and holds the GitHub login. It can also run jobs on other Macs over SSH, which get only
 // single-use registrations.
 //   node scripts/fleet-ci/mac-runner.mjs install [LOCAL [HOST=COUNT ...]]

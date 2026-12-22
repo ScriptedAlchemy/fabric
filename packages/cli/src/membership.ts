@@ -67,6 +67,7 @@ import { defaultRetireMs, supervisedBuild } from "./supervised.ts";
 import type { RetiredBuild, Turn } from "./supervised.ts";
 import { enrollmentRoutes, isTailAddress, tailscale } from "./fleet-config.ts";
 import { discoverMembership, localControl, locateSeed } from "./enrollment.ts";
+import { stopWithParent } from "./parent.ts";
 import { exportedDirectories, publicationIdHeader, validPublicationId } from "./share.ts";
 
 type Launch = { command: "up" | "join"; args: string[]; home: string };
@@ -340,6 +341,7 @@ function retireTime(document: unknown) {
 async function launch({ command, args, home }: Launch) {
   using service = supervisedBuild();
   const { values, maxSeconds, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, connectionRate, name, workspaces, activityViewers } = parseProviderOptions(command, args);
+  if (!service && !values["keep-running"]) stopWithParent();
   limitGuestConnections(connectionRate);
   const allowGuestNetwork = values["allow-guest-network"] === true;
   const cpus = availableParallelism();

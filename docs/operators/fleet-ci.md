@@ -17,17 +17,18 @@ The [workflow](../../.github/workflows/unkernel.yml) sends every job to a Fabric
 | Fleet tests, including Span and Bazel | `fabric-live-arm64` |
 | ARM64 smoke | `fabric-live-arm64` |
 | Linux helpers | `fabric-live-arm64` |
-| Cache lookup (`route`), and restoring the kernel and images | `fabric-live-arm64` |
+| Wasm kernel, and the `arm64` and `arm64-64k` guest images | `fabric-live-arm64` |
+| `x86_64` guest image | `fabric-live-x64` |
+| Signed preview on `main` | `fabric-live-x64` |
 | macOS helper | `fabric-macos-arm64`, or `fabric-macos-arm64-main` for `main` |
 
-Two kinds of work still use GitHub's runners:
+A guest image without a cached result is built in its job. A job has no Docker, so [`buildah`](../../native/vm-image/container-build.sh) builds the same recipes there. `buildah` calls `newuidmap` first, which a job may not use, and logs that it falls back to a single mapping. That is expected.
 
-- **A kernel or image without a cached result.** The build needs Docker, which a runner in a Fabric guest does not have. The `route` job looks for each result first. Cold ARM64 and Wasm builds use hosted ARM64. If x86 is also cold, that job installs pinned binfmt support for the x86 build. A lone x86 miss uses hosted x64.
-- **The `preview` job on `main`.** It needs `jq` and `gh`, which the runner image does not have.
+The Wasm kernel cannot be built in a job yet. The `kernel` job uses the pair in `.github/kernel` while its sources match, or a cached pair. A pull request that changes the sources must also bring the new pair, built on a machine with Docker.
 
 A pull request from a fork starts no job, because its code must not run on these machines.
 
-Each [native image](../../.github/actions/pr-image/action.yml) has its own exact cache key, source and payload verification, and artifact. A cache eviction between lookup and restore fails the job with a rerun instruction. The kernel job computes the Wasm cache key from its own checkout. Each native image step runs even if an earlier build fails. Both smoke jobs run whenever the Wasm pair was uploaded successfully. A failed build still fails the gate.
+Each [native image](../../.github/actions/pr-image/action.yml) has its own exact cache key, source and payload verification, and artifact. The kernel job computes the Wasm cache key from its own checkout. Each image has a job of its own. Both smoke jobs run whenever the Wasm pair was uploaded successfully. A failed build still fails the gate.
 
 The [Wasm kernel key](../../scripts/fleet-ci/kernel-inputs.mjs) covers the vendored source, build scripts, and the locked `unkernel` package that supplies the guest files. Updating an unrelated npm dependency leaves that key unchanged. When the key matches the [checked-in kernels](../../.github/kernel/inputs), CI unpacks both files and verifies their checksums. Otherwise it looks for an exact cache hit before it builds them.
 
@@ -119,7 +120,7 @@ node scripts/fleet-ci/mac-runner.mjs install 1 other-mac=3
 
 A later `install` without counts keeps them. The install copies the runner to each Mac over SSH and requires a trial runner there to listen, so it fails if one is unreachable. For each job, the agent sends that Mac one single-use registration. A Mac on battery takes no new job. An idle runner there stops when the Mac switches to battery or has not heard from the agent for a minute. A running job finishes in both cases, and the Mac does not go to sleep from idleness meanwhile. Closing a laptop's lid can still put it to sleep during a job. Only this Mac builds `main`, whose helper goes into the signed previews, so an install keeps at least one job here.
 
-The [job hook](../../scripts/fleet-ci/hook.mjs) accepts only the `mac-helper` job, and `route` from older branches, of `main` and same-repository pull requests. A [sandbox profile](../../scripts/fleet-ci/mac-runner.sb) limits writes to the job directory. It blocks the owner's home directory, other volumes, the keychain, local services and other processes, including the other jobs: a job cannot read their files, arguments or environment, or signal them. The job runs as the same macOS user and can reach the local network, so this boundary is weaker than a guest's. Give branch write access only to people you would let run code on that Mac.
+The [job hook](../../scripts/fleet-ci/hook.mjs) accepts only the `mac-helper` job of `main` and same-repository pull requests. A [sandbox profile](../../scripts/fleet-ci/mac-runner.sb) limits writes to the job directory. It blocks the owner's home directory, other volumes, the keychain, local services and other processes, including the other jobs: a job cannot read their files, arguments or environment, or signal them. The job runs as the same macOS user and can reach the local network, so this boundary is weaker than a guest's. Give branch write access only to people you would let run code on that Mac.
 
 ```sh
 tail -f ~/Library/Logs/fabric-ci-mac.log
