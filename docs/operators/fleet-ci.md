@@ -117,6 +117,36 @@ The trusted worker verifies GitHub's JIT envelope and sends three private regist
 
 Keep branch write access restricted to trusted contributors. The runner needs outbound access to GitHub and package registries. The guest blocks routes to private IPv4 ranges and disables IPv6 on its interface. Direct networking uses the provider's network and resolver. Keep provider workspaces, Fabric credentials, and the host Docker socket out of CI guests.
 
+## Run a pull request's CI from the SDK
+
+[`ci/pipeline.mjs`](../../ci/pipeline.mjs) lists Fabric's Linux CI jobs as data. [`ci/run.mjs`](../../ci/run.mjs) runs them once for one pull request through the Fabric SDK, without GitHub runners. It does not replace the workflow yet. Run it on the trusted submitter from a trusted checkout, with the environment file described above.
+
+```sh
+node ci/run.mjs --pr 74 --job smoke-x64 --job smoke-arm64 --state ~/.local/share/fabric-ci/pipeline
+```
+
+Without `--job` it runs every job at once. Each job gets its own guest, and jobs queue for up to 30 minutes for a slot.
+
+| Job | Guest | Steps |
+| --- | --- | --- |
+| `checks` | x64, 4 vCPUs, 8 GiB | `npm ci`, `npm run typecheck`, `npm test` |
+| `go` | x64, 4 vCPUs, 8 GiB | The Go race tests of the workflow |
+| `smoke-x64` | x64, 4 vCPUs, 8 GiB | `npm ci`, kernel pair, Chromium, `npm run build`, `npm test`, `npm run test:demos` |
+| `smoke-arm64` | ARM64 on a macOS host, 4 vCPUs, 6 GiB | `npm ci`, kernel pair, `npm run build`, `npm test` |
+| `linux-helpers` | ARM64 on a macOS host, 2 vCPUs, 2 GiB | The Linux ARM64 helper build |
+
+ARM64 jobs require a macOS host, so they never land on a Linux ARM64 machine. The table pins each runner image by its Docker image ID on the submitter. After you rebuild an image, update its ID in the table.
+
+The runner refuses a pull request from a fork. It reads both branch tips with `git ls-remote`, because the pulls API can return a head from before a recent push. It merges the head into the base, as GitHub tests it, in a plain shallow checkout under the state directory. The checkout is only uploaded to guests, so the pull request's own `ci/` never runs on the submitter. The job passes its image and resources explicitly, so a `fabric.ts` in the pull request cannot change them.
+
+Each guest runs the setup of the [guest launcher](../../scripts/fleet-ci/start.sh) as root. It blocks private networks, puts the job's files and `/tmp` on the work disk, and then runs the steps as `runner` with `no_new_privs`. The first failing step stops the job and names itself on stderr.
+
+A smoke job unpacks the checked-in Wasm kernel pair and checks `SHA256SUMS` when [`kernel-inputs.mjs`](../../scripts/fleet-ci/kernel-inputs.mjs) says the seed matches. Otherwise the job fails and says a kernel build is needed. It never skips the step.
+
+With `--report`, each job posts a `fabric/NAME` commit status on the head: pending, then the result. Only a confirmed exit 0 is a success. A job whose exit is unconfirmed reports an error that names its state, and the runner never runs it again. SIGINT or SIGTERM cancels the guests, reports each unfinished job as cancelled and removes the checkout. Check a job with the `fabric explain` ID in its status.
+
+The macOS helper is not in the table. It needs Apple's compiler and `codesign`, which a Linux guest lacks, so it stays on the [trusted Mac runner](#build-the-macos-helper-on-a-trusted-mac).
+
 ## Pilot one manual job in a second repository
 
 This pilot uses dedicated registrations on the trusted submitter. A job with `runs-on: fabric-linux` uses either idle registration. Pin a job and consumers of its native artifacts to `fabric-linux-arm64` or `fabric-linux-x64` when needed. Each idle listener reserves four vCPUs and 8 GiB until it receives a job or reaches the five-minute idle limit. The [pilot service](../../scripts/fleet-ci/fabric-pr@.service) starts a new listener five seconds after a clean exit. If Fabric is down or the submitter exits with an error, the pilot waits another 55 seconds before it retries. An explicit `systemctl --user stop` skips that wait. If another process holds the registration lock, the unit retries every five seconds. Keep the two registrations scoped to the second repository. For TraceDecay, its base-branch runner policy must approve the exact manual workflow before that workflow lands. Regular CI, fork checks and releases stay hosted.
