@@ -12,11 +12,11 @@ Install the project dependencies with Node.js 24.20 or newer. In the checkout,
 install the project dependencies and the Fabric tarballs together from a
 [release pack](../../RELEASING.md#make-the-tarballs).
 
-Start an installed `fabric open --no-browser` in another terminal and use the
-origin of the printed URL, such as `http://127.0.0.1:41235`. From this project:
+In a built Fabric checkout, run `npm run serve:federation` in another terminal.
+It serves the remotes at `http://127.0.0.1:4173`. From this project:
 
 ```sh
-UNKERNEL_REMOTE_ORIGIN=http://127.0.0.1:41235 npm run build
+UNKERNEL_REMOTE_ORIGIN=http://127.0.0.1:4173 npm run build
 npm start
 npm run preview
 ```

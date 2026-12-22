@@ -35,7 +35,6 @@ Choose the page that matches the task.
 | [Workspace shell](operators/workspace-shell.md) | `fabric shell` across worktrees |
 | [T3 Code actions](operators/t3-code.md) | `fabric dev` and `fabric env check` from a T3 Code thread |
 | [Shares and snapshots](operators/share-and-snapshots.md) | `fabric share`, `--snapshot` and `fabric unshare` |
-| [Browser guest](operators/browser.md) | `fabric open` |
 | [Node and Module Federation](operators/node-and-federation.md) | `loadNodeRemote()`, a Module Federation host and pinned releases |
 | [Application services](operators/application-services.md) | `@fabric/application` |
 | [CPU online and snapshots](operators/cpu-and-snapshots.md) | `onlineCpu()` and `snapshot()` |

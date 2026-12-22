@@ -35,7 +35,6 @@ Explore
 
 const benchFlags = "[--rounds N] [--out DIR] [--json]";
 export const benchUsage = `  fabric bench local|portable ${benchFlags}
-  fabric bench browser [--build-dir DIR] ${benchFlags}
   fabric bench mount [--across] ${benchFlags}
   fabric bench fleet [--local-providers N] [--backend wasm|native-vm] ${benchFlags}
   fabric bench span --workload mix [--tier base|real] [--remote-job ID]... [--image REF | --root ARCHIVE.tar] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2|3] [--cpus N] [--timeout DURATION] [--no-warmup] [--max-runs N] [--only ARM,...] [--batch-rounds N] [--matched-controls] ${benchFlags}
@@ -45,7 +44,7 @@ export const benchUsage = `  fabric bench local|portable ${benchFlags}
   fabric bench speed [--size-mib N] [--local-providers 2] [--out DIR] [--json]`;
 const benchHelp = `fabric bench local runs the native and Wasm arms on this host.
 fabric bench portable runs the Wasm arm only.
-fabric bench browser and fabric bench mount write a schema-2 record.
+fabric bench mount writes a schema-2 record.
 fabric bench mount compares guest-here with guest-elsewhere on two providers on this machine
 and labels the record local-socket. --across runs it on the enrolled providers.
 fabric bench speed records hardware ceilings and Fabric and guest paths on enrolled providers.
@@ -61,8 +60,7 @@ Fleet jobs request Wasm guests; --backend native-vm requests native VMs and need
 Full previews include the guest image for Apple Silicon and Linux ARM64 and x64.
 npm selects the matching platform package, including the Apple Virtualization helper on Apple Silicon.
 Run fabric doctor to check native support. Linux needs QEMU and KVM. Intel Macs use Wasm.
-Browser and mount find the checkout build or installed remote automatically.
-Browser also needs Chromium. Use --build-dir to select another build.
+Mount finds the checkout build or installed remote automatically.
 Use the checkout CLI for mount --across. Workspace --local-providers needs checkout fixtures.
 Workspace --workspace works from an installed CLI when each provider serves a checkout
 with the benchmark fixtures and dependencies.
@@ -117,7 +115,6 @@ const usage = {
   ci: "  fabric ci doctor [WORKFLOW] [--job ID]",
   update: "  fabric update --preview COMMIT",
   fleet: `  ${fleetUpdateUsage}`,
-  open: "  fabric open [--build-dir DIR] [--no-browser]",
   share: `  ${shareUsage}`,
   unshare: "  fabric unshare NAME",
   bazel: "  fabric bazel --socket PATH [--jobs N] [--root ARCHIVE.tar] [--platform PLATFORM] [--cpus N] [--memory-mib N]",
@@ -277,9 +274,6 @@ A group can also name a provider and include a sha256 for any output.
 Set changes to a list of relative files or subtrees to publish their differences. Keep NEW_DIR outside DIR.
 --deadline bounds the wait for admission. --json emits one report with outcomes and verified hashes.
 NEW_DIR is published only after every group succeeds and all outputs are verified.`,
-  open: `fabric open serves the browser guest on loopback. When this machine runs a provider, the page also lists
-the providers and sends commands to the fleet or to a workspace owner.
-Pass --no-browser to print the URL and leave the server running.`,
   share: `${shareNote}
 This provider always receives grants for its own exports. --allow adds a recipient provider. Repeat it to add several.
 --allow-all-members issues grants to any member, including members that join later. Membership does not grant file access.

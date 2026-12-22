@@ -9,8 +9,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { formatReport, networkFor, runBenchmark, validateRecord, writeRecord } from "../src/index.ts";
 import { median } from "../src/derive.ts";
 import { portableBenchmark } from "../src/local.ts";
-import { browserProvider } from "../src/browser.ts";
-import { readLocalMachineIdentity } from "../src/machine-identity.ts";
 import { fleetBenchmark, formatFleetReport } from "../src/fleet.ts";
 import type { Benchmark, Fabric, Job, JobResult, Measure, Provider } from "../src/index.ts";
 
@@ -41,12 +39,6 @@ const bench: Benchmark<string, void> = {
 test("median stays finite at both ends of the number range", () => {
   assert.equal(median([-Number.MAX_VALUE, Number.MAX_VALUE]), 0);
   assert.equal(median([Number.MAX_VALUE, Number.MAX_VALUE]), Number.MAX_VALUE);
-});
-
-test("the browser records the same machine identity as the local benchmark", {
-  skip: !["darwin", "linux"].includes(process.platform),
-}, async () => {
-  assert.deepEqual((await browserProvider(true)).identity, await readLocalMachineIdentity());
 });
 
 test("requires a final sha256 line for non-empty work", async () => {

@@ -54,8 +54,6 @@ The provider answers the submission with admitted or refused, then sends an `acc
 
 A session that closes before admission returns `unknown`, and one that closes after admission returns `lost`. A peer session in use pings its provider after 15 seconds of silence and closes after 45, which loses its jobs the same way. Invalid records also end the job as `lost`. A receipt that does not match the submission rejects with `ProviderProtocolError`. A command whose executable cannot start ends `lost` with the reason, such as `ENOENT`. Each call submits once. Aborting an admitted run tells the provider to stop it and waits for the terminal outcome. Closing the session stops the job too. The installed workspace shell submits this way through enrolled providers.
 
-Browser callers use `fabric open`, whose loopback API submits through the local enrolled identity. Its session URL carries the browser credential. [Browser demo](../browser/README.md)
-
 ## Share files with browser and Node guests
 
 Start Fabric's filesystem provider on a Mac or Linux host. It creates a workspace directory on that host and exports it over HTTP(S). Native commands on the storage host can use the same directory directly. An Unkernel guest mounts it at a Linux path and uses its usual tools there.

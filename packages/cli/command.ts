@@ -90,11 +90,6 @@ async function bench(args: string[]) {
       const [{ runBenchCommand }, { benchLocations }] = await Promise.all([import(/* webpackIgnore: true */ "@fabric/bench/cli"), import("./src/build-dir.ts")]);
       return await runBenchCommand(mode, rest, benchLocations);
     }
-    if (mode === "browser") {
-      const [{ browserBenchmarkCommand }, { startBrowserUi }, { buildDir, resultsDir }] =
-        await Promise.all([import(/* webpackIgnore: true */ "@fabric/bench/browser"), import("./src/open.ts"), import("./src/build-dir.ts")]);
-      return await browserBenchmarkCommand(rest, startBrowserUi, { buildDir, resultsDir });
-    }
     if (mode === "mount") {
       const { mountBenchCommand } = await import("./src/bench-mount.ts");
       return await withJobSignals(signal => mountBenchCommand(rest, signal));
@@ -193,9 +188,6 @@ async function dispatch(command: Command, args: string[]): Promise<number> {
     case "doctor":
       if (args.length) throw new UsageError("fabric doctor takes no arguments.");
       return doctor();
-    case "open":
-      await (await import("./src/open.ts")).openCommand(args);
-      return 0;
     case "share": return job(async signal => (await import("./src/share.ts")).shareCommand(args, signal));
     case "unshare": return job(async signal => (await import("./src/share.ts")).unshareCommand(args, signal));
     case "shell": return (await import("./src/shell.ts")).shellCommand(args);

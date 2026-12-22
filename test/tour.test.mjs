@@ -1,7 +1,7 @@
 // Replays the shell blocks of docs/tour.md on two loopback providers in an
 // empty directory, so a tour command that stops working fails the suite.
 // Each line runs under /bin/sh with the checkout's fabric bin first on PATH.
-// Free ports replace the tour's, fabric open gets --no-browser, and Span
+// Free ports replace the tour's and Span
 // startup uses the walkthrough's own budget.
 import "./private-home.mjs";
 import assert from "node:assert/strict";
@@ -142,17 +142,6 @@ test("every command in the docs/tour.md tour runs as written", { skip: unixSocke
         const [, recipients] = await share.started;
         assert.deepEqual(recipients.split(", ").length, 2, share.output());
         seen.set("share", share);
-      } else if (command === "open") {
-        const open = background(`${line} --no-browser`, /^(http:\/\/127\.0\.0\.1:\d+)\/\?guest#session=(\S+)$/m, options);
-        running.push(open);
-        const [, origin, token] = await open.started;
-        const response = await fetch(`${origin}/api/providers`, { method: "POST", headers: { authorization: `Bearer ${token}`, origin } });
-        const view = await response.json();
-        assert.equal(response.status, 200, JSON.stringify(view));
-        assert.deepEqual(view.providers.map(provider => `${provider.name} ${provider.state}`).sort(), ["alpha ready", "beta ready"]);
-        assert.deepEqual(view.workspaces.map(workspace => `${workspace.path} ${workspace.owner}`), ["/workspace/alpha alpha", "/workspace/beta beta"]);
-        const refused = await fetch(`${origin}/api/providers`, { method: "POST", headers: { origin } });
-        assert.equal(refused.status, 401);
       } else if (/^[A-Z_]+=\$\(.*\)$/.test(line)) {
         const name = line.slice(0, line.indexOf("="));
         const result = await run(`${line}; printf %s "$${name}"`, options);

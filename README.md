@@ -264,7 +264,6 @@ The guide has the image, the three shares, `check.sh` in full, the placement rec
 - **Build or test one checkout several ways without collisions.** `fabric groups plan.json --image IMAGE --workspace DIR --out NEW_DIR` gives each group a private copy and publishes the outputs only when all succeed. [Groups](docs/operators/groups.md)
 - **Drive worktrees on several machines from one shell.** `fabric shell` runs each line as a host process on the machine that owns the worktree, with that machine's user and network. [Workspace shell](docs/operators/workspace-shell.md)
 - **Give guests a directory, or a fixed snapshot of one.** `fabric share ~/src --as src`, or add `--snapshot`. [Shares and snapshots](docs/operators/share-and-snapshots.md)
-- **Run Linux in a browser tab.** `fabric open`. [Browser guest](docs/operators/browser.md)
 - **Call Linux from Node or a Module Federation host.** [Node and Module Federation](docs/operators/node-and-federation.md)
 - **Request an iOS build from Linux.** Grant a VM or Span command one function on a Mac. [Host functions](docs/host-calls.md)
 - **Keep service state across calls.** [Application services](docs/operators/application-services.md)
