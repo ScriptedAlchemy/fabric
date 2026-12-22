@@ -1,7 +1,8 @@
 # The native command-VM image: the kernel part that kernel.Dockerfile built, and
 # an initial RAM filesystem with its BusyBox and the agent as init. The build
 # takes the kernel part as the named context `kernel` and compiles no kernel;
-# scripts/build-native-vm-image.sh supplies it. The final stage holds only the
+# scripts/build-native-vm-image.sh supplies it, and the context `modules`, a Go
+# module proxy directory that may be empty. The final stage holds only the
 # kernel, the initial RAM filesystem and manifest.json.
 ARG GO_IMAGE=docker.io/library/golang:1.26.4-alpine3.22@sha256:727cfc3c40be55cd1bc9a4a059406b28a059857e3be752aa9d09531e12c20c56
 
@@ -24,7 +25,10 @@ COPY --from=check /out/ /
 FROM tools AS build
 ARG TARGETARCH
 COPY agent agent
-RUN cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go test -mod=readonly -vet=all . && \
+# go.sum pins every module, whichever source it comes from.
+RUN --mount=type=bind,from=modules,target=/modules \
+    export GOPROXY=file:///modules,https://proxy.golang.org,direct && \
+    cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go test -mod=readonly -vet=all . && \
     CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -mod=readonly -trimpath -ldflags='-s -w -buildid=' -o /tools/fabric-agent .
 COPY --from=kernel / /kernel/
 COPY . /src/

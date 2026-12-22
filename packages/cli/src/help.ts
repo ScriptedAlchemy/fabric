@@ -79,7 +79,7 @@ const usage = {
   bindgen: "  fabric bindgen [--pin PUBLISHER@DIGEST] [--out FILE] [--check]",
   on: `  fabric on REQUIREMENT ... [--project DIR] [RUN OPTIONS] -- COMMAND [ARG ...]
   fabric on REQUIREMENT ... --workspace NAME [--workspace NAME ...] [--image REF] [--cpus N] [--timeout DURATION] [--dry-run [--json]] -- COMMAND [ARG ...]`,
-  run: `  fabric run [--dry-run [--check-providers] [--json]] [--auto | --local | --distributed | --span | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--live | --output PATH ...] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
+  run: `  fabric run [--dry-run [--check-providers] [--json]] [--local | --distributed | --span | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--live | --output PATH ...] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
   fabric run [--preset local|portable|fleet] [--network isolated|direct] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--input [NAME=]FILE] [--deadline DURATION] [--report-fd FD] [--record-fd FD] [-- COMMAND [ARG ...]]`,
   prepare: "  fabric prepare [--dry-run [--json]] [--project DIR] [--on NAME | --requires LIST | --placement project] [--image REF] [--network isolated|direct] TOOL",
   dev: `  fabric dev [NAME] --from-task TASK --pin PUBLISHER@DIGEST [--forward auto|[LOCAL:]PORT]... [--idle-timeout DURATION]
@@ -180,7 +180,7 @@ Use --live to write to the original directory. Use --project DIR to choose anoth
 
 Project settings
 Set defaults in fabric.ts with export const project = { cpus: 2, placement: "fleet" }.
-Use --placement project to apply the provider choice from fabric.ts. Project placement "auto" can select an eligible fleet guest or Span. Set cache: true to keep tool caches in .fabric-cache.
+Use --placement project to apply the provider choice from fabric.ts. Set cache: true to keep tool caches in .fabric-cache.
 Use --no-profile to skip project settings and toolchain inference. It cannot be combined with --placement project.
 Use --dry-run to see placement, file access, networking and time limits without starting a guest or pulling an image.
 Add --check-providers to sample fleet offers and runtime caps without reserving capacity.
@@ -201,11 +201,10 @@ Network
 Networking defaults to isolated. --network direct requests outbound access subject to host policy.
 On macOS, native guests use the system resolver and host sockets for outbound IPv4 TCP and UDP.
 The Mac helper blocks access to host loopback, link-local addresses and the Mac's own IPs. QEMU uses user-mode networking with DHCP.
-Direct networking cannot use --auto. With --on NAME that provider must opt in with --allow-guest-network; fleet placement considers only opted-in providers, and a Span requires every selected member to opt in.
+With --on NAME that provider must opt in with --allow-guest-network; fleet placement considers only opted-in providers, and a Span requires every selected member to opt in.
 A provider refuses a direct job before reserving it, allocating a work disk or booting. Guest receipts include the requested network, and job history records it.
 
 Guest selection
---auto uses previous local and distributed invocations to choose placement. It may share this project with ready providers.
 --local stays here. --on pins one provider. --distributed runs a span on providers with room for the guest. Combine it with --requires to narrow the pool.
 --span -- pnpm test splits independent Vitest 5 files and cases using the last successful run. It shares this project read-only with eligible native providers unless you use --no-project with a prepared --root or --image.
 For other runs with a leading --, choose --project DIR or --no-project unless using --mount or --preset portable. Use fabric shell for a trusted host workspace.
@@ -231,6 +230,8 @@ selected provider on first use and reuse its image by SHA-256.
 this host's. A fleet run or span uses the one platform its ready native providers run, places the guest only on
 providers of that platform, and refuses to choose between several. A fleet run keeps the image's exported
 filesystem in FABRIC_HOME/image-archives by image ID and platform, so a later run of the same image exports nothing.
+A fleet run or span of a public image named by digest, REPOSITORY@sha256:DIGEST, needs no Docker and uploads nothing:
+its providers download the image themselves.
 A --root archive chooses its platform from its programs. An explicit --platform must match.
 --cwd, --env and --user set the command's working directory, environment and user. Repeat --env to set
 several variables. With --root, the user is looked up in the root's /etc/passwd and HOME comes from that entry.

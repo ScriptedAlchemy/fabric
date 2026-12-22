@@ -235,7 +235,7 @@ test("an ordinary plan shows write destinations and time limits without staging 
 test("project placement refuses conflicting or missing project access and ambiguous provider selections", async t => {
   const { cwd } = await fixture(t);
   const select = (...args) => parseRunArgs(["--placement", "project", ...args, "node"]);
-  for (const flags of [["--on", "alpha"], ["--preset", "fleet"], ["--local"], ["--auto"], ["--distributed"]]) {
+  for (const flags of [["--on", "alpha"], ["--preset", "fleet"], ["--local"], ["--distributed"]]) {
     assert.throws(() => select(...flags), /Choose one/);
   }
   assert.throws(() => select("--no-project"), /needs a project/);
@@ -251,44 +251,6 @@ test("project placement refuses conflicting or missing project access and ambigu
 `);
     await assert.rejects(projectConfig(cwd), /fabric\.ts placement/);
   }
-});
-
-test("project auto is opt-in and previews a local fallback without touching the project or Fabric home", async t => {
-  const { root, cwd, cli, plan } = await fixture(t);
-  await writeFile(join(cwd, "fabric.ts"), `export const project = {
-  placement: "auto",
-  cache: true,
-  cpus: 3,
-  prepare: ["sh", "-c", "touch private-preparation"],
-} as const;
-throw new Error("fabric.ts must stay inert");
-`);
-  const auto = ["--placement", "project"];
-  for (const action of ["run", "prepare"]) {
-    const local = plan(action, "sh");
-    const fallback = plan(action, ...auto, "--cpus", "4", "sh");
-    assert.deepEqual(parseRunPlan(JSON.stringify(fallback)), fallback);
-    assert.equal(local.mode, "local");
-    assert.doesNotMatch(local.reason, /fabric\.ts|No local provider/);
-    assert.deepEqual([fallback.mode, fallback.placement, fallback.members], ["local", "local", undefined]);
-    assert.match(fallback.reason, /No local provider.*Using placement from fabric\.ts/);
-    assert.deepEqual(fallback.files, local.files);
-    assert.deepEqual(fallback.requested, { cpus: 4 });
-    assert.doesNotMatch(JSON.stringify(fallback), /private-preparation/);
-    assert.equal(plan(action, "--on", "override", "sh").placement, "override");
-    for (const flags of [["--mount", "export:/mnt"], ["--deadline", "30s"], ["--network", "direct"]]) {
-      const denied = cli(action, ...auto, "--project", ".", ...flags, "sh");
-      assert.equal(denied.status, 2);
-      assert.match(denied.stderr, /Use explicit placement/);
-    }
-    const foreign = hostArchitecture === "arm64" ? "linux/amd64" : "linux/arm64";
-    const platform = cli(action, ...auto, "--image", "example:tools", "--platform", foreign, "sh");
-    assert.equal(platform.status, 2);
-    assert.match(platform.stderr, /A local native VM runs linux\//);
-    assert.ok(platform.stderr.includes(foreign));
-  }
-  assert.deepEqual(await readdir(cwd), ["fabric.ts"]);
-  assert.deepEqual(await readdir(root), ["project"]);
 });
 
 test("prepare chooses the declared package manager or a unique lockfile and keeps its cache for later runs", async t => {

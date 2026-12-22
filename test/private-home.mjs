@@ -10,6 +10,8 @@ import { join } from "node:path";
 if (!process.env.FABRIC_TEST_HOME || process.env.FABRIC_HOME !== process.env.FABRIC_TEST_HOME) {
   const home = mkdtempSync(join(tmpdir(), "fabric-test-home-"));
   process.env.FABRIC_HOME = process.env.FABRIC_TEST_HOME = home;
+  // Nor does a provider a test starts share images with the caller's own providers.
+  process.env.FABRIC_MACHINE_IMAGES = join(home, "machine-images");
   // What providers keep for the whole machine stays out of the caller's cache too.
   process.env.FABRIC_MACHINE_DIR = join(home, "machine");
   // Fabric records every home it uses here.
