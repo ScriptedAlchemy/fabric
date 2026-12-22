@@ -16,10 +16,11 @@ WORKDIR /repository
 COPY --from=repository package-lock.json ./
 COPY --from=repository scripts/go-download.mjs scripts/fleet-ci/npm-cache.mjs scripts/
 COPY --from=repository native/bazel/go.mod native/bazel/go.sum native/bazel/
+COPY --from=repository native/vm-image/agent/go.mod native/vm-image/agent/go.sum native/vm-image/agent/
 COPY --from=repository native/vz/network/go.mod native/vz/network/go.sum native/vz/network/
 COPY --from=repository scripts/fleet-ci/coordinator/go.mod scripts/fleet-ci/coordinator/go.sum scripts/fleet-ci/coordinator/
 # Only the module archives. Without its .ziphash file, Go hashes an archive again and checks it against go.sum in the job.
-RUN GOMODCACHE=/tmp/modules GOTOOLCHAIN=local node scripts/go-download.mjs native/bazel native/vz/network scripts/fleet-ci/coordinator \
+RUN GOMODCACHE=/tmp/modules GOTOOLCHAIN=local node scripts/go-download.mjs native/bazel native/vm-image/agent native/vz/network scripts/fleet-ci/coordinator \
     && mkdir -p /downloads/go/cache /downloads/playwright && mv /tmp/modules/cache/download /downloads/go/cache/ \
     && find /downloads/go -name '*.ziphash' -delete
 RUN npm_config_cache=/downloads/npm node scripts/npm-cache.mjs package-lock.json

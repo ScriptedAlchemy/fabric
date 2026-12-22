@@ -149,13 +149,30 @@ test("every CI job fetches its Go modules with retries before a step can need th
     assert.ok(download >= 0 && download < Math.min(...needs(body)), name);
   }
   // The coordinator pins a toolchain, which Go also downloads.
-  assert.match(jobs.checks, /go-download\.mjs native\/bazel native\/vz\/network scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.5\n/);
+  assert.match(jobs.checks, /go-download\.mjs native\/bazel native\/vm-image\/agent native\/vz\/network scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.5\n/);
 });
 
 test("a pull request keeps its checked guest images in the cache and uploads none", () => {
   const action = readFileSync(new URL("../.github/actions/pr-image/action.yml", import.meta.url), "utf8");
   assert.match(action, /actions\/cache\/save@/);
   assert.doesNotMatch(action, /upload-artifact/);
+});
+
+test("a file that cannot change a guest image leaves its cache key alone", () => {
+  // Catches an edit to an agent test that makes CI compile three kernels.
+  const action = readFileSync(new URL("../.github/actions/pr-image/action.yml", import.meta.url), "utf8");
+  const keys = [action, workflow].flatMap(text => [...text.matchAll(/key: native-image-\S+ \S+ \}\}-\$\{\{ hashFiles\((.+)\) \}\}$/gm)].map(match => match[1]));
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1], "pull requests and main share one key");
+  const patterns = [...keys[0].matchAll(/'([^']+)'/g)].map(match => match[1]);
+  const cwd = fileURLToPath(new URL("../", import.meta.url));
+  const files = wanted => globSync(patterns.filter(pattern => pattern.startsWith("!") === !wanted).map(pattern => pattern.replace("!", "")), { cwd })
+    .filter(file => statSync(join(cwd, file)).isFile());
+  const excluded = new Set(files(false));
+  const keyed = files(true).filter(file => !excluded.has(file)).sort();
+  const recipe = globSync("native/vm-image/**/*", { cwd }).filter(file => statSync(join(cwd, file)).isFile());
+  assert.ok(recipe.some(file => file.endsWith("_test.go")));
+  assert.deepEqual(keyed, [...recipe.filter(file => isNativeSetupInput(file) && !file.endsWith("/LGPL-2.1.txt")), "scripts/build-native-vm-image.sh"].sort());
 });
 
 test("hosted runners restore those guest images before every full test run", () => {
