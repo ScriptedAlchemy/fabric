@@ -17,13 +17,15 @@ test("the smoke workflow invokes package scripts that exist", () => {
 });
 
 test("closing a pull request cancels its branch's unfinished CI runs", () => {
-  const workflow = readFileSync(new URL("../.github/workflows/cancel-closed-pr.yml", import.meta.url), "utf8");
-  assert.match(workflow, /^  pull_request:\n    types: \[closed\]$/m);
-  assert.match(workflow, /^  actions: write$/m);
-  assert.match(workflow, /head\.repo\.full_name == github\.repository/);
-  assert.match(workflow, /status=\$status/);
-  assert.match(workflow, /actions\/runs\/\$id\/cancel/);
-  assert.match(workflow, /"\$id" = "\$SELF"/);
+  const read = name => readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
+  const closing = read("cancel-closed-pr"), gate = read("unkernel");
+  assert.match(closing, /^  pull_request:\n    types: \[closed\]$/m);
+  const group = workflow => workflow.match(/^concurrency:\n  group: (.+)\n(?:  #.*\n)*  cancel-in-progress: .+$/m)?.[1];
+  assert.equal(group(closing), "unkernel-${{ github.event.pull_request.number }}-checks");
+  assert.equal(group(gate), "unkernel-${{ github.event.pull_request.number || github.ref }}-${{ inputs.publish_preview && github.run_id || 'checks' }}");
+  // Its only job is skipped, so it needs neither a runner nor a permission.
+  assert.deepEqual([...closing.split("\njobs:\n")[1].matchAll(/^    if: (.+)$/gm)].map(match => match[1]), ["github.event.action != 'closed'"]);
+  assert.match(closing, /^permissions: \{\}$/m);
 });
 
 test("the smoke workflow checks stacked and retargeted pull requests without skipping validation jobs", () => {
@@ -37,32 +39,35 @@ test("the smoke workflow checks stacked and retargeted pull requests without ski
     assert.ok(types.includes(type), `pull_request subscribes to ${type}`);
   }
   // A base edit needs fresh validation; title/body edits also run it. Skipping those jobs could replace a failed check.
-  for (const name of ["checks", "kernel", "smoke", "linux-helpers"]) {
+  for (const name of ["checks", "kernel", "smoke", "linux-helpers", "image"]) {
     const job = workflow.match(new RegExp(`^  ${name}:\\n((?:    .*\\n|\\n)*)`, "m"))?.[1];
     assert.ok(job, `the ${name} job exists`);
-    const guard = name === "smoke" ? "!cancelled() && needs.kernel.outputs.wasm == 'success'" : "!cancelled()";
-    assert.equal(job.match(/^    if: (.+)$/m)?.[1], "${{ " + guard + " }}", `the ${name} job is not filtered by PR activity`);
+    const guard = { smoke: "${{ !cancelled() && (needs.kernel.outputs.wasm == 'success' || needs.kernel-build.result == 'success') }}" };
+    const trusted = "${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}";
+    assert.equal(job.match(/^    if: (.+)$/m)?.[1], name in guard ? guard[name] : trusted, `the ${name} job is not filtered by PR activity`);
   }
+});
+
+test("a new commit cancels a pull request's run and lets a run on main finish", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
+  assert.match(workflow, /^  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m);
 });
 
 test("Linux checks run the VZ network tests with the race detector", () => {
   const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
   const checks = workflow.match(/^  checks:\n((?:    .*\n|\n)*)/m)?.[1];
-  assert.match(checks, /needs\.route\.outputs\.checks/);
   assert.match(checks, /working-directory: native\/vz\/network\n        run: go test -race \.\/\.\.\.$/m);
 });
 
 test("the canary builds, boots and verifies the same packages it publishes", () => {
   const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
   const preview = workflow.split("\n  preview:\n")[1];
-  assert.match(workflow, /mac-helper:\n[\s\S]*?macos-[\s\S]*build-mac-helper\.mjs native-assets\n[\s\S]*?name: native-darwin-arm64\n/);
-  assert.match(workflow, /linux-helpers:\n[\s\S]*?needs\.route\.outputs\.helpers[\s\S]*libibverbs-dev librdmacm-dev\n[\s\S]*build-native\.mjs --helpers-only native-assets\/linux-arm64\n[\s\S]*?name: native-linux-arm64\n/);
+  assert.match(workflow, /mac-helper:\n[\s\S]*?fabric-macos-[\s\S]*build-mac-helper\.mjs native-assets\n[\s\S]*?name: native-darwin-arm64\n/);
+  assert.match(workflow, /linux-helpers:\n[\s\S]*?fabric-live-arm64[\s\S]*build-native\.mjs --helpers-only native-assets\/linux-arm64\n[\s\S]*?name: native-linux-arm64\n/);
   const image = workflow.match(/^  image:\n((?:    .*\n|\n)*)/m)?.[1];
-  assert.deepEqual([...image.matchAll(/- variant: (\S+)\n\s+runner: (\S+)/g)].map(([, variant, runner]) => [variant, /-arm$/.test(runner)]),
-    [["arm64", true], ["arm64-64k", true], ["x86_64", false]]);
-  assert.match(image, /NATIVE_VM_IMAGE_DIR="\$PWD\/native-assets\/images\/\$VARIANT" scripts\/build-native-vm-image\.sh "\$VARIANT"/);
+  assert.match(image, /uses: \.\/\.github\/actions\/pr-image\n\s+with:\n\s+variant: \$\{\{ matrix\.variant \}\}\n/);
   assert.match(image, /name: native-image-\$\{\{ matrix\.variant \}\}\n\s+path: native-assets\n/);
-  assert.match(preview, /needs: \[kernel, mac-helper, linux-helpers, image\]/);
+  assert.match(preview, /needs: \[kernel, kernel-build, mac-helper, linux-helpers, image\]/);
   assert.match(preview, /FABRIC_NATIVE_ASSETS: native-assets[\s\S]*pattern: native-\*\n\s+path: native-assets\n\s+merge-multiple: true[\s\S]*npm run test:preview/);
   assert.match(preview, /npm install --global --ignore-scripts --prefix "\$PWD" --no-audit --no-fund "\$cli"\n\s+test -f \S*@fabric\/native-linux-x64\/native-vm\/x86_64\/bzImage/);
   assert.match(preview, /npm run build[\s\S]*npm run test:preview[\s\S]*pack\.mjs preview --preview[\s\S]*pkg-pr-new publish/);

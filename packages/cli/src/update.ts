@@ -37,7 +37,7 @@ export async function updateCommand(args: string[], signal: AbortSignal) {
     if (adopted === undefined) process.stdout.write("Restart any provider using this installation when it is idle.\n");
     else {
       if (adopted.replaced) process.stdout.write(`The Fabric service now runs ${install.installDir} instead of ${adopted.replaced.cli}.\n`);
-      process.stdout.write("Run fabric service restart when its provider is idle to start the new version.\n");
+      process.stdout.write("Run fabric service restart to start the new version. It takes new work at once, and running jobs finish on the previous one.\n");
     }
     return 0;
   } catch (error) {

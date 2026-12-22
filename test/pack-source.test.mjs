@@ -160,11 +160,11 @@ test("packing rejects machine paths and private endpoints even in native binarie
   const { directory: stage } = fixture(t);
   const file = join(stage, "helper");
   for (const value of [root, root.replace(/[^a-zA-Z0-9_$]/g, "_") + "plugin_ts__rspack_import_1", "/Users/operator/src", "/home/operator", "/Volumes/work/src",
-    "/VOLUMES/work", "fd7a:1234:abcd::9", "fc00::12", "peer.example.ts.net", "192.168.42.7", "172.20.1.3", "10.21.4.1", "100.99.2.3"]) {
+    "/VOLUMES/work", "fd7a:1234:abcd::9", "fc00::12", "peer.example.ts.net", "192.168.42.7", "192.168.0.1", "172.20.1.3", "10.21.4.1", "10.0.0.1", "100.99.2.3"]) {
     writeFileSync(file, Buffer.from(`\0${value}\0`));
     assert.throws(() => checkPackagePaths(stage), /Machine-specific path or network address in helper/);
   }
-  writeFileSync(file, "127.0.0.1 10.0.2.15 100.100.100.100 192.0.2.1 /users/42");
+  writeFileSync(file, "127.0.0.1 10.0.2.15 100.100.100.100 192.0.2.1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 /users/42");
   checkPackagePaths(stage);
 });
 
@@ -260,7 +260,7 @@ test("platform packages require helpers and images built from the packed sources
   const recipe = join(sourceRoot, "native/vm-image");
   const recorded = {};
   for (const file of readdirSync(recipe, { recursive: true })) {
-    if (statSync(join(recipe, file)).isFile() && !file.startsWith("build")) recorded[file] = hash(readFileSync(join(recipe, file)));
+    if (statSync(join(recipe, file)).isFile() && !file.startsWith("build/")) recorded[file] = hash(readFileSync(join(recipe, file)));
   }
   const defaults = "\x00192.168.0.20\x00192.168.0.254\x00max_leases\x00235\x00";
   const shapes = { arm64: ["arm64", 4096, "Image"], "arm64-64k": ["arm64", 65536, "Image"], x86_64: ["amd64", 4096, "bzImage"] };

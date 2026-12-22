@@ -3,9 +3,10 @@ import type { ParseResult, ProviderId } from "./types.ts";
 import { decodeJsonText, fail, literalAt, numberAt, ok, onlyFields, recordAt, stringAt } from "./validation.ts";
 
 /**
- * Where one provider's update to a preview commit stands. The provider accepts it in `staging`, quiets itself and waits
- * for its jobs and peer sessions in `draining`, then a helper outside the service swaps the installation, restarts the
- * service, verifies the new provider and rolls back on failure. Phases after `rolling-back` are terminal.
+ * Where one provider's update to a preview commit stands. The provider accepts it in `staging`, then a helper outside
+ * the service swaps the installation, starts the new build beside the old one in `restarting`, verifies it and rolls back
+ * on failure. Phases after `rolling-back` are terminal. No provider enters `draining` or `busy` any more. A state that an
+ * earlier build saved can still name them, and a provider that cannot read its saved state does not start.
  */
 export const providerUpdatePhases = ["staging", "draining", "swapping", "restarting", "verifying", "rolling-back",
   "updated", "current", "busy", "cancelled", "failed", "rolled-back"] as const;
@@ -24,15 +25,15 @@ export interface ProviderUpdateState {
   /** The version the provider ran when it accepted the update, and the one the commit installs. */
   readonly from: string;
   readonly to: string;
-  /** When draining gives up, in milliseconds since the epoch. */
+  /** When the replaced build is stopped if its jobs have not ended, in milliseconds since the epoch. */
   readonly deadline: number;
   readonly at: number;
   readonly why?: string;
   /** The launcher of the managed installation being replaced. */
   readonly launcher: string;
-  /** The process that accepted the update. A verified restart runs a different one. */
+  /** The process that accepted the update. A verified handover runs a different one. */
   readonly provider: number;
-  /** The quiet state this update wrote, removed only while it still holds that value. */
+  /** Only in a state saved by a build that paused its provider for an update. */
   readonly quietUntil?: string;
 }
 
@@ -42,7 +43,7 @@ export type ProviderUpdateRequest =
 
 export type ProviderUpdateReply = { readonly state: ProviderUpdateState } | { readonly refused: string };
 
-/** At most a week of draining. */
+/** A replaced build may finish its jobs for at most a week. */
 export const maxUpdateDrainMs = 7 * 24 * 3_600_000;
 const updateBytes = 64 * 1024;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

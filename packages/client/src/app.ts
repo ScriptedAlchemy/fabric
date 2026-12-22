@@ -1,7 +1,6 @@
 import * as Effect from "effect/Effect";
 import { errorMessage } from "@fabric/contract/wire";
 import { browserMachine } from "./browser.ts";
-import { mountGuestCommand } from "./guest-command.ts";
 
 const form = document.querySelector<HTMLFormElement>("#remote-form");
 const output = form?.querySelector("output");
@@ -9,10 +8,6 @@ const manifest = form?.elements.namedItem("manifest");
 const directory = form?.elements.namedItem("directory");
 if (!form || !output || !(manifest instanceof HTMLInputElement) || !(directory instanceof HTMLInputElement)) {
   throw new Error("The remote form is missing");
-}
-if (new URLSearchParams(location.search).has("guest")) {
-  form.hidden = true;
-  mountGuestCommand();
 }
 const controls = Array.from(form.elements).filter(control => control instanceof HTMLInputElement || control instanceof HTMLButtonElement);
 const status = output;

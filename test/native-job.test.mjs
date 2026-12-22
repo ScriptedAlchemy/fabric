@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, statfsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -181,6 +181,9 @@ test("legacy agents and image manifests are refused before a job is dispatched",
   }
   await manifest(11);
   assert.equal((await checkNativeImage(directory)).kernel, kernel);
+  // A kernel from another build, beside an intact initramfs and manifest.
+  await writeFile(join(directory, kernel), "K".repeat(kernel.length));
+  await assert.rejects(checkNativeImage(directory), new RegExp(`${kernel} does not match its manifest; a native image's kernel and initramfs must come from one build`));
 });
 
 // The host's one frame reader used to wait for each output callback, so an acknowledgement already in the pipe
@@ -439,12 +442,10 @@ vm("native output holds at most one 32 KiB frame while its reader pauses", async
   t.diagnostic(`${received} output bytes, ${peak} peak callback bytes`);
 });
 
-// The agent's source declares its protocol. The image recipe reads it from there; the host states what it expects.
-test("the host expects the protocol the agent source declares, and the image recipe copies it from there", async () => {
+// The agent's source declares its protocol. The image build copies it from there, which test/native-vm-image.test.mjs checks; the host states what it expects.
+test("the host expects the protocol the agent source declares", async () => {
   const source = await readFile(new URL("../native/vm-image/agent/main.go", import.meta.url), "utf8");
   assert.equal(Number(/^\s*protocol\s*=\s*(\d+)$/m.exec(source)?.[1]), nativeJobProtocol);
-  const recipe = await readFile(new URL("../native/vm-image/Dockerfile", import.meta.url), "utf8");
-  assert.match(recipe, /\\"agentProtocol\\": \$agent_protocol,/);
 });
 
 test("the native payload keeps workspace selections separate from the guest argv and environment", () => {
@@ -692,8 +693,10 @@ const packet = (to, port) => {
 let received = Buffer.alloc(0);
 channel("gate-in").on("data", data => {
   received = Buffer.concat([received, data]);
-  if (received.length % 58 || received.at(34 - 58) !== 10) return;
-  writeFileSync(${JSON.stringify(counted)}, String(received.length / 58 - 1));
+  // More connections may follow the local packet in the same read, once the limit lets them.
+  const before = Array.from({ length: Math.floor(received.length / 58) }, (_, i) => received[i * 58 + 34]).indexOf(10);
+  if (before < 0) return;
+  writeFileSync(${JSON.stringify(counted)}, String(before));
   process.exit(1);
 });
 channel("gate-out").write(Buffer.concat([...Array.from({ length: 150 }, (_, i) => packet([203, 0, 113, 9], 1000 + i)), packet([10, 0, 2, 1], 1)]));
@@ -799,7 +802,7 @@ test("QEMU attaches each job disk as a virtio-blk device with its serial", async
     { driver: "raw", "node-name": "disk2", "read-only": false, cache: { "no-flush": true },
       file: { driver: "file", filename: "/data/work.img", "read-only": false, cache: { "no-flush": true } } },
   ]);
-  assert.ok(args.includes("virtio-blk-pci,drive=disk2,serial=fabric-work,discard=off,write-zeroes=off"));
+  assert.ok(args.includes("virtio-blk-pci,drive=disk2,serial=fabric-work,discard=off,write-zeroes=off,request-merging=off"));
   assert.ok(args.includes("virtio-blk-pci,drive=disk0,serial=fabric-root"));
   assert.ok(args.includes("virtio-blk-pci,drive=disk1,serial=scratch"));
   const directory = await mkdtemp(join(tmpdir(), "native-job-disks-"));
@@ -909,6 +912,94 @@ test("a KVM guest returns memory it has freed to the host", {
   } finally {
     clearInterval(timer);
   }
+});
+
+test("a KVM guest returns the cache of a file it keeps to the host", {
+  skip: !probe.available ? probe.reason : probe.hypervisor !== "kvm" && "needs KVM",
+}, async () => {
+  const stop = new AbortController();
+  let readMemory, timer, held;
+  try {
+    // A slow host may see the first pages leave while the guest still writes, so this waits for no peak.
+    await assert.rejects(runNativeJob("sh", ["-c", "dd if=/dev/zero of=/tmp/kept bs=1M count=1024 2>/dev/null; sync; echo WRITTEN; sleep 600"], {
+      cpus: 1, memoryMiB: 2048, workDiskMiB: 1536, timeoutMs: 300_000, signal: stop.signal,
+      onResidentMemory: read => { readMemory = read; },
+      onStdout: chunk => {
+        if (!chunk.toString().includes("WRITTEN")) return;
+        timer = setInterval(() => {
+          held = readMemory();
+          if (held && held.residentMiB + held.swappedMiB < 1024) stop.abort(new Error("returned"));
+        }, 200);
+      },
+    }), /returned/, `the host holds ${JSON.stringify(held)} for a guest that keeps a 1024 MiB file`);
+  } finally {
+    clearInterval(timer);
+  }
+});
+
+test("a growing work disk follows what its guest keeps, and the guest waits while the host is short of space", {
+  skip: probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`,
+  timeout: 180_000,
+}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "native-job-grows-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let short = false;
+  const freeBytes = () => {
+    const { bavail, bsize } = statfsSync(directory);
+    return short ? 4096 : bavail * bsize;
+  };
+  const disk = await (await openWorkDisks(directory, { freeBytes })).allocate(8192, t.signal, { grows: true });
+  await using file = await open(disk.path);
+  const heldMiB = async () => (await file.stat()).blocks / 2048;
+  const before = await heldMiB();
+  const said = new Map(), stop = new AbortController();
+  const heard = word => said.get(word)?.promise ?? said.set(word, Promise.withResolvers()).get(word).promise;
+  let ticks = 0;
+  const job = runNativeJob("sh", ["-c", "dd if=/dev/urandom of=/tmp/f bs=1M count=1024 2>/dev/null; sync; echo WRITTEN; while :; do sleep 1; echo tick; [ -e /tmp/f ] && [ $((n=n+1)) = 12 ] && rm /tmp/f && sync && echo DELETED; done"], {
+    cpus: 1, memoryMiB: 1024, timeoutMs: 170_000, workDisk: disk, signal: stop.signal,
+    onStdout: chunk => {
+      ticks += chunk.toString().split("tick").length - 1;
+      for (const word of ["WRITTEN", "DELETED"]) if (chunk.toString().includes(word)) { heard(word); said.get(word).resolve(); }
+    },
+  });
+  const until = async holds => { while (!await holds()) await new Promise(resolve => setTimeout(resolve, 200)); };
+  const steps = (async () => {
+    await heard("WRITTEN");
+    assert.ok(before < 256, `an empty disk holds ${before} MiB`);
+    assert.ok(await heldMiB() >= 1024);
+    short = true;
+    // The guest ticks every second. Three quiet seconds mean that it is paused.
+    let seen = -1;
+    await until(async () => { if (seen === ticks) return true; seen = ticks; await new Promise(resolve => setTimeout(resolve, 3000)); return false; });
+    short = false;
+    await until(() => ticks > seen);
+    await heard("DELETED");
+    await until(async () => await heldMiB() < before + 256);
+    stop.abort(new Error("shrunk"));
+  })();
+  await Promise.all([steps, assert.rejects(job, /shrunk/)]);
+});
+
+test("a pause for disk space does not count against the job's time limit", {
+  skip: probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`,
+  timeout: 180_000,
+}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "native-job-pause-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let short = false;
+  const disks = await openWorkDisks(directory, { freeBytes: () => short ? 4096 : 100 * 2 ** 30 });
+  const events = [];
+  const result = await runNativeJob("sh", ["-c", "echo READY; sleep 5; echo FINISHED"], {
+    cpus: 1, memoryMiB: 512, timeoutMs: 15_000, workDisk: await disks.allocate(1024, t.signal, { grows: true }),
+    onStdout: chunk => { if (chunk.toString().includes("READY")) short = true; },
+    onEvent: ({ type }) => {
+      events.push(type);
+      if (type === "paused") setTimeout(() => { short = false; }, 16_000);
+    },
+  });
+  assert.equal(result.exitCode, 0);
+  assert.match(result.stdout.toString(), /FINISHED/);
+  assert.deepEqual(events.filter(type => type === "paused" || type === "resumed"), ["paused", "resumed"]);
 });
 
 test("a KVM probe tells a missing device from a missing permission", { skip: process.getuid?.() === 0 && "root opens any file" }, async () => {
@@ -1395,12 +1486,12 @@ vm("a guest that discards and trims its whole work disk returns no block to the 
 head -c 33554432 /dev/urandom > /tmp/data; rm /tmp/data; sync
 # Writing into the middle of a small preallocated file makes ext4 zero the rest of it on the device.
 i=0; while [ $i -lt 64 ]; do fallocate -l 16384 /tmp/hole$i; echo x | dd of=/tmp/hole$i bs=4096 seek=1 conv=notrunc 2>/dev/null; i=$((i + 1)); done; sync
-cat "/sys/block/\${dev##*/}/queue/discard_max_bytes" "/sys/block/\${dev##*/}/queue/write_zeroes_max_bytes"
+cd "/sys/block/\${dev##*/}/queue"; cat discard_max_bytes write_zeroes_max_bytes max_sectors_kb; cd /
 fstrim / 2>/dev/null; fstrim /tmp 2>/dev/null
 blkdiscard "$dev" 2>/dev/null; echo "discard $?"`], { workDisk: disk });
   const output = result.stdout.toString();
-  if (probe.hypervisor === "kvm") assert.equal(output, "0\n0\ndiscard 1\n", result.stderr.toString());
-  else assert.match(output, /^\d+\n\d+\ndiscard 1\n$/, result.stderr.toString());
+  if (probe.hypervisor === "kvm") assert.equal(output, "0\n0\n1024\ndiscard 1\n", result.stderr.toString());
+  else assert.match(output, /^\d+\n\d+\n1024\ndiscard 1\n$/, result.stderr.toString());
   const after = await held.stat();
   assert.ok(after.blocks * 512 >= disk.bytes, `${after.blocks * 512} of ${disk.bytes} bytes remain allocated`);
 });

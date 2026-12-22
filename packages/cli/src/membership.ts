@@ -8,11 +8,12 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIPv4 } from "node:net";
 import type { Server } from "node:net";
-import { availableParallelism, networkInterfaces, userInfo } from "node:os";
+import { availableParallelism, homedir, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { servePeerApplicationHost } from "@fabric/application/peer";
+import { maxUpdateDrainMs } from "@fabric/contract/update";
 import type { StartPeerApplication } from "@fabric/application/peer";
 import type { ApplicationHost } from "@fabric/application/types";
 import { peerOperation } from "@fabric/contract/peer";
@@ -25,12 +26,12 @@ import { hostIdentity } from "@fabric/provider/host-identity";
 import type { GuestExecutionContext, GuestExecutionJob, GuestExecutionResult } from "@fabric/provider/job-server";
 import { maxProviderLinks, membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { Enrollment, GrantScope, ProviderAddress, RoceProbe } from "@fabric/contract/membership";
-import { MembershipHttpError, PinnedRequestDispatched, readMembershipBody } from "@fabric/contract/membership-tls";
+import { MembershipHttpError, pinnedRequest, PinnedRequestDispatched, readMembershipBody } from "@fabric/contract/membership-tls";
 import { declaredLinks, hostLinks, interfaceSpeedMbps, selectTransports, sharesIpv4Subnet, transportProbeBudgetMs } from "@fabric/contract/transports";
 import type { LinkInterface, MeasuredTransport } from "@fabric/contract/transports";
 import { announceProvider } from "@fabric/client/discovery-announcement";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
-import { ProviderRegistry, providerIdentity as providerNameAndId } from "@fabric/client/discovery-registry";
+import { providerIdentity as providerNameAndId } from "@fabric/client/discovery-registry";
 import { openPeerMount } from "@fabric/client/peer-mount";
 import { createFilesystemPayloadAccumulator, filesystemFromOperations } from "@fabric/client/filesystem-client";
 import { PeerSessions } from "@fabric/peer";
@@ -41,10 +42,11 @@ import { computeMembership, membershipResponse, requestDocument } from "@fabric/
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
 import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
 import { savedState } from "@fabric/provider/saved-state";
-import { nativeVmUnsupported, wasmUnsupported } from "@fabric/provider/job-server";
+import { addHeld, nativeVmUnsupported, nothingHeld, wasmUnsupported } from "@fabric/provider/job-server";
 import { defaultMemoryFloorMiB, hostMemorySampler } from "@fabric/provider/host-memory";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
+import { imagePeers } from "@fabric/provider/image-layer-store";
 import { detectRdma, listenRdmaProbes, probeTransports } from "@fabric/guest/rdma";
 import { limitGuestConnections } from "@fabric/guest/connection-gate";
 import { DiskBackingError } from "@fabric/guest/disk-backing";
@@ -52,16 +54,20 @@ import { openWorkDisks, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { RdmaHelper } from "@fabric/guest/rdma";
 import { readActivity } from "./activity.ts";
 import { nativeOptions, nativeAssetBase, nodeBuildDir, version } from "./build-dir.ts";
-import { listenControl } from "./control-socket.ts";
+import { listenControl, listenRetired, requestControl, retiredSocket } from "./control-socket.ts";
 import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 import { nativePeer } from "./peer.ts";
 import { parseProviderListen, parseProviderOptions } from "./provider-options.ts";
 import { quietState } from "./quiet.ts";
+import { rememberedPort } from "./provider-supervisor.ts";
 import { providerUpdates } from "./provider-update.ts";
+import { defaultRetireMs, supervisedBuild } from "./supervised.ts";
+import type { RetiredBuild, Turn } from "./supervised.ts";
 import { enrollmentRoutes, isTailAddress, tailscale } from "./fleet-config.ts";
 import { discoverMembership, localControl, locateSeed } from "./enrollment.ts";
-import { publicationIdHeader, validPublicationId } from "./share.ts";
+import { stopWithParent } from "./parent.ts";
+import { exportedDirectories, publicationIdHeader, validPublicationId } from "./share.ts";
 
 type Launch = { command: "up" | "join"; args: string[]; home: string };
 type OpenJobMount = (mount: NonNullable<GuestExecutionJob["mounts"]>[number], signal: AbortSignal) => ReturnType<typeof openPeerMount>;
@@ -139,8 +145,13 @@ export function providerAnnouncements(signal: AbortSignal,
   open: (address: ProviderAddress, ip: string) => Promise<{ multicast: boolean; close(): void }> = announceProvider) {
   let url: string | undefined;
   let socket: Awaited<ReturnType<typeof open>> | undefined;
-  signal.addEventListener("abort", () => socket?.close(), { once: true });
+  const withdraw = () => {
+    socket?.close();
+    socket = undefined;
+  };
+  signal.addEventListener("abort", withdraw, { once: true });
   return {
+    withdraw,
     get pending() { return !socket?.multicast; },
     async announce(address: ProviderAddress, ip: string) {
       if (signal.aborted) return;
@@ -245,15 +256,46 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin, spa
   }
 }
 
+/** Where all of this user's providers on this machine share the images they fetch. */
+function machineImages() {
+  if (process.env.FABRIC_MACHINE_IMAGES) return resolve(process.env.FABRIC_MACHINE_IMAGES);
+  const cache = process.env.XDG_CACHE_HOME || (process.platform === "darwin" ? join(homedir(), "Library", "Caches") : join(homedir(), ".cache"));
+  return join(cache, "fabric", "images");
+}
+
 type FileExports = Awaited<ReturnType<typeof createFileExports>>;
 
-export async function localExportControl(request: IncomingMessage, response: ServerResponse, files: FileExports | undefined) {
+/** Withdraws an export that a replaced build of this provider published and still serves. */
+async function withdrawFromRetired(home: string, builds: readonly RetiredBuild[], path: string, publicationId: string | undefined) {
+  for (const { pid } of builds) {
+    const reply = await requestControl(home, { method: "DELETE", path, ...(publicationId && { headers: { [publicationIdHeader]: publicationId } }) },
+      retiredSocket(pid)).catch(() => undefined);
+    reply?.resume();
+    if (reply?.statusCode === 200) return true;
+    if (reply && reply.statusCode !== 404) throw new MembershipError(reply.statusCode ?? 500, "The build that serves this export could not withdraw it");
+  }
+  return false;
+}
+
+/** The directories that replaced builds still export. Fails when one cannot say. */
+async function retiredDirectories(home: string, builds: readonly RetiredBuild[]) {
+  return (await Promise.all(builds.map(({ pid }) => exportedDirectories(home, retiredSocket(pid))))).flat();
+}
+
+export async function localExportControl(request: IncomingMessage, response: ServerResponse, files: FileExports | undefined,
+  elsewhere: (path: string, publicationId: string | undefined) => Promise<boolean> = async () => false,
+  directoriesElsewhere: () => Promise<string[]> = async () => []) {
   const path = request.url ?? "";
+  const list = request.method === "GET" && path === "/exports";
   const publish = request.method === "POST" && path === "/exports";
   const withdraw = request.method === "DELETE" && path.startsWith("/exports/");
-  if (!publish && !withdraw) return false;
+  if (!list && !publish && !withdraw) return false;
   try {
     if (!files) throw new MembershipError(503, "The provider is not serving exports yet");
+    if (list) {
+      membershipResponse(response, 200, { directories: [...files.directories(), ...await directoriesElsewhere()] });
+      return true;
+    }
     const publicationId = request.headers[publicationIdHeader];
     if (publicationId !== undefined && !validPublicationId(publicationId)) {
       throw new MembershipError(400, "Invalid export publication ID");
@@ -269,7 +311,7 @@ export async function localExportControl(request: IncomingMessage, response: Ser
       }
     } else {
       const name = decodeURIComponent(path.slice("/exports/".length));
-      const removed = await files.withdraw(name, publicationId);
+      const removed = await files.withdraw(name, publicationId) || await elsewhere(path, publicationId);
       if (!response.destroyed) membershipResponse(response, removed ? 200 : 404, { removed });
     }
   } catch (error) {
@@ -281,8 +323,25 @@ export async function localExportControl(request: IncomingMessage, response: Ser
   return true;
 }
 
+/** A build that handed its sockets over has nothing left to close. */
+async function closeListening(server: Server) {
+  if (server.listening) await server[Symbol.asyncDispose]();
+}
+
+/** How long a handover's old build may finish its jobs, from the request's `retireMs`. */
+function retireTime(document: unknown) {
+  const value = document === null || typeof document !== "object" ? undefined : field(document, "retireMs");
+  if (value === undefined) return defaultRetireMs;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > maxUpdateDrainMs) {
+    throw new MembershipError(400, "retireMs must be a whole number of milliseconds up to a week");
+  }
+  return value;
+}
+
 async function launch({ command, args, home }: Launch) {
+  using service = supervisedBuild();
   const { values, maxSeconds, maxJobs, memoryBudgetMiB, memoryFloorMiB, workDiskMiB, connectionRate, name, workspaces, activityViewers } = parseProviderOptions(command, args);
+  if (!service && !values["keep-running"]) stopWithParent();
   limitGuestConnections(connectionRate);
   const allowGuestNetwork = values["allow-guest-network"] === true;
   const cpus = availableParallelism();
@@ -312,18 +371,38 @@ async function launch({ command, args, home }: Launch) {
   let localLinks: readonly LinkInterface[] = links;
   let probes: ReadonlyMap<string, RoceProbe> | undefined;
   async function providers(signal?: AbortSignal): Promise<readonly ProviderAddress[]> {
-    if (authority) return [...(address === undefined ? [] : [address]), ...authority.providers()];
+    if (authority) {
+      // The build that replaced this one owns the file, and a removal there ends mounts here too.
+      if (authority.frozen) await authority.refresh();
+      return [...(address === undefined ? [] : [address]), ...authority.providers()];
+    }
     if (!client) throw new MembershipError(503, "The provider is joining");
     return client.providers(signal);
   }
   async function liveMembers(signal?: AbortSignal): Promise<ReadonlySet<ProviderId>> {
     return new Set((await providers(signal)).map(provider => provider.id));
   }
+  /** The providers on this one's network, asked with the guest-jobs grant a job for them would need. */
+  async function neighbours(signal: AbortSignal) {
+    const grants = new Map<ProviderId, string>();
+    return imagePeers({ id, links: localLinks }, await providers(signal), async (target, path, signal) => {
+      let grant = grants.get(target.id);
+      if (grant === undefined) {
+        if (authority) grant = authority.issue(authority.self.credential, target.id, "guest-jobs");
+        else if (client) grant = await client.grant(target.id, "guest-jobs", signal);
+        else throw new MembershipError(503, "The provider is joining");
+        grants.set(target.id, grant);
+      }
+      return pinnedRequest(target, path, { signal, localLinks, headers: { authorization: `Bearer ${grant}` } }, identity);
+    });
+  }
   let fileOwner: FileExports | undefined;
   let artifacts: Awaited<ReturnType<typeof publishPeerReleases>> | undefined;
   let peers: PeerSessions | undefined;
   let applicationHost: ApplicationHost | undefined;
   let application: PeerHandler | undefined;
+  /** Set once a newer build takes this provider's new work. */
+  let replaced = false;
   const control = createServer(async (request, response) => {
     try {
       if (stop.signal.aborted || !enrollment) throw new MembershipError(503, "The provider is unavailable");
@@ -352,14 +431,25 @@ async function launch({ command, args, home }: Launch) {
         if (!sha256.ok || !job.ok) throw new MembershipError(400, "Invalid root cleanup identity");
         const removed = await roots?.discard(sha256.value, job.value, membershipProviderId(owner));
         membershipResponse(response, 200, { removed: removed ?? false });
-      } else if (!await localExportControl(request, response, fileOwner)) {
+      } else if (service && request.method === "POST" && request.url === "/handover") {
+        const retireMs = retireTime(await requestDocument(request, membershipWire.document));
+        try { membershipResponse(response, 200, await service.handover(retireMs)); }
+        catch (error) { membershipResponse(response, 409, { error: error instanceof Error ? error.message : String(error) }); }
+      } else if (!await localExportControl(request, response, fileOwner,
+        (path, publicationId) => withdrawFromRetired(home, service?.retired() ?? [], path, publicationId),
+        () => retiredDirectories(home, service?.retired() ?? []))) {
         membershipResponse(response, 404, {});
       }
     } catch (error) {
       if (!response.destroyed) membershipResponse(response, error instanceof MembershipError ? error.status : 500, {});
     }
   });
-  await using _control = await listenControl(control, home);
+  /** After a handover the replacement answers the control socket and passes on withdrawals of exports published here. */
+  const retiredExports = createServer(async (request, response) => {
+    if (request.method === "POST" || !await localExportControl(request, response, fileOwner)) membershipResponse(response, 404, {});
+  });
+  await using _retiredExports = { [Symbol.asyncDispose]: () => closeListening(retiredExports) };
+  await using _control = service ? { [Symbol.asyncDispose]: () => closeListening(control) } : await listenControl(control, home);
 
   let server: Awaited<ReturnType<typeof createWorkspaceServer>> | undefined;
   let roots: Awaited<ReturnType<typeof openGuestRoots>> | undefined;
@@ -372,7 +462,9 @@ async function launch({ command, args, home }: Launch) {
       peers?.close();
       try {
         if (server?.listening) await server[Symbol.asyncDispose]();
+        else server?.closeAllConnections();
         await fileOwner?.close();
+        roots?.close();
         await roots?.settled();
         await (authority ?? localScopes)?.settled();
       } finally {
@@ -432,20 +524,15 @@ async function launch({ command, args, home }: Launch) {
       console.error(`Built ${built.tasks.join(", ")}. Consumer pin: export FABRIC_PIN=${built.pin}`);
     }
     if (releases.length) artifacts = await publishPeerReleases(releases, liveMembers);
-    const updates = await providerUpdates({ home, self: id, signal: stop.signal,
-      seed: () => authority ? id : (client?.seedAddress() ?? enrollment?.seed)?.id,
-      busy() {
-        const jobs = server?.active.size ?? 0;
-        if (jobs) return `${jobs} active job${jobs === 1 ? "" : "s"}`;
-        const sessions = peers?.stats().filter(session => !session.idle || session.native?.descriptors || session.native?.busySlots).length ?? 0;
-        return sessions ? `${sessions} busy peer session${sessions === 1 ? "" : "s"}` : undefined;
-      } });
+    const startUpdates = () => providerUpdates({ home, self: id, signal: stop.signal,
+      seed: () => authority ? id : (client?.seedAddress() ?? enrollment?.seed)?.id });
+    let updates: Awaited<ReturnType<typeof startUpdates>> | undefined;
     const sessions = new PeerSessions({ key: identity, localLinks, provider: id,
       async handle(session, frame, body, signal) {
         if (frame.operation === peerOperation.application) {
           return application ? application(session, frame, body, signal) : { error: 1 };
         }
-        if (frame.operation === peerOperation.update) return updates.reply(session.peer, body);
+        if (frame.operation === peerOperation.update) return updates ? updates.reply(session.peer, body) : { error: 1 };
         if (frame.operation === peerOperation.job || frame.operation === peerOperation.spanLink) {
           if (!server) throw new Error("The provider is not serving jobs yet");
           return server.handlePeer(session, frame, body, signal);
@@ -465,7 +552,8 @@ async function launch({ command, args, home }: Launch) {
     // A native VM guest may take the whole guest-RAM budget. Without one, every guest is a Wasm guest.
     const maxMemoryMiB = native.available ? memoryBudgetMiB : Math.min(memoryBudgetMiB, wasmGuestMaximumMiB);
     if (native.available && workDisks?.supported && Math.min(maxJobCpus, cpus) >= guestRootBuilder.cpus && maxMemoryMiB >= guestRootBuilder.memoryMiB) {
-      roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { log: message => process.stderr.write(`${message}\n`), workDisks: workDisks.disks,
+      roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { shared: machineImages(), imagePeers: neighbours, log: message => process.stderr.write(`${message}\n`), workDisks: workDisks.disks,
+        inUseElsewhere: digest => service?.retired().some(build => build.roots.includes(digest)) ?? false,
         ...(rdma && { rdma: { helper: rdma.helper, nativeDigest: native.imageDigest } }) }).catch(error => {
         if (!(error instanceof DiskBackingError)) throw error;
         process.stderr.write(`fabric: This provider keeps no root images. ${error.message}\n`);
@@ -557,7 +645,7 @@ async function launch({ command, args, home }: Launch) {
     const sampleCpu = hostCpuSampler();
     const idle = idleCores(cpus);
     const gpu = process.platform === "linux" && process.arch === "arm64" && hasGb10() ? gpuReservation(home) : undefined;
-    const pressure = hostPressure();
+    const pressure = hostPressure(memoryFloorMiB);
     let pressureReason: string | undefined;
     let sampling = false;
     async function sampleLoad() {
@@ -566,7 +654,8 @@ async function launch({ command, args, home }: Launch) {
       try {
         const cpu = sampleCpu();
         idle.record(cpu);
-        const next = pressure(cpu, await readPressure());
+        const { peak, current } = gpu?.reservation() ?? { peak: 0, current: 0 };
+        const next = pressure(cpu, await readPressure(), Math.max(0, peak - current));
         if (next !== pressureReason) process.stderr.write(`Fabric admission: ${next ?? "host pressure cleared"}\n`);
         pressureReason = next;
       } finally {
@@ -582,7 +671,7 @@ async function launch({ command, args, home }: Launch) {
         const refusal = workDisks?.supported && workDisks.disks.admissionRefusal(workDiskMiB);
         return refusal ? { ...verifiedCapabilities, nativeAdmissionRefusal: refusal } : verifiedCapabilities;
       },
-      admissionRefusal: () => quietState(home)?.reason ?? pressureReason ?? gpu?.refusal(),
+      admissionRefusal: () => replaced ? "A newer build of this provider takes new work" : quietState(home)?.reason ?? pressureReason ?? gpu?.refusal(),
       ...(activityViewers.size && { activity: { viewers: activityViewers, read: () => readActivity(home) } }),
       hostSample: async () => (await import(/* webpackIgnore: true */ "@fabric/bench/fleet")).sampleFleetHost(),
       offer: () => {
@@ -593,7 +682,9 @@ async function launch({ command, args, home }: Launch) {
       },
     });
     server = await createWorkspaceServer({
-      membership, providerId: id, name, cpus, idleCores: idle.idle, maxJobCpus, concurrency, workspaces, memoryBudgetMiB, maxMemoryMiB, maxSeconds, guestBackends, files, startGuest, ...(roots && { roots }),
+      membership, providerId: id, name, cpus, idleCores: idle.idle,
+      ...(service && { heldElsewhere: () => service.retired().reduce(addHeld, nothingHeld) }),
+      maxJobCpus, concurrency, workspaces, memoryBudgetMiB, maxMemoryMiB, maxSeconds, guestBackends, files, startGuest, ...(roots && { roots }),
       allowGuestNetwork,
       ...(nativeDirectNetwork !== undefined && { nativeDirectNetwork }),
       ...(nativeDirectNetworkReason !== undefined && { nativeDirectNetworkReason }),
@@ -614,16 +705,32 @@ async function launch({ command, args, home }: Launch) {
     // A guest can take gigabytes in a second, so this runs more often than the load samples.
     using _memoryInterval = setInterval(() => server?.watchMemory(), 250).unref();
     server.on("upgrade", (request, socket, head) => { void sessions.accept(request, socket, head); });
+    const serving = server;
+    // A replaced build answers what it already accepted and keeps no connection for more.
+    serving.prependListener("request", (_request, response) => { if (replaced) response.shouldKeepAlive = false; });
     if (stop.signal.aborted) return 0;
-    const portPath = join(home, "port");
-    const remembered = port === 0 ? await rememberedPort(portPath) : undefined;
-    await listenTcp(server, host, remembered ?? port, remembered !== undefined);
-    const bound = server.address();
-    if (!bound || typeof bound === "string") throw new Error("The provider needs a TCP address");
-    if (port === 0 && bound.port !== remembered) {
-      await privateWrite(portPath, `${bound.port}\n`);
+    let bound: number;
+    let turn: Turn | undefined;
+    if (service) {
+      try { turn = await service.turn(stop.signal); }
+      catch (error) {
+        if (stop.signal.aborted) return 0;
+        throw error;
+      }
+      bound = turn.port;
+      // The previous build could write these until now.
+      await Promise.all([authority?.refresh(), localScopes?.thaw(), roots?.refresh()]);
+    } else {
+      const portPath = join(home, "port");
+      const remembered = port === 0 ? await rememberedPort(portPath) : undefined;
+      await listenTcp(serving, host, remembered ?? port, remembered !== undefined);
+      const listening = serving.address();
+      if (!listening || typeof listening === "string") throw new Error("The provider needs a TCP address");
+      bound = listening.port;
+      if (port === 0 && bound !== remembered) await privateWrite(portPath, `${bound}\n`);
     }
-    const origin = (ip: string) => membershipOrigin(new URL(`https://${ip}:${bound.port}`).origin);
+    updates = await startUpdates();
+    const origin = (ip: string) => membershipOrigin(new URL(`https://${ip}:${bound}`).origin);
     const location = (ip: string): ProviderAddress => ({ id, url: origin(ip),
       ...(localLinks.length && { links: localLinks.map(({ address, ...link }) => {
         const roceProbe = probes?.get(address);
@@ -632,11 +739,25 @@ async function launch({ command, args, home }: Launch) {
     });
     const announcements = values["no-announce"] ? undefined : providerAnnouncements(stop.signal);
     const announce = async (ip: string) => announcements?.announce(address, ip);
+    const listenShared = async ({ control: controlHandle, tcp }: Turn) => {
+      serving.listen(tcp);
+      control.listen(controlHandle);
+      await Promise.all([serving, control].map(server => server.listening || once(server, "listening")));
+    };
+    async function openClient(joined: Enrollment) {
+      if (joined.access.id !== id) throw new Error("Enrollment does not belong to this provider identity");
+      const routes = await enrollmentRoutes(home, localLinks);
+      client = membershipClient(joined, seed => locateSeed(seed, new URL(address.url).hostname), identity, routes.links, routes.route);
+      enrollment = joined;
+      return client;
+    }
     address = location(advertise);
+    if (authority) enrollment = { fabricName: authority.fabricName, seed: address, access: authority.self };
+    else if (saved && !invite) await openClient(saved);
+    // Connections have waited in the socket since the previous build stopped listening. The first one finds everything it needs.
+    if (turn) await listenShared(turn);
     await announce(advertise);
-    if (authority) {
-      enrollment = { fabricName: authority.fabricName, seed: address, access: authority.self };
-    } else {
+    if (!authority) {
       let joined = saved;
       if (invite) {
         try { joined = await redeemInvite(invite, invite.seed, address, name, identity); }
@@ -648,12 +769,10 @@ async function launch({ command, args, home }: Launch) {
         }
         await privateWrite(statePath, JSON.stringify(schema(joined)));
       }
-      if (!joined || joined.access.id !== id) throw new Error("Enrollment does not belong to this provider identity");
-      const routes = await enrollmentRoutes(home, localLinks);
-      client = membershipClient(joined, seed => locateSeed(seed, new URL(address.url).hostname), identity, routes.links, routes.route);
-      if (!invite) await client.register(address.url, address.links);
-      await client.providers().catch(() => {});
-      enrollment = joined;
+      if (!joined) throw new Error("Enrollment does not belong to this provider identity");
+      const members = client ?? await openClient(joined);
+      if (!invite) await members.register(address.url, address.links);
+      await members.providers().catch(() => {});
     }
     const refreshAddress = refreshProviderAddress(listener, readNetwork, async next => {
       localLinks = withRdma(next.links);
@@ -666,6 +785,7 @@ async function launch({ command, args, home }: Launch) {
       }
     }, stop.signal, announce);
     using networkInterval = host === "0.0.0.0" || announcements?.pending ? setInterval(() => {
+      if (replaced) return;
       void refreshAddress().then(() => {
         if (host !== "0.0.0.0" && !announcements?.pending) clearInterval(networkInterval);
       }).catch(error => {
@@ -684,7 +804,41 @@ async function launch({ command, args, home }: Launch) {
       application = servePeerApplicationHost({ host, allow, liveMembers });
     }
     if (!stop.signal.aborted) {
+      if (!enrollment) throw new Error("The provider has no enrollment");
       process.stdout.write(`Fabric ${enrollment.fabricName} provider ${name} ${id} at ${address.url}\n`);
+      let retiredControl: AsyncDisposable | undefined;
+      service?.serving(version, {
+        async retire() {
+          replaced = true;
+          serving.close();
+          control.close();
+          announcements?.withdraw();
+          await Promise.all([authority?.freeze(), localScopes?.freeze()]);
+          sessions.retire();
+          serving.replaced();
+          retiredControl = await listenRetired(retiredExports, home).catch(error => {
+            process.stderr.write(`fabric: ${error.message}\n`);
+            return undefined;
+          });
+        },
+        async resume(turn) {
+          await Promise.all([authority?.thaw(), localScopes?.thaw()]);
+          replaced = false;
+          sessions.resume();
+          await listenShared(turn);
+          await closeListening(retiredExports);
+          await retiredControl?.[Symbol.asyncDispose]();
+          await announce(advertise);
+          // The failed build registered its own probes.
+          await client?.register(address.url, address.links).catch(() => {});
+        },
+        remaining() {
+          const busy = files.busy() || serving.active.size > 0 ||
+            sessions.stats().some(session => !session.idle || session.native?.descriptors || session.native?.busySlots);
+          return busy ? { pid: process.pid, at: Date.now(), ...serving.held(), roots: roots?.inUse() ?? [] } : undefined;
+        },
+        exit: shutdown,
+      });
       await once(stop.signal, "abort");
     }
     return 0;
@@ -694,11 +848,6 @@ async function launch({ command, args, home }: Launch) {
     process.removeListener("SIGTERM", shutdown);
     await close();
   }
-}
-
-/** The rows fabric ls prints. */
-export function providerRows(registry: ProviderRegistry) {
-  return registry.list().map(providerRow);
 }
 
 function providerRow(view: ProviderView) {
@@ -822,16 +971,6 @@ export async function membershipCommand(command: string, args: string[]) {
     throw new Error(`Unknown membership command ${command}`);
   }
   return 0;
-}
-
-async function rememberedPort(path: string): Promise<number | undefined> {
-  try {
-    const text = (await privateRead(path)).toString("utf8").trim();
-    const port = /^\d{1,5}$/.test(text) ? Number(text) : 0;
-    return port > 0 && port <= 65535 ? port : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /** Listens on host:port. With fallback, a port another process now holds gives way to a fresh one. */

@@ -363,6 +363,19 @@ test("provider deadline returns a terminal outcome after releasing its CPU and R
   assert.equal((await events(await provider.submit())).at(-1).status, "done");
 });
 
+test("a provider's deadline stands still while the host has a guest paused", { timeout: 10_000 }, async t => {
+  const stopped = signal => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  const provider = await providerFixture(t, { limits: { maxSeconds: 0.5 }, startGuest: async (job, { signal, onEvent }) => {
+    await onEvent({ type: "paused" });
+    await Promise.race([stopped(signal), new Promise(resolve => setTimeout(resolve, 1_000))]);
+    await onEvent({ type: "resumed" });
+    if (job.command === "overruns") await stopped(signal);
+    return {};
+  } });
+  assert.equal((await events(await provider.submit({ command: "finishes" }))).at(-1).status, "done");
+  assert.equal((await events(await provider.submit({ command: "overruns" }))).at(-1).status, "lost");
+});
+
 // The provider queued a stopped job's outcome behind an output record its submitter had not acknowledged, so a live
 // submitter whose output callback was still running never received the outcome.
 test("a job stopped at its deadline reaches a submitter still holding its output", { timeout: 20_000 }, async t => {

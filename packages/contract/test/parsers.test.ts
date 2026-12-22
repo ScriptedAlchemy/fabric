@@ -98,7 +98,7 @@ test("parseProviderCapabilities accepts schema 1", () => {
   assert.equal(result.ok, true);
   if (result.ok) {
     assert.equal(result.value.schema, 1);
-    assert.equal(result.value.unavailable[0]?.fix, "Run fabric image build.");
+    assert.equal(result.value.unavailable[0]?.fix, "Install a guest image.");
   }
 });
 
@@ -191,6 +191,7 @@ test("parseOffer requires live headroom and the declared guest budget", () => {
     const measured = { ...offer, hostCpuPercent };
     assert.deepEqual(parseOffer(measured), { ok: true, value: measured });
   }
+  errorAt(parseOffer({ ...offer, hostAvailableMiB: 1024 }), "$.hostAvailableMiB");
   for (const hostCpuPercent of [-1, 101, "30", 0.5]) errorAt(parseOffer({ ...offer, hostCpuPercent }), "$.hostCpuPercent");
   const live = { ...offer, freeMemoryMiB: 256, freeGuestBudgetMiB: 4096 };
   assert.deepEqual(parseOffer(live), { ok: true, value: live });

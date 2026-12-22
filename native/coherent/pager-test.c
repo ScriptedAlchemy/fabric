@@ -470,7 +470,10 @@ static void lane_turns(void)
     }
     assert(eventfd_write(pair[0].stop, 1) == 0 && eventfd_write(pair[1].stop, 1) == 0);
     for (size_t i = 0; i < 2; ++i)
-        assert(pthread_join(threads[i], NULL) == 0 && lanes[i].finished && close(lanes[i].packets) == 0);
+        assert(pthread_join(threads[i], NULL) == 0 && lanes[i].finished);
+    /* The slower loop still reads its lane after the faster one has ended. */
+    for (size_t i = 0; i < 2; ++i)
+        assert(close(lanes[i].packets) == 0);
     release_pair(pair);
 }
 

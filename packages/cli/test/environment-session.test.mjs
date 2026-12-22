@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createServer as createSocketServer } from "node:net";
 import { join } from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { buffer } from "node:stream/consumers";
@@ -368,4 +369,17 @@ test("an idle guest that loses its provider releases the control socket and runt
   assert.equal(closed, true);
   assert.equal(active(path), false);
   await assert.rejects(stat(join(path, "session.sock")), { code: "ENOENT" });
+});
+
+test("an environment that switches protocols unasked ends the request, and a command's outcome is unknown", { skip: unixSocketUnavailable }, async t => {
+  const root = await mkdtemp("/tmp/fabric-env-session-");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = entryPath(root, "work"), { id } = await createEntry(path, "environment", {}, t.signal);
+  const server = createSocketServer(socket => {
+    socket.on("error", () => {}).once("data", () => { socket.write("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: x\r\n\r\n"); });
+  }).listen(join(path, "session.sock"));
+  await once(server, "listening");
+  t.after(() => server.close());
+  await assert.rejects(requestEnvironment(path, id, "ready", t.signal), /switched protocols/);
+  await assert.rejects(requestEnvironment(path, id, "exec", t.signal, ["true"]), EnvironmentOutcomeUnknown);
 });

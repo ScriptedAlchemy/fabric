@@ -1,4 +1,4 @@
-export const benchmarkModes = ["local", "fleet", "workspace", "mount", "browser", "portable", "checkpoint-motion"] as const;
+export const benchmarkModes = ["local", "fleet", "workspace", "mount", "portable", "checkpoint-motion"] as const;
 export type BenchmarkMode = (typeof benchmarkModes)[number];
 
 export function isBenchmarkMode(value: string): value is BenchmarkMode {

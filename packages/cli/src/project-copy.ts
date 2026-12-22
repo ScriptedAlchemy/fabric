@@ -12,8 +12,8 @@ import type { JobContext } from "./jobs.ts";
 import type { Command } from "./local.ts";
 import { withdrawalConfirmed } from "./share.ts";
 import { gitBlobs, projectGitFiles } from "./git-workspace.ts";
-import { padding, sameEntry, tarEntry, zeros } from "./group-root.ts";
-import { stagingDirectory } from "./staging.ts";
+import { stagingScratch } from "./staging.ts";
+import { padding, tarEntry, zeros } from "./tar.ts";
 import { UsageError } from "./usage.ts";
 
 /** Where a copied run's guest finds the archive, and the declared outputs it hands back. */
@@ -38,6 +38,11 @@ export interface ProjectCopy {
 
 const root = { uid: 0, gid: 0 };
 const noFollow = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+
+function sameEntry(before: BigIntStats, after: BigIntStats) {
+  return before.dev === after.dev && before.ino === after.ino && before.mode === after.mode && before.size === after.size &&
+    before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
+}
 
 function changed(path: string) {
   return new UsageError(`${path} changed while Fabric copied the project. Keep the project quiescent until the guest starts, or pass --live.`);
@@ -200,7 +205,7 @@ async function* batched(chunks: AsyncIterable<Buffer>) {
  */
 export async function stageProjectCopy(home: string, project: string, outputs: readonly string[], signal: AbortSignal, parent?: string): Promise<ProjectCopy> {
   const started = performance.now();
-  const scratch = await mkdtemp(join(parent ?? await stagingDirectory(home, "project-copy"), "copy-"));
+  const scratch = parent ? await mkdtemp(join(parent, "copy-")) : await stagingScratch(home, "project-copy");
   const discard = () => removeTree(scratch);
   try {
     const archiveDirectory = join(scratch, "archive"), outputsDirectory = join(scratch, "outputs");

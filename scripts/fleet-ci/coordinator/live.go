@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"os"
@@ -20,21 +21,30 @@ import (
 
 const (
 	liveTick = 5 * time.Second
-	// A member takes another runner while its kernel measures this much idle. A new runner counts in full until it
-	// has had time to show its use.
-	runnerCPUs       = 4
+	// A member takes another runner while its kernel measures as much idle as one runner may use, and while no running
+	// one has a claim to those cores. A new runner's memory counts in full until its tests have had time to start.
+	runnerCPUs       = 8
 	runnerMemoryMiB  = 8192
 	reserveMemoryMiB = 4096
-	settleTime       = time.Minute
+	settleTime       = 3 * time.Minute
 	// A Span takes no job that its providers might end. The next one opens well before that.
 	stopAfter    = spanLifetime - finishWithin
 	replaceAfter = stopAfter - 2*spanStartup
-	// A member that came back joins with a new Span, at most this often.
-	rejoinAfter  = 10 * time.Minute
-	reopenAfter  = 10 * time.Second
+	// A member that came back or found room joins with a new Span, at most this often.
+	rejoinAfter = 10 * time.Minute
+	reopenAfter = 10 * time.Second
+	// A Span of an older recipe stops taking work when its replacement has waited this long to open beside it.
+	yieldAfter   = 5 * time.Minute
 	liveVariable = "FABRIC_LIVE_SPAN"
-	// GitHub hands over every job at once. Measured room decides when each one starts.
-	everyJob = 1000
+	// GitHub ends a queued job after this, so an older offer is void.
+	offerLifetime = 24 * time.Hour
+	// A runner that lasts this long has started. One that ends sooner without success has failed to.
+	provenAfter = 30 * time.Second
+	// The signal goes down when queued jobs have seen no start, or no member has had room, for this long.
+	patience = 5 * time.Minute
+	// A member or GitHub that keeps failing is tried again after a pause that doubles up to this.
+	longestRetry = 15 * time.Minute
+	hostMaxAge   = time.Minute
 )
 
 type liveConfig struct {
@@ -43,7 +53,16 @@ type liveConfig struct {
 	X64        *spanConfig `json:"x64,omitempty"`
 }
 
-func loadLiveConfig(path string) (liveConfig, error) {
+func (c liveConfig) spans() [2]*spanConfig { return [2]*spanConfig{c.ARM64, c.X64} }
+
+func livePools() [2]pool {
+	return [2]pool{
+		{arch: "arm64", label: "fabric-live-arm64", platform: "linux/arm64"},
+		{arch: "x64", label: "fabric-live-x64", platform: "linux/amd64"},
+	}
+}
+
+func loadLiveConfig(path string, provision bool) (liveConfig, error) {
 	var c liveConfig
 	if err := readPrivateConfig(path, &c); err != nil {
 		return c, err
@@ -51,19 +70,46 @@ func loadLiveConfig(path string) (liveConfig, error) {
 	if !validRepository(c.Repository) || c.ARM64 == nil && c.X64 == nil {
 		return c, errors.New("the live configuration needs an owner/repository and at least one Span")
 	}
-	for _, span := range []*spanConfig{c.ARM64, c.X64} {
-		if span != nil && !span.valid() {
+	for _, span := range c.spans() {
+		if span != nil && !(span.valid() && (provision && span.SetID == 0 || span.SetID > 0)) {
 			return c, errors.New("each live Span needs a set ID, absolute Fabric and home paths, a pinned image, an origin, other members and a size")
 		}
 	}
 	return c, nil
 }
 
+// provision finds or creates the scale set of each configured Span and saves its ID.
+func provision(ctx context.Context, path string) error {
+	c, err := loadLiveConfig(path, true)
+	if err != nil {
+		return err
+	}
+	client, err := githubClient(ctx, c.Repository, "provision", 0)
+	if err != nil {
+		return err
+	}
+	for i, span := range c.spans() {
+		if span == nil {
+			continue
+		}
+		p := livePools()[i]
+		p.setID = span.SetID
+		if span.SetID, err = provisionPool(ctx, client, p); err != nil {
+			return fmt.Errorf("%s: %w", p.label, err)
+		}
+		fmt.Printf("%s=%d\n", p.label, span.SetID)
+	}
+	if err := writePrivate(path, c); err != nil {
+		return errors.New("save the verified scale set IDs")
+	}
+	return nil
+}
+
 // liveRunner is the saved state of one runner. Its phase is mint until GitHub has confirmed the registration, dispatch
 // once the Span may have started it, and unused when it has ended and GitHub may still list it.
 type liveRunner struct {
 	marker
-	Span string
+	Span, Member string
 }
 
 type spans interface {
@@ -79,10 +125,28 @@ type liveClient interface {
 	runnerAPI
 }
 
-type keptRunner struct {
-	retryAt time.Time
-	busy    bool // GitHub still counts its job as running.
+type offer struct {
+	ID int64
+	At time.Time
 }
+
+// shortJobs run for seconds, mostly from a cache. No timing depends on their share of a member.
+var shortJobs = []string{"image", "kernel", "linux-helpers"}
+
+// isShort takes a job's name as GitHub shows it, such as "image (arm64, fabric-live-arm64)".
+func isShort(name string) bool {
+	job, _, _ := strings.Cut(name, " (")
+	return slices.Contains(shortJobs, job)
+}
+
+// failure holds back a member whose runners do not start, or every start while GitHub registers none.
+type failure struct {
+	count int
+	until time.Time
+}
+
+// github is the failure key for registrations. Every other key is a member.
+const github = ""
 
 type dispatcher struct {
 	mu      sync.Mutex
@@ -91,20 +155,29 @@ type dispatcher struct {
 	dir     string
 	spans   spans
 	now     func() time.Time
-	ready   func(context.Context, spanConfig) ([]string, error)
+	hosts   func() hostSnapshot
 	wake    func()
 	client  liveClient
 	session listener.Client
 	max     func(int)
 
-	upAt       atomic.Int64 // When the Span was last seen able to take work, or zero while it is down.
+	upAt       atomic.Int64 // When jobs were last seen able to start, or zero while they are not.
 	opened     time.Time
 	openFailed int
-	lookedAt   time.Time
-	kept       map[string]keptRunner // Ended runners GitHub would not remove yet.
-	hold       map[string]time.Time  // Members whose last runner failed to run.
-	readAt     time.Time             // When GitHub's counts were read, or zero once a runner has ended since.
+	// noRoom is since when no machine has had room for the Span that replaces one of another recipe.
+	noRoom     time.Time
+	kept       map[string]time.Time // When to ask again about ended runners that GitHub would not remove.
+	failing    map[string]failure
+	proven     map[string]bool // Runners that have started, so their end says nothing about the launcher.
+	short      map[string]bool // Runners that GitHub gave a short job.
+	starting   int             // Runners sent to a Span that have not proven to run yet.
+	readAt     time.Time       // When GitHub's counts were read, or zero once a runner has ended since.
 	waiting    int
+	available  int
+	offers     []offer   // Jobs GitHub has offered that nobody has taken. Saved, because it offers each only once.
+	ableAt     time.Time // When a member that starts its runners last had room.
+	queuedAt   time.Time // Since when jobs have waited, or zero while none do.
+	progressAt time.Time // When a runner last proved to run.
 }
 
 func (d *dispatcher) setUp(up bool) {
@@ -113,14 +186,32 @@ func (d *dispatcher) setUp(up bool) {
 		at = d.now().UnixMilli()
 	}
 	if old := d.upAt.Swap(at); (old == 0) != (at == 0) {
-		log.Printf("%s live Span up: %t", d.pool.label, up)
+		log.Printf("%s takes jobs: %t", d.pool.label, up)
 		d.wake()
 	}
 }
 
 func (d *dispatcher) path(name string) string { return filepath.Join(d.dir, name+".json") }
 
-func (d *dispatcher) runners() ([]liveRunner, error) {
+func (d *dispatcher) failed(key string) {
+	f := d.failing[key]
+	if d.now().Before(f.until) {
+		return // Several runners sent at once fail for one reason.
+	}
+	f.count++
+	f.until = d.now().Add(min(longestRetry, retryAfter<<min(f.count-1, 8)))
+	d.failing[key] = f
+}
+
+func (d *dispatcher) succeeded(r liveRunner) {
+	if !d.proven[r.Name] {
+		d.proven[r.Name] = true
+		d.progressAt = d.now()
+		delete(d.failing, r.Member)
+	}
+}
+
+func (d *dispatcher) runners(held []heldSpan) ([]liveRunner, error) {
 	files, err := filepath.Glob(filepath.Join(d.dir, d.pool.label+"-*.json"))
 	if err != nil {
 		return nil, err
@@ -131,20 +222,55 @@ func (d *dispatcher) runners() ([]liveRunner, error) {
 		var r liveRunner
 		if err != nil || json.Unmarshal(data, &r) != nil || !runnerNamed(d.pool, r.Name) || d.path(r.Name) != file ||
 			r.SetID != d.pool.setID || !slices.Contains([]string{"mint", "dispatch", "unused"}, r.Phase) {
-			return nil, errors.New("invalid private runner state")
+			name := strings.TrimSuffix(filepath.Base(file), ".json")
+			if err := setAside(file); err != nil {
+				return nil, err
+			}
+			if !runnerNamed(d.pool, name) {
+				continue
+			}
+			r = d.rebuilt(name, held)
+			if err := writePrivate(file, r); err != nil {
+				return nil, errors.New("save private runner state")
+			}
 		}
 		runners = append(runners, r)
 	}
 	return runners, nil
 }
 
+// setAside keeps a file that cannot be used for the operator to read, out of the way of everything else.
+func setAside(file string) error {
+	if err := os.Rename(file, file+".bad"); err != nil {
+		return fmt.Errorf("%s cannot be used or set aside: %w", file, err)
+	}
+	log.Printf("%s cannot be used. It is now %s.bad", file, file)
+	return nil
+}
+
+// rebuilt is the state of a runner whose file was lost. Its name says whether a Span has it. A Span that does not answer
+// may have it.
+func (d *dispatcher) rebuilt(name string, held []heldSpan) liveRunner {
+	r := liveRunner{marker: marker{Name: name, SetID: d.pool.setID, Phase: "unused", At: d.now()}}
+	for _, s := range held {
+		if s.status == nil {
+			r.Phase, r.Span = "dispatch", s.name
+		} else if job, known := s.status.Jobs[name]; known {
+			r.Phase, r.Span, r.Member = "dispatch", s.name, job.Member
+			break
+		}
+	}
+	return r
+}
+
 // settle compares the saved runners with what the Spans run. It returns how many of GitHub's assigned jobs have a
 // runner, counting those GitHub has not yet ended for a lost runner.
 func (d *dispatcher) settle(ctx context.Context, held []heldSpan) (covered int, err error) {
-	runners, err := d.runners()
+	runners, err := d.runners(held)
 	if err != nil {
 		return 0, err
 	}
+	d.starting = 0
 	for _, r := range runners {
 		if r.Phase == "dispatch" {
 			at := slices.IndexFunc(held, func(s heldSpan) bool { return s.name == r.Span })
@@ -157,9 +283,17 @@ func (d *dispatcher) settle(ctx context.Context, held []heldSpan) (covered int, 
 				}
 				job, known = held[at].status.Jobs[r.Name]
 			}
+			if known && (!job.Done && d.now().Sub(job.Started) >= provenAfter || job.Done && !job.Lost && job.Code == 0) {
+				d.succeeded(r)
+			} else if at >= 0 && (!known || job.Done) && !d.proven[r.Name] && r.Member != "" {
+				d.failed(r.Member)
+			}
 			switch {
 			case known && !job.Done:
 				covered++
+				if !d.proven[r.Name] {
+					d.starting++
+				}
 				continue
 			case at < 0:
 				log.Printf("runner %s lost with Span %s", r.Name, r.Span)
@@ -173,9 +307,6 @@ func (d *dispatcher) settle(ctx context.Context, held []heldSpan) (covered int, 
 			if known && (job.Lost || job.Code != 0) && job.Tail != "" {
 				log.Printf("runner %s ended with %q", r.Name, job.Tail)
 			}
-			if known && !job.Lost && job.Code != 0 {
-				d.hold[job.Member] = d.now().Add(retrySlotAfter)
-			}
 			r.Phase = "unused"
 			if err := writePrivate(d.path(r.Name), r); err != nil {
 				return 0, errors.New("save private runner state")
@@ -186,23 +317,20 @@ func (d *dispatcher) settle(ctx context.Context, held []heldSpan) (covered int, 
 			d.readAt = time.Time{}
 		}
 		// A mint found here was cut short before its runner could start.
-		kept := d.kept[r.Name]
-		if !d.now().Before(kept.retryAt) {
-			err := removeUnused(ctx, d.client, r.marker)
-			kept = keptRunner{busy: errors.Is(err, errJobRunning)}
-			if err != nil {
-				log.Printf("runner %s: %s", r.Name, err)
-				kept.retryAt = d.now().Add(retrySlotAfter)
-			}
-			d.kept[r.Name] = kept
-		}
-		if kept.busy {
+		// Until GitHub has let go of a runner, its job may count as running and gets no other.
+		if d.now().Before(d.kept[r.Name]) {
 			covered++
+			continue
 		}
-		if !kept.retryAt.IsZero() {
+		if err := removeUnused(ctx, d.client, r.marker); err != nil {
+			log.Printf("runner %s: %s", r.Name, err)
+			d.kept[r.Name] = d.now().Add(retryAfter)
+			covered++
 			continue
 		}
 		delete(d.kept, r.Name)
+		delete(d.proven, r.Name)
+		delete(d.short, r.Name)
 		if err := os.Remove(d.path(r.Name)); err != nil {
 			return 0, errors.New("clear private runner state")
 		}
@@ -224,7 +352,7 @@ func (d *dispatcher) freshLoads(s heldSpan) map[string]MemberLoad {
 }
 
 // current picks the Span that takes new work, retires older ones, and opens the next one when it is due.
-func (d *dispatcher) current(ctx context.Context, held []heldSpan) *heldSpan {
+func (d *dispatcher) current(held []heldSpan) *heldSpan {
 	now := d.now()
 	var current *heldSpan
 	opening := false
@@ -243,6 +371,12 @@ func (d *dispatcher) current(ctx context.Context, held []heldSpan) *heldSpan {
 		}
 	}
 	if opening {
+		// The guests of a replaced build end within the hour. Where theirs is the room the next Span waits for, they
+		// have to finish now.
+		if current != nil && current.Recipe != d.next.Recipe && now.Sub(d.opened) >= yieldAfter {
+			d.retire(*current)
+			return nil
+		}
 		return current
 	}
 	due := current == nil
@@ -256,27 +390,26 @@ func (d *dispatcher) current(ctx context.Context, held []heldSpan) *heldSpan {
 			return current
 		}
 	}
-	pause := reopenAfter
-	if current != nil {
-		pause = heartbeat
-	}
-	if now.Before(d.opened.Add(min(10*time.Minute, reopenAfter<<min(d.openFailed, 6)))) || now.Before(d.lookedAt.Add(pause)) {
+	if now.Before(d.opened.Add(min(10*time.Minute, reopenAfter<<min(d.openFailed, 6)))) {
 		return current
 	}
-	d.lookedAt = now
-	members, err := d.ready(ctx, d.next.Config)
-	if err != nil {
-		log.Printf("%s: %s", d.pool.label, err)
-		return current
-	}
+	hosts := d.hosts()
+	members := hosts.members(d.next.Config, now)
 	if len(members) == 0 {
+		// The old Span may hold the very room that is missing. A failed reading of the machines says nothing about it.
+		if current == nil || current.Recipe == d.next.Recipe || now.Sub(hosts.at) >= hostMaxAge {
+			d.noRoom = time.Time{}
+		} else if d.noRoom.IsZero() {
+			d.noRoom = now
+		} else if now.Sub(d.noRoom) >= yieldAfter {
+			d.retire(*current)
+			return nil
+		}
 		return current
 	}
-	if !due {
-		loads := d.freshLoads(*current)
-		if !slices.ContainsFunc(members, func(name string) bool { return loads[name].Name == "" }) {
-			return current
-		}
+	d.noRoom = time.Time{}
+	if !due && len(members) <= len(d.freshLoads(*current)) {
+		return current
 	}
 	d.opened, d.openFailed = now, d.openFailed+1
 	log.Printf("%s opens a live Span on %s", d.pool.label, strings.Join(members, ", "))
@@ -295,11 +428,18 @@ func (d *dispatcher) retire(s heldSpan) {
 	}
 }
 
-// room is how many more runners each member of a Span can start by its measured idle CPU and memory.
+// room is how many more runners each member of a Span can start by the idle CPU and memory its own kernel measures, or by
+// its host's where other work leaves less.
 func (d *dispatcher) room(s heldSpan, held []heldSpan) map[string]int {
 	room := map[string]int{}
+	hosts := d.hosts()
 	for name, load := range d.freshLoads(s) {
-		if d.now().Before(d.hold[name]) {
+		host := hosts.machines[name]
+		if d.now().Before(d.failing[name].until) || d.now().Sub(hosts.at) >= hostMaxAge || !host.open() {
+			continue
+		}
+		// The disk is the limit here, not the CPUs. Another job would push all of them into their time limits.
+		if load.Waiting > float64(load.CPUs)/8 {
 			continue
 		}
 		cpus, memory := load.Idle, load.AvailableMiB-reserveMemoryMiB
@@ -310,13 +450,37 @@ func (d *dispatcher) room(s heldSpan, held []heldSpan) map[string]int {
 				memory -= old.MemoryMiB - old.AvailableMiB
 			}
 		}
-		for _, job := range s.status.Jobs {
-			if job.Member == name && !job.Done && d.now().Sub(job.Started) < settleTime {
+		if host.HostCPUPercent != nil {
+			cpus = min(cpus, float64(host.Cores*(100-*host.HostCPUPercent))/100)
+		}
+		if host.HostAvailableMiB != nil {
+			memory = min(memory, *host.HostAvailableMiB-reserveMemoryMiB)
+		}
+		unproven := false
+		unclaimed := float64(load.CPUs)
+		for id, job := range s.status.Jobs {
+			// Which job a runner gets is known only once it has started. What a short one uses shows in the measured load.
+			if job.Member != name || job.Done || d.short[id] {
+				continue
+			}
+			unclaimed -= runnerCPUs
+			if d.now().Sub(job.Started) < settleTime {
 				cpus -= runnerCPUs
 				memory -= runnerMemoryMiB
+				unproven = unproven || !d.proven[id]
 			}
 		}
-		if n := min(int(cpus/runnerCPUs), memory/runnerMemoryMiB); n > 0 {
+		// A job that waits for a download looks idle, and its tests want its cores back later.
+		cpus = min(cpus, unclaimed)
+		n := min(int(cpus/runnerCPUs), memory/runnerMemoryMiB)
+		if d.failing[name].count > 0 {
+			// One runner at a time shows whether the member works again.
+			n = min(n, 1)
+			if unproven {
+				n = 0
+			}
+		}
+		if n > 0 {
 			room[name] = n
 		}
 	}
@@ -324,7 +488,7 @@ func (d *dispatcher) room(s heldSpan, held []heldSpan) map[string]int {
 }
 
 func (d *dispatcher) launch(ctx context.Context, span, member string) error {
-	r := liveRunner{marker: newRunner(d.pool, d.now()), Span: span}
+	r := liveRunner{marker: newRunner(d.pool, d.now()), Span: span, Member: member}
 	save := func() error {
 		if err := writePrivate(d.path(r.Name), r); err != nil {
 			return errors.New("save private runner state")
@@ -351,63 +515,181 @@ func (d *dispatcher) launch(ctx context.Context, span, member string) error {
 func (d *dispatcher) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if err := d.reconcile(ctx, msg); err != nil {
-		d.setUp(false)
+	open, err := d.reconcile(ctx, msg)
+	if err != nil {
+		// A short GitHub failure leaves the signal alone. A longer one lets it expire.
 		return err
+	}
+	d.setUp(open && d.startsJobs())
+	return nil
+}
+
+// remember saves the jobs a message offers before the message is acknowledged, and forgets those that are under way.
+func (d *dispatcher) remember(msg *scaleset.RunnerScaleSetMessage) error {
+	gone := map[int64]bool{}
+	for _, job := range msg.JobAssignedMessages {
+		gone[job.RunnerRequestID] = true
+	}
+	for _, job := range msg.JobStartedMessages {
+		gone[job.RunnerRequestID] = true
+		log.Printf("runner %s runs %s", job.RunnerName, job.JobDisplayName)
+		if isShort(job.JobDisplayName) {
+			d.short[job.RunnerName] = true
+		}
+	}
+	for _, job := range msg.JobCompletedMessages {
+		gone[job.RunnerRequestID] = true
+	}
+	offers := slices.DeleteFunc(slices.Clone(d.offers), func(o offer) bool { return gone[o.ID] })
+	for _, job := range msg.JobAvailableMessages {
+		if job == nil || job.RunnerRequestID <= 0 || slices.ContainsFunc(offers, func(o offer) bool { return o.ID == job.RunnerRequestID }) {
+			continue
+		}
+		offers = append(offers, offer{job.RunnerRequestID, d.now()})
+	}
+	return d.saveOffers(offers)
+}
+
+func (d *dispatcher) offersPath() string { return filepath.Join(d.dir, "offers.json") }
+
+func (d *dispatcher) saveOffers(offers []offer) error {
+	offers = slices.DeleteFunc(offers, func(o offer) bool { return d.now().Sub(o.At) >= offerLifetime })
+	if !slices.Equal(offers, d.offers) {
+		if err := writePrivate(d.offersPath(), offers); err != nil {
+			return errors.New("save offered jobs")
+		}
+	}
+	d.offers = offers
+	return nil
+}
+
+func (d *dispatcher) loadOffers() error {
+	data, err := os.ReadFile(d.offersPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || json.Unmarshal(data, &d.offers) != nil {
+		d.offers = nil
+		return setAside(d.offersPath())
 	}
 	return nil
 }
 
-func (d *dispatcher) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) error {
+// take acquires up to so many of the offered jobs and returns how many it got. The rest stay offered.
+func (d *dispatcher) take(ctx context.Context, most int) (int, error) {
+	if d.failing[github].count > 0 {
+		most = min(most, 1)
+	}
+	most = min(most, len(d.offers))
+	if most <= 0 {
+		return 0, nil
+	}
+	ids := make([]int64, most)
+	for i, o := range d.offers[:most] {
+		ids[i] = o.ID
+	}
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	taken, err := d.session.AcquireJobs(ctx, ids)
+	if err != nil {
+		log.Printf("%s: GitHub job acquisition failed", d.pool.label)
+		d.failed(github)
+		// Another job goes first next time, in case this one is the cause.
+		return 0, d.saveOffers(append(slices.Clone(d.offers[most:]), d.offers[:most]...))
+	}
+	return len(taken), d.saveOffers(slices.Clone(d.offers[most:]))
+}
+
+// startsJobs reports whether a job routed here now can expect to start.
+func (d *dispatcher) startsJobs() bool {
+	now := d.now()
+	return now.Sub(d.ableAt) < patience && (d.queuedAt.IsZero() || now.Sub(later(d.queuedAt, d.progressAt)) < patience)
+}
+
+// reconcile brings runners in line with GitHub's jobs. It reports whether a Span is open for work.
+func (d *dispatcher) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) (bool, error) {
+	if msg != nil {
+		if err := d.remember(msg); err != nil {
+			return false, err
+		}
+	}
 	held, err := d.spans.list()
 	if err != nil {
-		return err
+		return false, err
 	}
 	covered, err := d.settle(ctx, held)
 	if err != nil {
-		return err
+		return false, err
 	}
-	current := d.current(ctx, held)
+	current := d.current(held)
 	if current == nil {
-		// Jobs stay queued at GitHub until a Span is back.
+		// Jobs stay queued at GitHub, or offered here, until a Span is back.
 		d.max(0)
-		d.setUp(false)
-		return ctx.Err()
-	}
-	d.max(everyJob)
-	d.setUp(true)
-	if msg != nil {
-		if ids := availableJobs(msg, everyJob); len(ids) > 0 {
-			acquireCtx, cancel := context.WithTimeout(ctx, requestTimeout)
-			_, err := d.session.AcquireJobs(acquireCtx, ids)
-			cancel()
-			if err != nil {
-				return errors.New("GitHub job acquisition failed")
-			}
-		}
+		return false, ctx.Err()
 	}
 	room := d.room(*current, held)
-	if msg == nil && (d.waiting == 0 || len(room) == 0) && d.now().Sub(d.readAt) < heartbeat {
-		return ctx.Err()
+	defer d.observe(room)
+	free := maps.Clone(room)
+	if d.now().Before(d.failing[github].until) {
+		clear(free)
+	}
+	places := func() (n int) {
+		for _, count := range free {
+			n += count
+		}
+		return n
+	}
+	// GitHub takes an assigned job back when no runner comes for it, so it assigns only what can start now.
+	defer func() { d.max(covered + places()) }()
+	if msg == nil && (d.waiting == 0 && len(d.offers) == 0 || len(room) == 0) && d.now().Sub(d.readAt) < heartbeat {
+		return true, ctx.Err()
 	}
 	set, err := readSet(ctx, d.client, d.pool)
 	if err != nil || set.Statistics == nil {
-		return errors.New("assigned job count unavailable")
+		return true, errors.New("assigned job count unavailable")
 	}
 	d.readAt = d.now()
 	stats := set.Statistics
 	// GitHub counts the job of a lost runner as running until it notices, and gives it no second runner.
 	d.waiting = max(0, min(stats.TotalAssignedJobs-covered, stats.TotalAssignedJobs-stats.TotalRunningJobs))
-	for ; d.waiting > 0 && len(room) > 0; d.waiting-- {
-		member := slices.MaxFunc(slices.Sorted(maps.Keys(room)), func(a, b string) int { return room[a] - room[b] })
+	d.available = stats.TotalAvailableJobs
+	taken, err := d.take(ctx, places()-d.waiting)
+	if err != nil {
+		return true, err
+	}
+	d.waiting += taken
+	for ; d.waiting > 0 && len(free) > 0; d.waiting-- {
+		member := slices.MaxFunc(slices.Sorted(maps.Keys(free)), func(a, b string) int { return free[a] - free[b] })
 		if err := d.launch(ctx, current.name, member); err != nil {
-			return err
+			log.Printf("%s: %s", d.pool.label, err)
+			d.failed(github)
+			clear(free)
+			break
 		}
-		if room[member]--; room[member] == 0 {
-			delete(room, member)
+		covered++
+		d.starting++
+		delete(d.failing, github)
+		if free[member]--; free[member] == 0 {
+			delete(free, member)
 		}
 	}
-	return ctx.Err()
+	return true, ctx.Err()
+}
+
+// observe records what the signal depends on: who had room, and since when jobs have waited for a start.
+func (d *dispatcher) observe(room map[string]int) {
+	queued := d.waiting > 0 || d.available > 0 || len(d.offers) > 0 || d.starting > 0
+	if !queued {
+		d.queuedAt = time.Time{}
+	} else if d.queuedAt.IsZero() {
+		d.queuedAt = d.now()
+	}
+	for name := range room {
+		// A member that failed has to prove itself first, unless no job is there to try it with.
+		if !queued || d.failing[name].count == 0 {
+			d.ableAt = d.now()
+		}
+	}
 }
 
 // liveSignal is the one value a CI run checks: use the live Span while Up is true and At is under three minutes old.
@@ -426,8 +708,8 @@ func signalAt(pools []*dispatcher, now time.Time, stopping bool) liveSignal {
 }
 
 func newDispatcher(p pool, c spanConfig, dir string, wake func()) *dispatcher {
-	return &dispatcher{pool: p, next: newGeneration(c, p.platform, runnerCommand), dir: dir, spans: spanDir(dir), now: time.Now, ready: readyMembers, wake: wake,
-		kept: map[string]keptRunner{}, hold: map[string]time.Time{}}
+	return &dispatcher{pool: p, next: newGeneration(c, p.platform, runnerCommand), dir: dir, spans: spanDir(dir), now: time.Now, wake: wake,
+		kept: map[string]time.Time{}, failing: map[string]failure{}, proven: map[string]bool{}, short: map[string]bool{}}
 }
 
 func live(ctx context.Context, configPath, dir string) error {
@@ -439,7 +721,7 @@ func live(ctx context.Context, configPath, dir string) error {
 		return errors.New("another live dispatcher owns the state")
 	}
 	defer held.Close()
-	c, err := loadLiveConfig(configPath)
+	c, err := loadLiveConfig(configPath, false)
 	if err != nil {
 		return err
 	}
@@ -450,13 +732,12 @@ func live(ctx context.Context, configPath, dir string) error {
 	wake := make(chan struct{}, 1)
 	var pools []*dispatcher
 	var workers sync.WaitGroup
-	named := (config{}).pools()
-	for i, span := range []*spanConfig{c.ARM64, c.X64} {
+	for i, span := range c.spans() {
 		if span == nil {
 			continue
 		}
-		p := named[i]
-		p.setID, p.image = span.SetID, span.Image
+		p := livePools()[i]
+		p.setID = span.SetID
 		stateDir := filepath.Join(dir, p.arch)
 		if err := privateDirectory(stateDir); err != nil {
 			return errors.New("open private live state directory")
@@ -468,13 +749,19 @@ func live(ctx context.Context, configPath, dir string) error {
 			}
 		})
 		pools = append(pools, d)
-		f := follower{pool: p, repo: c.Repository, owner: owner, every: liveTick, now: d.now, mu: &d.mu, scaler: d,
+		f := follower{pool: p, repo: c.Repository, owner: owner, scaler: d,
 			attach: func(client *scaleset.Client, session listener.Client, max func(int)) {
 				d.client, d.session, d.max = client, session, max
 			},
-			down: func() { d.setUp(false) },
 		}
+		if err := d.loadOffers(); err != nil {
+			return err
+		}
+		watch := &hostWatch{}
+		d.hosts = watch.read
+		workers.Go(func() { watch.follow(ctx, *span) })
 		workers.Go(func() { f.follow(ctx) })
+		workers.Go(func() { cancelStranded(ctx, c.Repository, d) })
 	}
 	last := false
 	publishLoop(ctx, wake, func(force, stopping bool) error {
@@ -486,7 +773,7 @@ func live(ctx context.Context, configPath, dir string) error {
 		if stopping {
 			publishCtx = context.WithoutCancel(ctx)
 		}
-		if err := publish(publishCtx, c.Repository, liveVariable, signal); err != nil {
+		if err := publish(publishCtx, c.Repository, signal); err != nil {
 			return err
 		}
 		last = signal.Up

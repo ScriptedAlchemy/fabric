@@ -115,7 +115,7 @@ export async function checkEnvironment(directory: string, args: string[], signal
   const deadlineMs = deadline ?? guestAdmissionMs(!!record.image);
   using store = await history();
   const reports = runReporter(reportFd);
-  return await reports.finish(store, signal, store.track({
+  return await reports.finish(signal, store.track({
     mode: "fleet", program: basename(program), placement: target ?? members?.join(", ") ?? "fleet",
     workload: createHash("sha256").update(JSON.stringify([record.id, program, argv, base, expect, before, ...frozen ? [outputs] : []])).digest("hex"), network, requested: size,
     reason: frozen ? `Check ${name} in a native guest on a private copy of the workspace taken before it starts.`

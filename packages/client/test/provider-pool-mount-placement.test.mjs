@@ -6,6 +6,7 @@ import { createServer as createTcpServer } from "node:net";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { EnrolledProviderPool } from "../src/provider-pool.ts";
@@ -98,7 +99,7 @@ test("a reset during TLS setup leaves a mount job queued at its original deadlin
   assert.equal(result.outcome.status, "queued", JSON.stringify(result));
   assert.deepEqual(turns, [false]);
   assert.deepEqual(result.refusals, [{ provider: ready.key.id, name: "runner", state: "pre-dispatch",
-    why: "Connection reset while requesting mount grants (ECONNRESET)" }]);
+    why: `Connection reset while requesting mount grants from ${self.url} (ECONNRESET)` }]);
 });
 
 test("cancelling a retry after a truncated grant reply closes the request without submitting a guest", async t => {
@@ -205,4 +206,62 @@ test("an export published by two providers is still refused without a refresh th
   assert.equal(refused.outcome.status, "refused");
   assert.equal(refused.outcome.reason.kind, "mount-denied");
   assert.equal(refused.outcome.reason.why, "Export fixtures is published by more than one provider");
+});
+
+const published = [{ name: "fixtures", mode: "ro", allow: { kind: "enrolled" } }];
+
+/** A ready provider whose export list `answer` serves, or never does. */
+async function answering(t, name, answer) {
+  const entry = await exporter(t, name, []);
+  const server = createServer({ key: entry.key.key, cert: entry.key.cert, minVersion: "TLSv1.3" }, (_request, response) => answer(response));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return { ...entry, address: { ...entry.address, url: `https://127.0.0.1:${server.address().port}` } };
+}
+const slowly = (exports, milliseconds) => async response => {
+  await delay(milliseconds);
+  response.end(JSON.stringify({ exports }));
+};
+const everyReady = entries => ({ refresh: async () => {}, list: () => entries.map(entry => entry.view),
+  target: id => entries.find(entry => entry.address.id === id)?.address });
+
+for (const [speed, answer] of [["at once", slowly(published, 0)], ["slowly", slowly(published, 1500)]]) {
+  test(`a provider that never lists its exports does not block a mount whose publisher answers ${speed}`, async t => {
+    const publisher = await answering(t, "publisher", answer);
+    const { pool: fleet, dispatched, stop } = await pool(t, everyReady([publisher, await answering(t, "silent", () => {})]));
+    const scheduled = assert.rejects(fleet.schedule([mounted({ where: { kind: "provider", id: publisher.address.id } })],
+      { signal: stop.signal, deadlineMs: 120_000 }), stopped);
+    assert.deepEqual(await dispatched, [publisher.address.id, "guest-jobs"]);
+    await scheduled;
+  });
+}
+
+test("a second publisher that answers within a second still makes the export ambiguous", async t => {
+  const entries = [await answering(t, "publisher", slowly(published, 0)), await answering(t, "slow", slowly(published, 400)), await answering(t, "silent", () => {})];
+  const [refused] = await (await pool(t, everyReady(entries))).pool.schedule([mounted()], { deadlineMs: 120_000 });
+  assert.equal(refused.outcome.reason.why, "Export fixtures is published by more than one provider");
+});
+
+test("an export nobody published names the providers that did not answer", async t => {
+  const entries = [await exporter(t, "empty", []), await answering(t, "silent", () => {}), await answering(t, "broken", response => response.end("{}"))];
+  const [refused] = await (await pool(t, everyReady(entries))).pool.schedule([mounted()], { deadlineMs: 120_000 });
+  assert.equal(refused.outcome.reason.kind, "mount-denied");
+  assert.match(refused.outcome.reason.why, /^unknown export fixtures\. These providers did not say what they publish: /);
+  assert.match(refused.outcome.reason.why, /silent at https:\/\/\S+ \(The operation was aborted due to timeout\)/);
+  assert.match(refused.outcome.reason.why, /broken at https:\/\/\S+ \(The exporter returned an unreadable export list\)/);
+  assert.doesNotMatch(refused.outcome.reason.why, /empty/);
+});
+
+test("a publisher that stops answering before the grant leaves the job queued", async t => {
+  let lists = 0;
+  const publisher = await answering(t, "publisher", response => ++lists === 1 ? response.end(JSON.stringify({ exports: published })) : response.socket.destroy());
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const fleet = new EnrolledProviderPool(everyReady([publisher]), { grant: async () => "unused" }, publisher.key);
+  const admission = { select: (_job, _targets, _fits, place) => ({ placement: place(new Set()), async release() { now = 60_000; } }) };
+  const [result] = await fleet.schedule([mounted()], { deadlineMs: 60_000, admission });
+  assert.equal(result.outcome.status, "queued", JSON.stringify(result));
+  assert.match(result.refusals[0].why, /^Connection reset while requesting a grant for fixtures \(ECONNRESET\): unknown export fixtures\. /);
+  assert.ok(result.refusals[0].why.includes(`publisher at ${publisher.address.url}`), result.refusals[0].why);
 });

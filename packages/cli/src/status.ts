@@ -25,7 +25,7 @@ export function machineStatus(view: ProviderView) {
     ...(c.nativeAdmissionRefusal && { nativeAdmissionRefusal: c.nativeAdmissionRefusal }),
     ...(c.directNetworking === true && { directNetworking: true }),
     ...(c.nativeNetworkRefusal && { nativeNetworkRefusal: c.nativeNetworkRefusal }),
-    hostCpuPercent: offer.hostCpuPercent, cores: c.limits.cores, freeCores: offer.freeCores, slots: c.limits.capacitySlots, freeSlots: offer.freeSlots,
+    hostCpuPercent: offer.hostCpuPercent, hostAvailableMiB: offer.hostAvailableMiB, cores: c.limits.cores, freeCores: offer.freeCores, slots: c.limits.capacitySlots, freeSlots: offer.freeSlots,
     freeMemoryMiB: offer.freeMemoryMiB, freeGuestBudgetMiB: offer.freeGuestBudgetMiB,
     maxGuestMemoryMiB: c.limits.maxGuestMemoryMiB, maxSeconds: c.limits.maxSeconds, sampledAt: offer.at,
   };
@@ -36,7 +36,7 @@ type MachineRow = ReturnType<typeof machineStatus>;
 /**
  * The physical machines behind the listed providers. Providers that report one host digest run on one machine,
  * whichever fabric enrolled them, and it counts once. Each of them offers the same hardware, so the machine's offer is
- * its largest one, from the provider listed first. An unreachable provider reports no host and counts on its own.
+ * that of the provider that admits the largest guests, which is listed first. An unreachable provider reports no host and counts on its own.
  */
 export function machineHosts(machines: readonly MachineRow[]) {
   const hosts = Map.groupBy(machines, machine => machine.state === "ready" ? machine.host : machine.id);
@@ -44,7 +44,7 @@ export function machineHosts(machines: readonly MachineRow[]) {
     const left = a.state === "ready" ? a : undefined;
     const right = b.state === "ready" ? b : undefined;
     return Number(!!right?.backends.length) - Number(!!left?.backends.length) ||
-      (right?.freeCores ?? 0) - (left?.freeCores ?? 0) ||
+      (right?.maxGuestMemoryMiB ?? 0) - (left?.maxGuestMemoryMiB ?? 0) || (right?.freeCores ?? 0) - (left?.freeCores ?? 0) ||
       (right?.freeMemoryMiB ?? 0) - (left?.freeMemoryMiB ?? 0) || a.name.localeCompare(b.name);
   };
   return [...hosts].map(([host, rows]) => ({ host, providers: rows.sort(before).map(m => m.id) }));

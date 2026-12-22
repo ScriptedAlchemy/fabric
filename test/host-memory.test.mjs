@@ -1,9 +1,11 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import test from "node:test";
-import { defaultMemoryFloorMiB, hostMemorySampler, linuxAvailableMemoryMiB, parseMeminfo, parseVmStat } from "@fabric/provider/host-memory";
+import { defaultMemoryFloorMiB, hostMemorySampler, linuxAvailableMemoryMiB, parseCgroupFileCache, parseMeminfo, parseVmStat } from "@fabric/provider/host-memory";
 
+const cgroupSkip = spawnSync("systemd-run", ["--user", "--scope", "--quiet", "-p", "MemoryMax=1G", "true"]).status !== 0 && "needs a systemd user session";
 const fixture = name => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 
 test("Linux reads MemAvailable from /proc/meminfo", () => {
@@ -15,9 +17,38 @@ test("Linux reads MemAvailable from /proc/meminfo", () => {
 test("a cgroup limit caps Linux available memory for guests and peer lanes alike", () => {
   const meminfo = fixture("meminfo.txt");
   assert.equal(linuxAvailableMemoryMiB(meminfo, 0, 0), 14_520);
-  assert.equal(linuxAvailableMemoryMiB(meminfo, 8 * 2 ** 30, 3 * 2 ** 30), 3072);
-  assert.equal(linuxAvailableMemoryMiB(meminfo, 64 * 2 ** 30, 60 * 2 ** 30), 14_520);
+  assert.equal(linuxAvailableMemoryMiB(meminfo, 8 * 2 ** 30, 3 * 2 ** 30, 0), 3072);
+  assert.equal(linuxAvailableMemoryMiB(meminfo, 64 * 2 ** 30, 60 * 2 ** 30, 0), 14_520);
   assert.equal(linuxAvailableMemoryMiB("MemFree:  4096 kB\n", 8 * 2 ** 30, 2 ** 30), undefined);
+});
+
+test("file cache in a limited cgroup counts as available, up to the limit", () => {
+  const meminfo = fixture("meminfo.txt"), gib = 2 ** 30;
+  const stat = `anon 1048576\nfile 5368709120\nshmem 1073741824\ninactive_anon 4096\nactive_anon 8192\ninactive_file ${3 * gib}\nactive_file ${gib}\nunevictable 0\n`;
+  assert.equal(parseCgroupFileCache(stat), 4 * gib);
+  assert.equal(parseCgroupFileCache(""), 0);
+  assert.equal(linuxAvailableMemoryMiB(meminfo, 8 * gib, 3 * gib, parseCgroupFileCache(stat)), 7168);
+  assert.equal(linuxAvailableMemoryMiB(meminfo, 8 * gib, 6 * gib, parseCgroupFileCache(stat)), 8192);
+  assert.equal(linuxAvailableMemoryMiB(meminfo, 64 * gib, 60 * gib, 4 * gib), 14_520);
+  assert.equal(linuxAvailableMemoryMiB(meminfo, 0, 0, 4 * gib), 14_520);
+});
+
+test("a cgroup that fills its memory with file cache still reports it available", { skip: cgroupSkip }, () => {
+  const script = `
+    import { readFileSync, writeFileSync } from "node:fs";
+    import { availableMemory } from "node:process";
+    import { readHostAvailableMemoryMiB } from "@fabric/provider/host-memory";
+    writeFileSync(process.argv[1], Buffer.alloc(256 * 2 ** 20, 1)); readFileSync(process.argv[1]);
+    console.log(JSON.stringify([Math.floor(availableMemory() / 2 ** 20), readHostAvailableMemoryMiB()]));`;
+  const directory = mkdtempSync(new URL("./.cgroup-cache-", import.meta.url).pathname);
+  try {
+    const [node, ours] = JSON.parse(execFileSync("systemd-run", ["--user", "--scope", "--quiet", "-p", "MemoryMax=1G", process.execPath,
+      "--input-type=module", "-e", script, `${directory}/file`], { encoding: "utf8", cwd: new URL("..", import.meta.url).pathname }));
+    assert.ok(ours - node >= 200, `Node counts ${node} MiB, the provider ${ours} MiB`);
+    assert.ok(ours < 1024);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("macOS available memory uses free, inactive and purgeable pages", () => {

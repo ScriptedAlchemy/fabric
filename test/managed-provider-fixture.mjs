@@ -19,9 +19,13 @@ const installer = fileURLToPath(new URL("../packages/cli/install.sh", import.met
 const manager = fileURLToPath(new URL("./fixtures/fake-service-manager.mjs", import.meta.url));
 export const previewVersion = sha => `0.0.0-preview.${sha}`;
 
-function stub(broken) {
+/** `crashes` fails the provider build "at start", "after listening" on the sockets, before it reports that it serves, or "after serving" for a while. */
+function stub(broken, crashes) {
+  const crash = crashes === "at start" ? 'if (process.argv[2] === "join") process.exit(3);\n'
+    : crashes === "after serving" ? 'if (process.argv[2] === "join") { const { send } = process; process.send = (message, ...rest) => { if (message.type === "serving") setTimeout(() => process.exit(5), 1500); return send.call(process, message, ...rest); }; }\n'
+    : crashes ? 'if (process.argv[2] === "join") { const { send } = process; process.send = (message, ...rest) => message.type === "serving" ? process.exit(4) : send.call(process, message, ...rest); }\n' : "";
   return `if (process.argv[2] === "doctor") { console.log("doctor ok"); process.exit(0); }
-${broken ? 'if (process.argv[2] === "run") { console.error("broken release"); process.exit(1); }\n' : ""}await import("./bundle.mjs");
+${crash}${broken ? 'if (process.argv[2] === "run") { console.error("broken release"); process.exit(1); }\n' : ""}await import("./bundle.mjs");
 `;
 }
 
@@ -65,10 +69,10 @@ export function startProvider(args, env) {
     for (;;) {
       const match = /^Fabric \S+ provider (\S+) (SHA256:[a-f0-9]{64}) at (https:\/\/\S+)/m.exec(stdout);
       if (match) return { name: match[1], id: match[2], url: match[3] };
-      if (child.exitCode !== null) break;
+      if (child.exitCode !== null || child.signalCode !== null) break;
       await delay(50);
     }
-    throw new Error(`provider did not start\n${stderr}\n${stdout}`);
+    throw new Error(`provider did not start, exit ${child.exitCode ?? child.signalCode}\n${stderr}\n${stdout}`);
   })();
   return { ready, async stop() {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
@@ -102,12 +106,20 @@ export async function managedProviderFixture(t) {
   const seedEnv = { ...env, FABRIC_HOME: seedHome };
   const running = [];
   t.after(async () => {
+    if (t.signal.aborted) {
+      // The test timed out. Say what the service, the update helper and their processes were doing.
+      for (const file of [join(state, "provider.log"), join(state, "helper.log"), join(state, "calls.log"), join(memberHome, "update.json"), layout.recordPath]) {
+        console.error(`--- ${file}\n${await readFile(file, "utf8").catch(error => error.message)}`);
+      }
+      console.error(spawnSync("ps", ["-ww", "-eo", "pid,ppid,stat,etime,wchan:24,args"], { encoding: "utf8" }).stdout
+        .split("\n").filter(line => line.includes(root)).join("\n"));
+    }
     spawnSync(process.execPath, [manager, "stop"], { env });
     for (const provider of running.reverse()) await provider.stop();
     await rm(root, { recursive: true, force: true });
   });
 
-  async function release(sha, { packageVersions = {}, broken = false, signed } = {}) {
+  async function release(sha, { packageVersions = {}, broken = false, crashes, signed } = {}) {
     const directory = join(releases, sha);
     await mkdir(directory, { recursive: true });
     for (const key of Object.keys(nativePlatforms)) {
@@ -127,7 +139,7 @@ export async function managedProviderFixture(t) {
       else {
         await mkdir(join(source, "dist", "cli"), { recursive: true });
         await copyFile(installer, join(source, "install.sh"));
-        await writeFile(join(source, "dist", "cli", "main.mjs"), stub(broken));
+        await writeFile(join(source, "dist", "cli", "main.mjs"), stub(broken, crashes));
         await copyFile(bin, join(source, "dist", "cli", "bundle.mjs"));
         await symlink(buildDir, join(source, "remote"));
       }
