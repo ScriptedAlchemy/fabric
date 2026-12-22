@@ -12,6 +12,15 @@ test("Linux reads MemAvailable from /proc/meminfo", () => {
   assert.equal(parseMeminfo("MemAvailable:\t0 kB\n"), 0);
 });
 
+test("a driver's reclaimable pool does not count as memory a guest can have", () => {
+  // A GB10 host after inference: MemAvailable counted 95417 MiB that only a driver shrinker releases.
+  assert.equal(parseMeminfo(fixture("meminfo-driver-pool.txt")), 22_191);
+  const plain = "MemAvailable: 8192 kB\nKReclaimable: 2048 kB\nSReclaimable: 2048 kB\n";
+  assert.equal(parseMeminfo(plain), 8);
+  assert.equal(parseMeminfo("MemAvailable: 8192 kB\nKReclaimable: 2048 kB\n"), 8);
+  assert.equal(parseMeminfo("MemAvailable: 8192 kB\nKReclaimable: 9216 kB\nSReclaimable: 0 kB\n"), 0);
+});
+
 test("a cgroup limit caps Linux available memory for guests and peer lanes alike", () => {
   const meminfo = fixture("meminfo.txt");
   assert.equal(linuxAvailableMemoryMiB(meminfo, 0, 0), 14_520);

@@ -18,11 +18,18 @@ SOL_TLS, TLS_TX, TLS_RX = 282, 1, 2
 
 
 def available_mib():
+    """MemAvailable, less the kernel's misc reclaimable pool, as the provider's own reader measures it.
+
+    MemAvailable counts that pool, but a driver shrinker gives it back far more slowly than page cache, so a
+    guest sized from it meets host pressure instead of memory."""
+    fields = {}
     for line in Path("/proc/meminfo").read_text().splitlines():
         name, value = line.split(":")
-        if name == "MemAvailable":
-            return int(value.split()[0]) // 1024
-    raise RuntimeError("the host does not report MemAvailable")
+        fields[name] = int(value.split()[0])
+    if "MemAvailable" not in fields:
+        raise RuntimeError("the host does not report MemAvailable")
+    pooled = max(0, fields.get("KReclaimable", 0) - fields.get("SReclaimable", 0)) if "KReclaimable" in fields else 0
+    return max(0, fields["MemAvailable"] - pooled) // 1024
 
 
 def say(kind, value):

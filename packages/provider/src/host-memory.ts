@@ -10,9 +10,24 @@ export function defaultMemoryFloorMiB(effectiveBytes = hostMemoryLimitMiB() * by
   return Math.max(1024, Math.ceil(effectiveBytes / bytesPerMiB / 20));
 }
 
+function meminfoKiB(text: string) {
+  const fields = new Map<string, number>();
+  for (const [, name, value] of text.matchAll(/^(\w+):[ \t]+(\d+)[ \t]+kB$/gm)) fields.set(name, Number(value));
+  return fields;
+}
+
+/**
+ * MemAvailable, less the kernel's misc reclaimable pool. MemAvailable counts that pool, but a driver
+ * shrinker gives it back far more slowly than page cache, so a guest sized from it meets host pressure
+ * instead of memory. A host without such a pool has no misc part, and its reading does not change.
+ */
 export function parseMeminfo(text: string) {
-  const available = /^MemAvailable:[ \t]+(\d+)[ \t]+kB$/m.exec(text)?.[1];
-  if (available !== undefined) return Math.floor(Number(available) / 1024);
+  const fields = meminfoKiB(text);
+  const available = fields.get("MemAvailable");
+  if (available === undefined) return;
+  const reclaimable = fields.get("KReclaimable"), slab = fields.get("SReclaimable");
+  const pooled = reclaimable === undefined || slab === undefined ? 0 : Math.max(0, reclaimable - slab);
+  return Math.max(0, Math.floor((available - pooled) / 1024));
 }
 
 export function parseVmStat(text: string) {
