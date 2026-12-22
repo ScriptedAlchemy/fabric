@@ -19,6 +19,9 @@ func main() {
 	if filepath.Base(os.Args[0]) == "fabric" {
 		os.Exit(runDevTerminalClient(os.Args[1:]))
 	}
+	if filepath.Base(os.Args[0]) == filepath.Base(jobPath) {
+		os.Exit(runJobCommand(os.Args[1:]))
+	}
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)

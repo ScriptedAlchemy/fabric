@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // forwardProofStdin forwards input only to the root command of hub-local.
@@ -41,7 +42,33 @@ func forwardProofStdin(to *outbox[Frame], allow *allowance, rootID string) {
 
 func init() {
 	proofCommands = map[string]func([]string) int{"hub-local": runHubLocal, "wait-status": runWaitStatus,
-		"spawn-loop": runSpawnLoop, "listen-unix": runListenUnix, "socket-stdin": runSocketStdin}
+		"spawn-loop": runSpawnLoop, "listen-unix": runListenUnix, "socket-stdin": runSocketStdin, "dial": runDial}
+}
+
+// runDial prints what a TCP listener says, or why it cannot be reached. With a second argument the socket is bound to
+// that interface.
+func runDial(args []string) int {
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	if len(args) == 2 {
+		dialer.Control = func(_, _ string, c syscall.RawConn) error {
+			var bound error
+			err := c.Control(func(fd uintptr) { bound = syscall.BindToDevice(int(fd), args[1]) })
+			return errors.Join(err, bound)
+		}
+	}
+	conn, err := dialer.Dial("tcp4", args[0])
+	if err != nil {
+		var reason syscall.Errno
+		if errors.As(err, &reason) {
+			err = reason
+		}
+		fmt.Println(err)
+		return 1
+	}
+	defer conn.Close()
+	said, _ := io.ReadAll(conn)
+	fmt.Print(string(said))
+	return 0
 }
 
 func runListenUnix(args []string) int {
