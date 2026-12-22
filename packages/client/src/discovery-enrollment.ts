@@ -25,39 +25,76 @@ request = pinnedRequest) {
     });
 }
 
+// HTTP answers one request at a time on a connection. A provider 70 ms from its seed would check 14 grants a second on one.
+const maxSeedConnections = 16;
+
+/** Kept connections to the seed. A request leaves the queue only for a free one, so a timeout costs nobody else theirs. */
+function seedConnections(key: IdentityKey) {
+  type SeedConnection = Awaited<ReturnType<typeof openPinnedConnection>>;
+  const idle: { url: string; connection: SeedConnection }[] = [];
+  const waiting = new Set<() => void>();
+  let used = 0;
+
+  async function turn(signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (used < maxSeedConnections) { used++; return; }
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    // Only a request that still waits can leave: one whose turn has come owns a connection and must hand it on.
+    const leave = () => { if (waiting.delete(resolve)) reject(signal.reason); };
+    waiting.add(resolve);
+    signal.addEventListener("abort", leave, { once: true });
+    try { await promise; }
+    finally { signal.removeEventListener("abort", leave); }
+  }
+
+  function done(url: string, connection?: SeedConnection) {
+    if (connection && !connection.closed) idle.push({ url, connection });
+    const [next] = waiting;
+    if (next) { waiting.delete(next); next(); }
+    else used--;
+  }
+
+  function take(url: string) {
+    // The one used last is the least likely to have been closed by the seed.
+    for (let kept = idle.pop(); kept; kept = idle.pop()) {
+      if (kept.url === url && !kept.connection.closed) return kept.connection;
+      kept.connection.close();
+    }
+    return undefined;
+  }
+
+  return {
+    async request(target: ProviderAddress, path: string, { localLinks, ...options }: NonNullable<Parameters<typeof pinnedRequest>[2]>) {
+      const signal = options.signal ?? AbortSignal.timeout(4_000);
+      await turn(signal);
+      let connection: SeedConnection | undefined;
+      try {
+        signal.throwIfAborted();
+        connection = take(target.url) ?? await openPinnedConnection(target, signal, key, localLinks);
+        const response = await connection.request(path, { ...options, signal });
+        const status = response.statusCode ?? 500;
+        if (status < 200 || status >= 300) {
+          await readMembershipBody(response, membershipBodyLimit);
+          throw new MembershipHttpError(status);
+        }
+        response.once("close", () => done(target.url, connection));
+        return response;
+      } catch (error) {
+        done(target.url, connection);
+        throw error;
+      }
+    },
+  };
+}
+
 export function membershipClient(enrollment: Enrollment, locate: (seed: ProviderAddress) => Promise<ProviderAddress>, key?: IdentityKey, localLinks?: readonly LinkInterface[],
   route: <T extends ProviderAddress>(address: T) => T = address => address) {
   let seed = route(enrollment.seed);
   const searches = new WeakMap<ProviderAddress, Promise<ProviderAddress>>();
   const credential = enrollment.access.credential;
-  type SeedConnection = Awaited<ReturnType<typeof openPinnedConnection>>;
-  let reads: { target: ProviderAddress; opening: Promise<SeedConnection>; connection?: SeedConnection } | undefined;
-  const readRequest: typeof pinnedRequest = async (target, path, options) => {
-    if (!key) return pinnedRequest(target, path, options);
-    if (!reads || reads.target.url !== target.url || reads.connection?.closed) {
-      if (reads?.connection?.closed) reads.connection.close();
-      const opening = openPinnedConnection(target, AbortSignal.timeout(4_000), key, localLinks);
-      const current: NonNullable<typeof reads> = { target, opening };
-      reads = current;
-      void opening.then(connection => { current.connection = connection; }, () => {
-        if (reads === current) reads = undefined;
-      });
-    }
-    const current = reads;
-    const connection = await current.opening;
-    try {
-      const response = await connection.request(path, { ...options, signal: options?.signal ?? AbortSignal.timeout(4_000) });
-      const status = response.statusCode ?? 500;
-      if (status < 200 || status >= 300) {
-        await readMembershipBody(response, membershipBodyLimit);
-        throw new MembershipHttpError(status);
-      }
-      return response;
-    } catch (error) {
-      if (connection.closed && reads === current) reads = undefined;
-      throw error;
-    }
-  };
+  const connections = key && seedConnections(key);
+  const readRequest: typeof pinnedRequest = (target, path, options) => connections
+    ? connections.request(target, path, { ...options, localLinks }) : pinnedRequest(target, path, options);
 
   async function rediscover(target: ProviderAddress) {
     if (target.url !== seed.url) return seed;
