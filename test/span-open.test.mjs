@@ -23,7 +23,8 @@ const providerFloor = ["--memory-floor-mib", String(Math.max(0, Math.min(20_480,
 
 const built = unixSocketUnavailable || needsFederationBuild;
 const kvm = process.platform === "linux" && process.arch === "arm64" && !await kvmUnavailable();
-const native = kvm ? await checkNative() : undefined;
+// An x86-64 KVM host runs the native cases when it has a guest image.
+const native = kvm || process.platform === "linux" && process.arch === "x64" ? await checkNative() : undefined;
 
 test("a two-member span seeds a large image home without a guest create for each file", { skip: built || !native?.available && "needs KVM" }, async t => {
   readCurrentNativeImage(native.imageDir);
@@ -310,7 +311,7 @@ test("a span's export and scratch directory go once its member jobs settle, with
 });
 
 for (const backend of ["wasm", "native-vm"]) {
-  const skip = built || backend === "native-vm" && !kvm && "needs KVM";
+  const skip = built || backend === "native-vm" && !kvm && !native?.available && "needs KVM";
   test(`one ${backend} span runs commands in turn, kills an aborted command and keeps a background process`, { skip }, async t => {
     if (backend === "native-vm") assert.ok(native?.available && native.hypervisor === "kvm", native?.reason);
     await using fleet = await startLoopbackFleet(t.signal);
