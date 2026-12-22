@@ -15,6 +15,23 @@ export async function ifReadable<T>(path: string, unreadable: Set<string>, read:
   return read.catch(error => { skippedPath(error, path, unreadable); });
 }
 
+/** The bytes that removing `path` gives back. A file with a hard link elsewhere keeps its blocks. */
+export async function freedBytes(path: string, unreadable: Set<string>) {
+  const files = new Map<string, { bytes: number; elsewhere: bigint }>();
+  const walk = async (entry: string): Promise<void> => {
+    const info = await ifReadable(entry, unreadable, lstat(entry, { bigint: true }));
+    if (!info) return;
+    const key = `${info.dev}:${info.ino}`;
+    // A directory's own links are its children.
+    const file = files.get(key) ?? { bytes: Number(info.blocks) * 512, elsewhere: info.isDirectory() ? 1n : info.nlink };
+    file.elsewhere--;
+    files.set(key, file);
+    if (info.isDirectory()) for (const name of await ifReadable(entry, unreadable, readdir(entry)) ?? []) await walk(join(entry, name));
+  };
+  await walk(path);
+  return [...files.values()].reduce((sum, file) => sum + (file.elsewhere ? 0 : file.bytes), 0);
+}
+
 /** Allocated bytes under `path`, with each inode counted once across calls that share `seen`. */
 export async function diskUsage(
   path: string,

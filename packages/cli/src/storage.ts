@@ -243,12 +243,13 @@ export async function storageOverview(home = fabricHome()) {
       name === "span-scratch" ? "Span scratch" :
       name === "fleet-roots" ? "provider" :
       name === "staging" ? "staging" :
+      name === "builds" ? "running builds" :
       name === "root-digests" ? "archive digests" :
       /^jobs\.sqlite(?:-wal|-shm)?$/.test(name) ? "history" : "protected";
     // Everything outside verified idle entries stays protected, even when
     // the cache directories contain unknown files or unfinished builds.
     const idle = bytesOf(cache.entries.filter(entry => entry.kind === name && !protectedImage(entry)));
-    const unused = bytesOf(stores.filter(item => item.store === name));
+    const unused = bytesOf(stores.filter(item => item.store === name || item.path === path));
     const reclaimable = bytesOf(cache.actions.filter(entry => entry.kind === name)) + unused;
     usage.push({ name, path, bytes, owner, incomplete,
       reclaimable, protectedBytes: Math.max(0, bytes - idle - unused) });
