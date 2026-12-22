@@ -701,4 +701,4 @@ The [experiment archive](https://github.com/ScriptedAlchemy/fabric/blob/1fb98237
 includes the earlier shared-guest, paging and scheduling measurements.
 
 The standalone [coherent KVM worker](../native/coherent/README.md) boots one
-Linux kernel across two preprovisioned ARM64 hosts.
+Linux kernel across two preprovisioned ARM64 hosts. `fabric.session({ memory: "coherent" })` opens it from the SDK.

@@ -30,13 +30,13 @@ shutdown handshake.
 ## Build and run
 
 Use two compatible ARM64 Linux KVM hosts with the same host page size, matching
-counter frequency, in-kernel VGICv3, ARM SMCCC filtering and access to
+counter frequency, a CPU core type in common, in-kernel VGICv3, ARM SMCCC filtering and access to
 kernel-originated userfaultfd faults. Use a provisioned `/dev/userfaultfd`,
 or a supervisor that opens that device on fd 5 before dropping privileges and
-sets `FABRIC_COHERENT_UFFD_DEVICE=5`. Pass that supervisor with
-`--member-prefix`. The controller needs Python 3.11+ and
-OpenSSH with already trusted host keys and Unix socket forwarding on both
-hosts. The launcher accepts one to twenty vCPUs per member. Both workers need
+sets `FABRIC_COHERENT_UFFD_DEVICE=5`. `open-uffd.py` does that under `sudo`. Pass the
+supervisor with `--member-prefix`. The controller needs Python 3.11+ and
+OpenSSH with already trusted host keys. Both hosts need Python 3.12+, OpenSSL
+and the kernel `tls` module. The launcher accepts one to twenty vCPUs per member. Both workers need
 the same build.
 
 On ARM64 Linux, install a C toolchain, libfdt development headers, and the Linux
@@ -51,9 +51,20 @@ native/coherent/mk-shell-initrd.sh /path/to/busybox shell.cpio.gz native/coheren
 ```
 
 Copy `fabric-coherent-worker` and `member.py` to a private directory on each
-host. Copy `Image` and `shell.cpio.gz` to the primary. The controller relays
-the independent RAM and control streams over the hosts' authenticated SSH
-connections.
+host. Copy `Image` and `shell.cpio.gz` to the primary.
+
+SSH starts the workers and delivers a one-time certificate from each host to
+the other. The hosts then connect directly over their fastest shared IPv4
+subnet with mutual TLS pinned to those certificates. The kernel runs the
+cipher, so the pager reads and writes the socket itself. A host whose kernel
+does not take over both directions refuses. Hosts that share no subnet relay
+both streams through the controller's SSH forwards. The controller prints the
+path it used.
+
+Each worker stays on one CPU core type that both hosts have. Linux refuses a
+guest CPU whose feature registers differ from those of the first. A host also
+refuses unless `--reserve-mib`, 4096 by default, stays available beyond its
+contribution.
 
 ```sh
 python3 native/coherent/run.py \
@@ -73,11 +84,38 @@ backing bytes and ownership transfers at shutdown. The [physical run
 record](../../demos/cluster/results/coherent-kvm-pair-2026-12-21.json) includes
 the 160 MiB run and a separate member-loss check.
 
+## Open an SDK session
+
+`fabric.session({ memory: "coherent" })` runs programs and pinned imports in
+this guest through the ordinary Span agent. Build the session image from an
+ARM64 root filesystem tar that has Node on its `PATH`, with the `fabric-span`
+agent of the Fabric build that opens the session:
+
+```sh
+native/coherent/mk-session-initrd.sh root.tar dist/span/linux-arm64/fabric-span \
+  native/coherent/coherent-guest-session /path/to/busybox session.cpio.gz
+```
+
+Name the launcher in `coherent.json` in the caller's `FABRIC_HOME`. The
+application never sees these choices:
+
+```json
+{ "launcher": ["python3", "/path/to/native/coherent/run.py", "--session",
+  "--primary", "primary-host", "--primary-workdir", "/path/to/coherent",
+  "--peer", "peer-host", "--peer-workdir", "/path/to/coherent",
+  "--image", "/path/to/coherent/Image", "--initrd", "/path/to/coherent/session.cpio.gz",
+  "--primary-mib", "512", "--peer-mib", "512"] }
+```
+
+`node scripts/coherent-session.mjs FABRIC_HOME 270` proves a session on those
+hosts. The [session record](../../demos/cluster/results/coherent-session-2026-12-21.json)
+has the measured results and what they do not show.
+
 ## Scope
 
 Membership is fixed at boot and managed by the operator. The backend has no
-Fabric enrollment, fleet admission, native supervisor or SDK entry point.
-The guest currently has a command console and in-guest filesystem. Persistent
+Fabric enrollment, fleet admission or host-pressure monitoring after its
+startup check. The guest has an in-guest filesystem in its own RAM. Persistent
 block devices, project mounts, networking, live membership changes, mixed
 architectures, recovery, and bulk capacity under host pressure are outside this
 backend's current scope.

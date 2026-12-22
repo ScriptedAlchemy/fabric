@@ -74,7 +74,22 @@ Each pin has a publisher ID and the SHA-256 digest of its artifact manifest, in 
 
 `resources: "available"` uses the same per-provider native guest admission as `fabric span --max-resources`. For a prepared filesystem, pass `root: "/path/to/root.tar"` and `platform: "linux/arm64"` in place of `image`. Use `providers` to require specific members and `origin` to choose where the resident Node host starts. Without either, the host starts on the submitting machine’s own provider when it is a member, because that provider exports the session workspace. Otherwise it starts on the first member by name. The session creates an empty writable directory shared by its members. The guest path is available as `span.workspace` and as `resources.workspace` in the capability's `open()` context. The directory is the default working directory for commands in an available-resources session. The session removes it after the members stop. A new session gets a fresh directory. Use an explicit mount for files you need to retain.
 
-An available-resources session gives each member its own Linux guest and places processes between them at `exec`. Guests [do not share memory](../span.md#what-span-does-not-do). The two-host coherent guest in [PR #73](https://github.com/ScriptedAlchemy/fabric/pull/73) is a separate backend and is intended to run behind this same session API later.
+An available-resources session gives each member its own Linux guest and places processes between them at `exec`. Guests [do not share memory](../span.md#what-span-does-not-do). To require one computer, open the session with `memory: "coherent"`:
+
+```js
+await using span = await fabric.session({ memory: "coherent" });
+```
+
+A coherent session is one Linux guest with one kernel. It promises:
+
+- Threads of one process can run on different hosts and share writable memory, atomics and futexes. Memory follows the ARM64 memory model.
+- `run()`, `import()`, cancellation and `close()` work as in any session, and every CPU and process is in the one guest.
+- Losing a host ends the guest. The running command, later commands and `close()` report the loss. Fabric replays nothing.
+- The session is refused when this home has no backend that provides coherent memory. Fabric never opens separate guests in its place.
+
+The option states a requirement, so it cannot be combined with `providers`, `origin`, `cpus`, `memoryMiB`, `resources`, `backend`, `image`, `root` or `platform`. Fabric mounts and direct networking are not supported yet. Files live in guest RAM and disappear with the session. Today an operator prepares two ARM64 Linux hosts and names them in `coherent.json`. [Set up the coherent backend](../../native/coherent/README.md#open-an-sdk-session)
+
+A page that two hosts write in turn crosses the network on every turn. Keep each thread's data on the host that uses it.
 
 The first import that passes release checks starts the guest Node host. Later imports create their own typed service instances in that same process. Call the contract's unary methods with `await` and its streaming methods with `for await`. Both accept `{ signal }` as a second argument. Instance creation, calls and pending stream pulls have no default time limit, so pass a signal to bound them. One message carries at most 1 MiB of JSON, and each string in it at most 65,536 characters. The guest host itself must start within 30 seconds. If it does not start, a later import can try again. If it exits after starting, open a new session. An import accepts `signal` and JSON `configuration` alongside `release`. Calling `ci.close()` ends that instance. Closing the session disposes its instances and stops the guest host and Span members.
 
