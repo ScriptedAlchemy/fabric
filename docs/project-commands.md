@@ -34,7 +34,6 @@ After [enrollment](setup.md), run `fabric status` for names, backends, CPU slots
 | `fabric run --preset fleet sh check.sh` | A provider with compatible capacity, possibly this one. |
 | `fabric run --distributed sh check.sh` | A [Span](span.md) across ready providers. Requires at least two. Eligible child processes can run on other members. |
 | `fabric run --span -- pnpm test` | [Split independent Vitest files and cases](#split-vitest-tests-across-providers) across Span members. |
-| `fabric run --auto sh check.sh` | Decide from this project's recent job history and current offers. |
 | `fabric run --requires arm,host=linux sh check.sh` | A ready provider that matches every [requirement term](placement.md#requirement-terms). |
 
 `fabric on arm -- COMMAND` takes the same terms without mounting the project. If no ready provider matches, the command stops before sharing anything. [Choose a machine](placement.md) lists the terms and what to check when nothing matches.
@@ -42,8 +41,6 @@ After [enrollment](setup.md), run `fabric status` for names, backends, CPU slots
 With `--distributed`, Fabric selects at least two ready providers that can admit the guest. It skips providers without a slot, enough CPUs, the requested guest budget or space to stage a missing root. A sized image or root also needs the requested live memory on each provider. Combine `--distributed --requires host=linux` to use only Linux hosts. Explicit provider lists keep every named member.
 
 The command starts once. A single process sees its own guest's CPUs. To give the scheduler parallel work, run independent commands concurrently in the script. Use `--cpus` and `--memory-mib` to set each guest's size. [Sizing and backend limits](reference.md#four-presets) apply. Use `fabric span --provider NAME` with explicit exports to limit the set of members.
-
-With `--auto`, Fabric first needs a successful local result. If the most recent matching run has an unknown or lost outcome, the next automatic run stays local. Check the earlier run for side effects before submitting another command. On a later invocation it checks available slots, CPU, guest RAM budget, memory headroom and backends. It can try distribution across the compatible providers and share the project with them. An incompatible or busy member can sit out. It compares the median elapsed time including startup for local runs and each available provider count, using up to five recent successful runs per choice. Only Span receipts with verified provider counts and successful remote processes contribute timings. Ties favor local execution, then fewer providers. After three more comparable completions, Fabric can try a smaller unmeasured group on a later invocation. When only a subset is needed, it favors idle CPU capacity. Explicit `--span` Vitest runs learn their own timings separately. The key covers the project path, command, arguments, requested resources, guest options, image reference and network choice. It does not fingerprint your source tree or the contents behind a mutable tag. After a failed distributed attempt or one without remote work it stays local until you explicitly try distribution again. No command is repeated for calibration. Use `fabric explain JOB` to see the decision.
 
 Use `fabric run --project . --no-profile -- COMMAND` to mount the directory without reading `fabric.ts` or inferring a toolchain image. Choose the runtime explicitly if the stock guest lacks your tools. [Remote tasks](remote-tasks.md) use this mode when granted project files.
 
@@ -108,7 +105,6 @@ Pass `--placement project` to select providers from the file. Choose one of thes
 | Value | Where the command runs |
 | --- | --- |
 | `"fleet"` | One available provider |
-| `"auto"` | One available provider, a Span or this machine, chosen at each run as described below |
 | `{ on: "beta" }` | One named provider |
 | `{ span: ["alpha", "beta"] }` | A Span with at least two distinct providers |
 | `{ requires: ["arm", "host=linux"] }` | One provider that [matches these terms](placement.md#keep-the-requirement-with-the-project) |
@@ -118,8 +114,6 @@ fabric run --dry-run --placement project npm test
 fabric prepare --dry-run --placement project npm
 fabric dev app --placement project
 ```
-
-With `"auto"`, `fabric run --placement project` sends the command to one ready provider that can admit it. When this project's job history shows that distribution pays off, as with [`--auto`](#choose-where-to-run), it runs a Span across the eligible providers instead. `fabric prepare` always uses one provider. Both commands run on this machine when no provider can admit the guest, when no local provider is running, or when the last matching job ended `unknown` or `lost`. A local run of an image for another platform is refused. `--mount`, `--deadline` and `--network direct` are refused with `"auto"`. `fabric dev` and `fabric env create` save `"auto"` as one fleet provider. `--cpus` and `--memory-mib` still replace the file's size.
 
 Check the proposed providers and mounts before giving access. To install Linux dependencies into the project, review install scripts and remove `--dry-run` from the preparation command. If downloads are required, add `--network direct` before the tool name. For repeated work in a private copy, install dependencies from its [environment shell](environments.md#work-on-a-pr).
 
@@ -155,7 +149,7 @@ Guests default to `--network isolated` and see only loopback. Use `--network dir
 
 Native guests store their resolver settings in a private overlay. Docker images and prepared roots stay unchanged.
 
-You cannot use `--network direct` with `--auto`. `--on NAME` requires that provider to opt in. `--preset fleet` considers only opted-in providers. Automatic `--distributed` selection skips providers without approval. Explicit lists and `fabric span` require approval from every selected member. Operators opt in with `fabric up --allow-guest-network`, `fabric join --allow-guest-network` or `fabric service install ... --allow-guest-network`. `fabric status` prints `direct network approved`, and JSON includes `directNetworking: true`. A provider refuses a direct job before reserving CPU or memory, allocating a work disk or booting. Guests receive only the requested network. Receipts include `network` when requested, and history records the choice.
+`--on NAME` requires that provider to opt in. `--preset fleet` considers only opted-in providers. Automatic `--distributed` selection skips providers without approval. Explicit lists and `fabric span` require approval from every selected member. Operators opt in with `fabric up --allow-guest-network`, `fabric join --allow-guest-network` or `fabric service install ... --allow-guest-network`. `fabric status` prints `direct network approved`, and JSON includes `directNetworking: true`. A provider refuses a direct job before reserving CPU or memory, allocating a work disk or booting. Guests receive only the requested network. Receipts include `network` when requested, and history records the choice.
 
 For a stock local project command, omitting placement with direct networking selects portable Wasm and keeps the project mount. Use `--local` or `--preset local` for a local native guest. Stock commands fall back to Wasm when native is unavailable. Pass `--image` or `--root` for another runtime. A command that infers a Node or Python image keeps that image, so `fabric run --network direct npm install` runs the Node image in the local native VM. To use your own tools in the stock guest with direct networking, pass `--preset portable --project . --network direct`.
 
@@ -212,7 +206,7 @@ Cleanup checks file identities, build locks and leases before removal. It can re
 
 `fabric clean` also removes `FABRIC_HOME/builds`, the copies of Fabric that a service ran from, once no service runs or starts in that home and no replaced build is still ending there. The preview counts only the space that this frees, because the copies share files with the installation. Directories that an interrupted setup, enrollment or speed benchmark left at the top of the home go after seven days.
 
-Providers keep Git objects for jobs in `~/.cache/unkernel-fabric/machine`, or in `FABRIC_MACHINE_DIR`. All Fabric homes of one user share it. `fabric clean` removes a repository there after seven days without a checkout, and the checkouts of providers that have ended. It skips a repository that a provider is reading. The same directory holds named caches. `fabric clean` removes a cache that no job opened for seven days, unless a job is reading it. A cache has no size limit of its own yet.
+Providers keep Git objects for jobs in `~/.cache/unkernel-fabric/machine`, or in `FABRIC_MACHINE_DIR`. All Fabric homes of one user share it. `fabric clean` removes a repository there after seven days without a checkout, and the checkouts of providers that have ended. It skips a repository that a provider is reading. The same directory holds named caches. `fabric clean` removes a cache that no job opened for seven days, unless a job is reading it. A cache that would grow past 16 GiB starts again from empty.
 
 Small records that only save reading an archive or a workspace again, in `root-digests` and `group-archives`, go seven days after they were written.
 

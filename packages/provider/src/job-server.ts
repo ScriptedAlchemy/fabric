@@ -8,7 +8,7 @@ import type { JobScope } from "@fabric/contract/membership";
 import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
 import { membershipResponse } from "./membership-service.ts";
-import { captureOutput, guestArchitecture, guestPlatform, guestRootBuilder, guestRootHeader, parseGuestRootJson, parseJobId,
+import { captureOutput, guestArchitecture, guestPlatform, guestRootBuilder, guestRootHeader, isImageRoot, parseJobRootJson, parseJobId,
   parseProviderId, parseReceipt, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
 import type { GuestJob, Job, JobTransfer, Mount, MountGrant } from "@fabric/contract";
 import { nativeVmMinimumMiB, wasmCpuStateLimit, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
@@ -20,6 +20,8 @@ import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as Cont
 import { RootArchiveError } from "@fabric/guest/root-image";
 import { directNetworkMountConflict, directNetworkResolverPath } from "@fabric/guest/native-job";
 import type { GuestRootImage, GuestRoots } from "./guest-roots.ts";
+import { imageFilePath } from "./image-layer-store.ts";
+import { ImageFetchError } from "./image-registry.ts";
 import { releaseWorkDisk, WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { GuestMemory } from "@fabric/guest/native-job";
 import type { WorkDisk } from "@fabric/guest/work-disk";
@@ -622,19 +624,21 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       throw failure(404, "NotFound", "This provider has no native-vm root storage");
     }
     const member = await membership.authorize(requestPeer(request), bearer(request), "guest-jobs");
-    const parsed = parseGuestRootJson(requestHeader(request.headers[guestRootHeader]) ?? "");
+    const parsed = parseJobRootJson(requestHeader(request.headers[guestRootHeader]) ?? "");
     if (!parsed.ok) throw bad(`${parsed.error.path}: ${parsed.error.message}`);
     const root = parsed.value;
-    const rdma = request.method === "POST" ? parseRootRdmaRequest(requestHeader(request.headers[rootRdmaHeader]) ?? "") : undefined;
+    const image = isImageRoot(root) ? root : undefined;
+    const rdma = request.method === "POST" && !image ? parseRootRdmaRequest(requestHeader(request.headers[rootRdmaHeader]) ?? "") : undefined;
     if (rdma && !rdma.ok) throw bad(`${rdma.error.path}: ${rdma.error.message}`);
-    if (!rdma && (request.headers.expect !== "100-continue" || request.headers["content-type"] !== "application/octet-stream" ||
+    if (image && request.method !== "POST") throw bad("A provider fetches an image itself. Name it with POST");
+    if (!rdma && !isImageRoot(root) && (request.headers.expect !== "100-continue" || request.headers["content-type"] !== "application/octet-stream" ||
         request.headers["content-length"] !== String(root.archiveBytes))) {
       throw bad("An archive upload needs Expect: 100-continue and its exact binary Content-Length");
     }
-    if (rdma && (request.headers["transfer-encoding"] || ![undefined, "0"].includes(request.headers["content-length"]))) {
-      throw bad("RDMA staging does not accept an HTTP body");
+    if (request.method === "POST" && (request.headers["transfer-encoding"] || ![undefined, "0"].includes(request.headers["content-length"]))) {
+      throw bad(`${image ? "Image" : "RDMA"} staging does not accept an HTTP body`);
     }
-    if (roots.has(root.sha256)) {
+    if (image ? roots.hold(root.sha256, id, member) : roots.has(root.sha256)) {
       response.writeHead(204).end();
       return;
     }
@@ -646,6 +650,12 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     const { signal } = controller;
     cancelOnDisconnect(response, controller);
     try {
+      if (isImageRoot(root)) {
+        const fetched = await roots.stageImage(root, id, member, signal);
+        if (typeof fetched === "string") throw failure(429, "RootStorageBusy", fetched);
+        membershipResponse(response, 200, fetched);
+        return;
+      }
       const prepared = rdma?.ok
         ? await roots.stageRdma(rdma.value, root, id, member, signal, liveMemory().headroomMiB, memoryFloorMiB, frame => {
           response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
@@ -667,6 +677,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         response.end(`${JSON.stringify({ status: "failed", reason: serialize(error).message })}\n`);
       } else {
         if (error instanceof RootArchiveError) throw bad(error.message);
+        if (error instanceof ImageFetchError) throw failure(502, "ImageFetchFailed", error.message);
         throw error;
       }
     } finally {
@@ -727,8 +738,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       }
       const nativeLimit = backend === "native-vm" ? nativeVmUnsupported(job) : undefined;
       if (nativeLimit) throw bad(job.root ? nativeLimit : `${nativeLimit}. Use the wasm backend`);
-      const digest = job.root?.sha256;
-      if (digest && !roots?.has(digest)) throw failure(409, "RootMissing", "The requested root is not prepared on this provider");
+      if (job.root && !roots?.has(job.root.sha256, isImageRoot(job.root))) throw failure(409, "RootMissing", "The requested root is not prepared on this provider");
       // The same rule that sets the reservation's CPU limit and native work disk decides the launch backend.
       const wasmLimit = mustUseWasm ? wasmUnsupported({ cpus: job.cpus, memoryMiB }) : undefined;
       if (wasmLimit) {
@@ -800,6 +810,12 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const { pathname } = new URL(String(request.url), "http://provider");
     if (files && await files.route(request, response, pathname)) return;
+    if (roots && request.method === "GET" && pathname.startsWith(imageFilePath)) {
+      // The same grant that lets a member send this provider a job, from the member it was issued to.
+      const peer = requestPeer(request), member = await membership.authorize(peer, bearer(request), "guest-jobs");
+      if (member !== peer) throw failure(403, "Forbidden", "The grant belongs to another member");
+      return roots.serveLayer(request, response, pathname, member);
+    }
     if (await membership.route(request, response, pathname)) return;
     const upload = /^\/v1\/guest-roots\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
     const uploadId = upload && upload[1] === self ? parseJobId(upload[2]) : undefined;
@@ -893,14 +909,14 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       signal.throwIfAborted();
       claim.signal.throwIfAborted();
       const admitted = admit(id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs, undefined, run.cpuLimit, !!roster);
-      const digest = job.isolation === "guest" ? job.root?.sha256 : undefined;
+      const wanted = job.isolation === "guest" ? job.root : undefined;
       let root: GuestRootImage | undefined;
       let workDisk: WorkDisk | undefined;
       let sender: ReturnType<typeof jobRecordSender>;
       let span: SpanStreams | undefined;
       try {
-        root = digest ? roots?.acquire(digest, id, member) : undefined;
-        if (digest && !root) throw failure(409, "RootMissing", "The requested root is no longer prepared on this provider");
+        root = wanted && roots?.acquire(wanted.sha256, id, member, isImageRoot(wanted));
+        if (wanted && !root) throw failure(409, "RootMissing", "The requested root is no longer prepared on this provider");
         const preparing = AbortSignal.any([signal, claim.signal, admitted.controller.signal, session.frames.signal]);
         if (run.workDisk && workDisks) workDisk = await workDisks.allocate(preparing);
         preparing.throwIfAborted();

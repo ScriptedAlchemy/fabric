@@ -1,4 +1,4 @@
-import { guestRootAt } from "./guest-root.ts";
+import { jobRootAt } from "./guest-root.ts";
 import { jobTransfersAt } from "./transfer.ts";
 import { absolutePathAt, exportNameAt, exportSnapshotAt, guestArchitectureAt, guestPlatform, jobIdAt, jobInputNameAt, parseGuestPlatform, providerIdAt, sha256At,
   workspaceNameAt, workspacePathAt } from "./identifiers.ts";
@@ -400,7 +400,7 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
     if (where.kind === "here" || job.backend === "wasm") {
       return fail(rootPath, "invalid-value", "A fleet root needs native-vm fleet placement.");
     }
-    const root = guestRootAt(record.root, rootPath);
+    const root = jobRootAt(record.root, rootPath);
     if (!root.ok) return root;
     job.root = root.value;
   }

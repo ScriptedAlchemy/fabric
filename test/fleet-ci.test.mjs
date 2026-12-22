@@ -17,7 +17,7 @@ import { lockedPackages, lockOf } from "../scripts/fleet-ci/npm-cache.mjs";
 import { baseOf } from "../scripts/fleet-ci/setup-check.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
-const fleet = workflow.match(/^  fleet:\n((?:    .*\n|\n)*)/m)?.[1] ?? "";
+const smoke = workflow.match(/^  smoke:\n((?:    .*\n|\n)*)/m)?.[1] ?? "";
 const repository = "owner/fabric";
 const base = { GITHUB_REPOSITORY: repository, GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/unkernel.yml@refs/heads/main` };
 const pullRequest = head => ({ pull_request: { head: { repo: { full_name: head } } } });
@@ -170,7 +170,7 @@ test("every CI job fetches its Go modules with retries before a step can need th
   const jobs = Object.fromEntries([...workflow.matchAll(/^  ([a-z-]+):\n((?:    .*\n|\n)+)/gm)].map(([, name, body]) => [name, body]));
   const needs = body => ["go test", "go -C", "run: npm test\n", "run: npm run build\n"].map(use => body.indexOf(use)).filter(at => at >= 0);
   const users = Object.entries(jobs).filter(([, body]) => needs(body).length);
-  assert.deepEqual(users.map(([name]) => name), ["checks", "fleet", "smoke", "preview"]);
+  assert.deepEqual(users.map(([name]) => name), ["checks", "smoke", "preview"]);
   for (const [name, body] of users) {
     const download = body.search(/- run: node scripts\/go-download\.mjs .*native\/bazel/);
     assert.ok(download >= 0 && download < Math.min(...needs(body)), name);
@@ -333,14 +333,14 @@ test("every job names a Fabric runner, and a fork starts none", () => {
   const jobs = Object.fromEntries(workflow.split("\njobs:\n")[1].split(/\n(?=  [a-z-]+:\n)/).map(job => [job.match(/^ *([a-z-]+):\n/m)[1], job]));
   const field = (job, name) => jobs[job].match(new RegExp(`^    ${name}: (.+)$`, "m"))?.[1];
   assert.deepEqual(Object.fromEntries(Object.keys(jobs).map(job => [job, field(job, "runs-on")])), {
-    checks: x64Label, fleet: armLabel, "linux-helpers": armLabel, "mac-helper": "${{ github.event_name == 'pull_request' && 'fabric-macos-arm64' || 'fabric-macos-arm64-main' }}",
+    checks: x64Label, "linux-helpers": armLabel, "mac-helper": "${{ github.event_name == 'pull_request' && 'fabric-macos-arm64' || 'fabric-macos-arm64-main' }}",
     kernel: x64Label,
     smoke: `\${{ matrix.arch == 'x64' && '${x64Label}' || '${armLabel}' }}`,
     image: "${{ matrix.runner }}",
     preview: x64Label,
   });
   const trusted = "${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}";
-  for (const job of ["checks", "fleet", "kernel", "image", "linux-helpers", "mac-helper"]) assert.equal(field(job, "if"), trusted, job);
+  for (const job of ["checks", "kernel", "image", "linux-helpers", "mac-helper"]) assert.equal(field(job, "if"), trusted, job);
   // An image builds on its own architecture. Nothing here emulates another.
   assert.deepEqual([...jobs.image.matchAll(/- variant: (\S+)\n(?: +also: (\S+)\n)? +runner: (\S+)/g)].map(match => match.slice(1)),
     [["arm64", "arm64-64k", armLabel], ["x86_64", undefined, x64Label]]);
@@ -429,7 +429,7 @@ test("a stuck Mac job and a failing one leave the other slots serving", async t 
 });
 
 test("Linux CI runs in a fresh guest and no Linux job waits for the macOS helper", () => {
-  assert.match(fleet, /test -x \/opt\/fabric-ci\/listen\.sh/);
+  assert.match(smoke, /test -x \/opt\/fabric-ci\/listen\.sh/);
   const listener = readFileSync(new URL("../scripts/fleet-ci/listen.sh", import.meta.url), "utf8");
   const hook = readFileSync(new URL("../scripts/fleet-ci/job-started.sh", import.meta.url), "utf8");
   assert.match(listener, /^tar -xf - \.runner \.credentials \.credentials_rsaparams$/m);
@@ -437,11 +437,12 @@ test("Linux CI runs in a fresh guest and no Linux job waits for the macOS helper
   assert.doesNotMatch(listener, /JITCONFIG/);
   assert.match(listener, /^exec bin\/Runner\.Listener run --once$/m);
   assert.match(hook, /^rm -f \.credentials \.credentials_rsaparams$/m);
-  assert.match(fleet, /NoNewPrivs/);
-  assert.match(fleet, /findmnt .*GITHUB_WORKSPACE/);
-  assert.match(fleet, /persist-credentials: false/);
-  assert.match(fleet, /run: npm test/);
-  assert.doesNotMatch(fleet, /--workspace|fabric on|--live|sudo|ssh /);
+  assert.match(smoke, /NoNewPrivs/);
+  assert.match(smoke, /findmnt .*GITHUB_WORKSPACE/);
+  assert.match(smoke, /persist-credentials: false/);
+  assert.match(smoke, /run: npm test/);
+  assert.match(smoke, /if: matrix\.arch == 'arm'\n +run: \|\n +go -C native\/span test -race \.\/\.\.\.\n +go -C native\/bazel test -race \.\/\.\.\.\n/);
+  assert.doesNotMatch(smoke, /--workspace|fabric on|--live|sudo|ssh /);
   assert.deepEqual([...workflow.matchAll(/^    needs: .*mac-helper.*$/gm)].map(match => match[0].trim()),
     ["needs: [kernel, mac-helper, linux-helpers, image]"]);
 });

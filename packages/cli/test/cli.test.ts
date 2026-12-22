@@ -486,7 +486,6 @@ test("fabric run --input refuses a Span, a mount over its directory, a bad name 
     for (const [args, message] of [
       [["--distributed", "--no-project", "--input", file, "--", "true"], /--input reaches one guest\. Remove --distributed or --span/],
       [["--span", "--input", file, "--", "pnpm", "test"], /--input reaches one guest/],
-      [["--auto", "--input", file, "true"], /Use explicit placement with --mount, --input, --deadline or direct networking/],
       [["--preset", "fleet", "--no-project", "--mount", "data:/fabric/inputs/extra", "--input", file, "--", "true"], /--input already occupies \/fabric\/inputs/],
       [["--preset", "fleet", "--no-project", "--mount", "data:/fabric", "--input", file, "--", "true"], /--input already occupies \/fabric\/inputs/],
       [["--no-project", "--input", `bad name=${file}`, "--", "true"], /--input cannot name a guest file "bad name"/],

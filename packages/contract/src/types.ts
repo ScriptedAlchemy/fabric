@@ -1,5 +1,5 @@
 import type { JobTransfer } from "./transfer.ts";
-import type { GuestRoot, GuestRootOffer } from "./guest-root.ts";
+import type { GuestRootOffer, JobRoot } from "./guest-root.ts";
 
 export declare const brand: unique symbol;
 
@@ -106,7 +106,7 @@ export interface GuestJob extends JobCommon {
   readonly cwd?: string;
   readonly user?: string | number;
   readonly mounts?: readonly Mount[];
-  readonly root?: GuestRoot;
+  readonly root?: JobRoot;
   readonly workspaceEdits?: readonly { readonly path: string; readonly base64: string }[];
   readonly workspaceChanges?: readonly string[];
   /** Mounts a writable overlay over the job's one read-only /workspace export. Its writes stay on the VM's work disk. */
@@ -197,8 +197,8 @@ export interface GuestReceipt extends ReceiptCommon {
   /** Present when the provider rule preferred native-vm and ran the job in Wasm instead. */
   readonly fallback?: { readonly from: "native-vm"; readonly why: string };
   /**
-   * Present when a native VM guest ran in a root filesystem built from an archive. `sha256` is the
-   * archive's. A miss built the root image for this run and says how long that took.
+   * Present when a native VM guest ran in a root filesystem built from an archive or a registry image. `sha256` is
+   * the archive's or the digest that named the image. A miss built the root image for this run and says how long that took.
    */
   readonly root?: { readonly image?: ContainerImageReceipt } & (
     | { readonly sha256: Sha256; readonly cache: "hit" }
@@ -292,7 +292,10 @@ export type JobEvent = CloseUnion<
 /** The events a provider sends as JSON. Output travels as raw bytes beside them. */
 export type JobStatusEvent = Exclude<JobEvent, { readonly type: "output" }>;
 
-/** The Docker image a root came from. `identity` is the image ID, and `platform` the one its filesystem was exported for. */
+/**
+ * The container image a root came from. `identity` is Docker's image ID, or the digest that named an image its provider
+ * fetched. `platform` is the one its filesystem is for.
+ */
 export interface ContainerImageReceipt {
   readonly reference: string;
   readonly identity: `sha256:${string}`;

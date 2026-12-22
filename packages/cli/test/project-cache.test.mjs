@@ -46,13 +46,6 @@ test("tool caches are opt-in and leave the default prepare environment unchanged
   assert.deepEqual(await readdir(cwd), ["fabric.ts", "package.json", "pnpm-lock.yaml"]);
 });
 
-test("project placement accepts auto", async t => {
-  const { project } = await fixture(t);
-  const cwd = await project("app");
-  await writeFile(join(cwd, "fabric.ts"), 'export const project = { placement: "auto" } as const;');
-  assert.deepEqual(await projectConfig(cwd), { placement: "auto" });
-});
-
 test("cache paths stay under the project, separate platforms and survive lockfile edits", async t => {
   const { project } = await fixture(t);
   const cwd = await project("core");
