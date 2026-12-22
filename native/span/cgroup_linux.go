@@ -50,10 +50,20 @@ func newCgroups() *cgroups {
 	if os.Mkdir(base, 0o755) != nil {
 		return nil
 	}
+	// The kernel refuses this where the parent itself has processes, except at the top. Jobs then run without limits.
+	delegateLimits(filepath.Dir(base))
+	delegateLimits(base)
 	c := &cgroups{base: base, roots: map[string]*rootGroup{}, remove: syscall.Rmdir,
 		stop: make(chan struct{}), done: make(chan struct{})}
 	go c.reap()
 	return c
+}
+
+// delegateLimits lets the cgroups inside dir limit memory and processes. A guest kernel may lack either controller.
+func delegateLimits(dir string) {
+	for _, controller := range []string{"+memory", "+pids"} {
+		os.WriteFile(filepath.Join(dir, "cgroup.subtree_control"), []byte(controller), 0)
+	}
 }
 
 // root returns the cgroup of a root, made on first use. The caller holds c.mu.
@@ -75,6 +85,9 @@ func (c *cgroups) place(root string) (string, error) {
 	g, err := c.root(root)
 	if err != nil {
 		return "", err
+	}
+	if len(g.placed) == 0 {
+		delegateLimits(g.dir)
 	}
 	c.next++
 	dir := filepath.Join(g.dir, "p"+strconv.Itoa(c.next))
