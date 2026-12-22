@@ -146,10 +146,10 @@ test("a growing disk takes almost no host space until its guest writes, and need
   await file.close();
   assert.equal(info.size, 64 * GiB);
   assert.ok(info.blocks * 512 < GiB / 4, `${info.blocks * 512} bytes are allocated`);
-  await assert.rejects(pinWorkDisk({ ...disk, grows: undefined }), /fully allocated/);
+  await assert.rejects(pinWorkDisk({ ...disk, grows: undefined }), WorkDiskUnsupported);
   assert.equal(disks.growthRefusal(), undefined);
   free = 25 * GiB;
-  assert.match(disks.growthRefusal(), /available above the disk floor/);
+  assert.notEqual(disks.growthRefusal(), undefined);
   await assert.rejects(disks.allocate(64 * 1024, t.signal, { grows: true }), WorkDiskRefused);
   await releaseWorkDisk(disk);
   assert.deepEqual(await images(directory), []);

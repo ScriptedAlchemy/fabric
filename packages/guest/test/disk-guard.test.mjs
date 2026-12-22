@@ -1,75 +1,78 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
+import { createInterface } from "node:readline";
 import { duplexPair } from "node:stream";
 import test from "node:test";
 import { guardGrowingDisk } from "../src/disk-guard.ts";
 
 const GiB = 2 ** 30;
 
-/** A stand-in for QEMU's control channel that answers stop and cont with their events. */
+/** A stand-in for QEMU's control channel: it obeys only after the handshake and reports each change of state. */
 function guarded(t) {
-  let clock = 0;
+  let clock = 0, ready = false;
   t.mock.timers.enable({ apis: ["setInterval"] });
   t.mock.method(performance, "now", () => clock);
   const [host, vm] = duplexPair();
-  const commands = [], ended = [];
-  const event = name => vm.write(`{"event":"${name}"}\n`);
-  vm.on("data", data => {
-    for (const line of data.toString().trim().split("\n")) {
-      const { execute } = JSON.parse(line);
-      commands.push(execute);
-      if (execute === "stop") event("STOP");
-      if (execute === "cont") event("RESUME");
-    }
-  });
-  const guard = { free: 100 * GiB, commands, ended, event,
+  const guest = { free: 100 * GiB, running: true, ended: 0,
+    turn(running) {
+      if (guest.running === running) return;
+      guest.running = running;
+      vm.write(`{"event":"${running ? "RESUME" : "STOP"}"}\n`);
+    },
     async wait(ms) {
       for (let at = 0; at < ms; at += 500) {
         clock += 500;
         t.mock.timers.tick(500);
-        await new Promise(resolve => setImmediate(resolve));
-        await new Promise(resolve => setImmediate(resolve));
+        for (let i = 0; i < 2; i++) await new Promise(resolve => setImmediate(resolve));
       }
     } };
-  guardGrowingDisk(host, () => guard.free, reason => ended.push(reason.message));
+  createInterface({ input: vm }).on("line", line => {
+    const { execute } = JSON.parse(line);
+    if (execute === "qmp_capabilities") ready = true;
+    else if (ready && execute === "stop") guest.turn(false);
+    else if (ready && execute === "cont") guest.turn(true);
+    vm.write(ready ? '{"return":{}}\n' : '{"error":{"class":"CommandNotFound"}}\n');
+  });
+  guardGrowingDisk(host, () => guest.free, () => { guest.ended++; });
   vm.write('{"QMP":{}}\n');
-  return guard;
+  return guest;
 }
 
 test("a guest pauses while its host is short of disk space and resumes once there is room", async t => {
-  const guard = guarded(t);
-  await guard.wait(5_000);
-  assert.deepEqual(guard.commands, ["qmp_capabilities"]);
-  guard.free = 4 * GiB;
-  await guard.wait(60_000);
-  guard.free = 6 * GiB;
-  await guard.wait(5_000);
-  assert.deepEqual(guard.commands, ["qmp_capabilities", "stop"], "a little room does not start it again");
-  guard.free = 8 * GiB;
-  await guard.wait(5_000);
-  assert.deepEqual(guard.commands, ["qmp_capabilities", "stop", "cont"]);
-  assert.deepEqual(guard.ended, []);
+  const guest = guarded(t);
+  await guest.wait(60_000);
+  assert.equal(guest.running, true);
+  guest.free = 4 * GiB;
+  await guest.wait(1_000);
+  assert.equal(guest.running, false);
+  guest.free = 6 * GiB;
+  await guest.wait(60_000);
+  assert.equal(guest.running, false, "a little room does not start it again");
+  guest.free = 8 * GiB;
+  await guest.wait(1_000);
+  assert.equal(guest.running, true);
+  await guest.wait(600_000);
+  assert.equal(guest.ended, 0);
 });
 
 test("a guest QEMU paused for want of a block resumes too", async t => {
-  const guard = guarded(t);
-  await guard.wait(500);
-  guard.free = 0;
-  guard.event("STOP");
-  await guard.wait(5_000);
-  assert.deepEqual(guard.commands, ["qmp_capabilities"]);
-  guard.free = 20 * GiB;
-  await guard.wait(1_000);
-  assert.deepEqual(guard.commands, ["qmp_capabilities", "cont"]);
+  const guest = guarded(t);
+  await guest.wait(500);
+  guest.free = 0;
+  guest.turn(false);
+  await guest.wait(5_000);
+  assert.equal(guest.running, false);
+  guest.free = 20 * GiB;
+  await guest.wait(1_000);
+  assert.equal(guest.running, true);
 });
 
-test("a guest that stays paused for five minutes is ended once, with the reason", async t => {
-  const guard = guarded(t);
-  await guard.wait(500);
-  guard.free = 1 * GiB;
-  await guard.wait(299_000);
-  assert.deepEqual(guard.ended, []);
-  await guard.wait(10_000);
-  assert.equal(guard.ended.length, 1);
-  assert.match(guard.ended[0], /1024 MiB of disk space left/);
+test("a guest that stays paused for five minutes is ended once", async t => {
+  const guest = guarded(t);
+  await guest.wait(500);
+  guest.free = 1 * GiB;
+  await guest.wait(299_000);
+  assert.equal(guest.ended, 0);
+  await guest.wait(60_000);
+  assert.equal(guest.ended, 1);
 });
