@@ -187,3 +187,12 @@ test("a fleet admission turn judges a refusing provider unfit for native work on
   for (const fields of Object.values(native)) assert.deepEqual(await judge(fields), { [id(blocked)]: false, [id(peer)]: true });
   for (const fields of Object.values(wasm)) assert.deepEqual(await judge(fields), { [id(blocked)]: true, [id(peer)]: true });
 });
+
+test("only the provider decides whether a Span member's cores fit", () => {
+  const busy = healthy();
+  busy.offer.freeCores = 1;
+  const wide = pinned(busy, { cpus: 4 });
+  assert.equal(placeFleetJob(wide, [busy]), undefined);
+  assert.equal(placeFleetJob({ ...wide, spanMember: true }, [busy])?.cpus, 4);
+  assert.equal(placeFleetJob({ ...wide, spanMember: true, memoryMiB: busy.offer.freeMemoryMiB + 1 }, [busy]), undefined);
+});

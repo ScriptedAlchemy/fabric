@@ -422,7 +422,7 @@ export function parseOffer(value: unknown): ParseResult<Offer> {
   if (!data.ok) return data;
   const record = recordAt(data.value, path);
   if (!record.ok) return record;
-  const unexpected = onlyFields(record.value, ["provider", "freeCores", "freeSlots", "freeMemoryMiB", "freeGuestBudgetMiB", "hostCpuPercent", "at", "roots"], path);
+  const unexpected = onlyFields(record.value, ["provider", "freeCores", "freeSlots", "freeMemoryMiB", "freeGuestBudgetMiB", "hostCpuPercent", "hostAvailableMiB", "at", "roots"], path);
   if (unexpected) return unexpected;
   const provider = requiredAt(record.value, "provider", path, providerIdAt);
   if (!provider.ok) return provider;
@@ -440,6 +440,10 @@ export function parseOffer(value: unknown): ParseResult<Offer> {
     ? numberAt(record.value.hostCpuPercent, child(path, "hostCpuPercent"), { integer: true, minimum: 0, maximum: 100 })
     : ok(undefined);
   if (!cpu.ok) return cpu;
+  const available = Object.hasOwn(record.value, "hostAvailableMiB")
+    ? numberAt(record.value.hostAvailableMiB, child(path, "hostAvailableMiB"), { integer: true, minimum: 0 })
+    : ok(undefined);
+  if (!available.ok) return available;
   const roots = Object.hasOwn(record.value, "roots") ? guestRootOfferAt(record.value.roots, child(path, "roots")) : ok(undefined);
   if (!roots.ok) return roots;
   return ok({
@@ -450,6 +454,7 @@ export function parseOffer(value: unknown): ParseResult<Offer> {
     freeMemoryMiB: values.freeMemoryMiB!,
     freeGuestBudgetMiB: budget.value,
     ...(cpu.value !== undefined && { hostCpuPercent: cpu.value }),
+    ...(available.value !== undefined && { hostAvailableMiB: available.value }),
     at: at.value,
   });
 }

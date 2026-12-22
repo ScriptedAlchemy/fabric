@@ -25,7 +25,7 @@ export function machineStatus(view: ProviderView) {
     ...(c.nativeAdmissionRefusal && { nativeAdmissionRefusal: c.nativeAdmissionRefusal }),
     ...(c.directNetworking === true && { directNetworking: true }),
     ...(c.nativeNetworkRefusal && { nativeNetworkRefusal: c.nativeNetworkRefusal }),
-    hostCpuPercent: offer.hostCpuPercent, cores: c.limits.cores, freeCores: offer.freeCores, slots: c.limits.capacitySlots, freeSlots: offer.freeSlots,
+    hostCpuPercent: offer.hostCpuPercent, hostAvailableMiB: offer.hostAvailableMiB, cores: c.limits.cores, freeCores: offer.freeCores, slots: c.limits.capacitySlots, freeSlots: offer.freeSlots,
     freeMemoryMiB: offer.freeMemoryMiB, freeGuestBudgetMiB: offer.freeGuestBudgetMiB,
     maxGuestMemoryMiB: c.limits.maxGuestMemoryMiB, maxSeconds: c.limits.maxSeconds, sampledAt: offer.at,
   };
