@@ -73,7 +73,9 @@ test("a linux/amd64 span loads only the AMD64 agent and refuses a remote built w
   const requests = serveAssets(t);
   const { openSpan } = await expose("amd64");
   await assert.rejects(openSpan({ home: await emptyHome(t), root: "/missing.tar", platform: "linux/amd64" }), /No running Fabric provider/);
-  assert.deepEqual(requests, ["/span/manifest.json", "/span/linux-amd64/span-stub", "/span/linux-amd64/span-start", "/span/linux-amd64/fabric-span"]);
+  // On Linux ARM64 a span with a root also asks whether this host can send it over RoCEv2.
+  assert.deepEqual(requests.filter(path => path.startsWith("/span/")),
+    ["/span/manifest.json", "/span/linux-amd64/span-stub", "/span/linux-amd64/span-start", "/span/linux-amd64/fabric-span"]);
 });
 
 test("a remote without an AMD64 agent refuses a linux/amd64 span by name", async t => {
