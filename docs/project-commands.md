@@ -101,6 +101,26 @@ export const project = {
 
 Fabric reads `export const project` without running the module or loading its imports. Write literal values directly in the object. Computed keys, variables, spreads, repeated keys and unknown settings are refused. You can use `as const` or `satisfies`. No build or package install is needed. To migrate an existing settings object, put `export const project =` before it in `fabric.ts` and remove the old settings file. Fabric reads only `fabric.ts` for these defaults.
 
+### Install tools with a setup script
+
+Name a script to install what the project needs on top of a plain root. It needs no Docker build.
+
+```ts
+export const project = {
+  setup: { script: "ci/setup.sh", files: ["package-lock.json", "packages/*/package.json"] },
+};
+```
+
+The script runs as root in a guest of its own the first time, with network access. Later commands start on what it changed. It runs again only when the root, the script or a file that `files` matches changes. Every other result stays as it was, so switching back costs nothing.
+
+- The script must be executable. It sees only itself and the files that `files` names, in `/fabric/setup`, not the rest of the project. A pattern that matches nothing is refused.
+- Install outside `/workspace`, `/tmp` and `/run`. For Node packages, for example, run `npm ci` and move `node_modules` to `/opt/project`.
+- Write variables for later commands, such as `NODE_PATH=/opt/project/node_modules`, to `/etc/environment`.
+- A failed script ends the run with exit 125 and shows its output. The next run tries again.
+- The command itself has no network unless you pass `--network direct`.
+
+A setup needs a [live Span](environments.md#run-many-jobs-in-standing-guests) created with `--network direct`. Without one the run is refused. `--no-profile` runs without the setup. Each machine makes and keeps its own result for as long as the Span's guest lives, at most eight hours.
+
 The image and size apply automatically. Explicit command flags win. Run the preparation command with `fabric prepare` or [`fabric dev --prepare`](environments.md#choose-a-development-image). The file cannot enable outbound networking. A [published task](remote-tasks.md) in the same file declares its own requirements.
 
 Pass `--placement project` to select providers from the file. Choose one of these values for `placement`.

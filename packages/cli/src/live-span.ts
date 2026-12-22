@@ -17,6 +17,8 @@ import type { GuestIo } from "./local.ts";
 import { jobCommandLine, launchScript, startedFile } from "./live-launcher.ts";
 import type { LiveBind } from "./live-launcher.ts";
 import { contains } from "./project.ts";
+import { stageSetup } from "./project-setup.ts";
+import type { ProjectSetup } from "./project-setup.ts";
 import { copiedCommand, copyArchiveAt, copyOutputsAt, gitTrust } from "./project-copy.ts";
 import type { ProjectCopy } from "./project-copy.ts";
 import type { ProjectGitDirectory } from "./project-git.ts";
@@ -199,8 +201,8 @@ export async function liveJobDirectory(span: LiveSpan, job: string) {
  * Run one job in the live Span, as runFleet runs one in a guest of its own. Undefined when the Span ended or could not
  * place the job before its command started, so that the caller can boot a guest instead.
  */
-export async function runLive(span: LiveSpan, directory: string, requested: RequestedGuest, io: GuestIo, { target, projectGit, copy, inputs, job }: {
-  target: string | undefined; projectGit: readonly ProjectGitDirectory[]; copy?: Promise<ProjectCopy>; inputs?: StagedInputs;
+export async function runLive(span: LiveSpan, directory: string, requested: RequestedGuest, io: GuestIo, { target, projectGit, copy, inputs, setup, job }: {
+  target: string | undefined; projectGit: readonly ProjectGitDirectory[]; copy?: Promise<ProjectCopy>; inputs?: StagedInputs; setup?: ProjectSetup;
   job: Pick<JobContext, "id" | "update" | "exited">;
 }): Promise<number | undefined> {
   const { signal, stdout, stderr, report } = io;
@@ -227,9 +229,13 @@ export async function runLive(span: LiveSpan, directory: string, requested: Requ
     if (staged.outputs.length) binds.push(bind(staged.outputsDirectory, copyOutputsAt, "rw"));
   }
   if (inputs) binds.push(bind(inputs.directory, jobInputsAt));
+  const guest = `/workspace/${job.id}`;
+  if (setup) await stageSetup(setup, join(directory, "setup"));
   await Promise.all([
     writeFile(join(directory, "launch"), launchScript, { mode: 0o600 }),
-    writeFile(join(directory, "command"), jobCommandLine(command, { cwd, env, ...defaultSize, ...requested.size, binds, disk: staged && "/workspace" }), { mode: 0o600 }),
+    writeFile(join(directory, "command"), jobCommandLine(command, { cwd, env, ...defaultSize, ...requested.size, binds, disk: staged && "/workspace",
+      isolated: span.record.network === "direct" && network === "isolated",
+      ...(setup && { setup: { directory: `${guest}/setup`, base: span.root, script: setup.script, files: setup.files } }) }), { mode: 0o600 }),
   ]);
 
   const deadline = new AbortController(), settled = new AbortController();
@@ -253,12 +259,11 @@ export async function runLive(span: LiveSpan, directory: string, requested: Requ
   })();
   const sink = (write: GuestIo["stdout"]) => new Writable({ write(chunk, _, done) { Promise.resolve(write(chunk)).then(() => done(), done); } });
   let receipt: unknown;
-  const guest = `/workspace/${job.id}`;
   const pin = target && span.members[0] !== span.origin ? `FABRIC_SPAN_TARGET=${span.members[0]!.name}` : "FABRIC_SPAN=remote";
   const alone = span.members[0]!.id === span.origin.id;
   try {
     const status = await requestEnvironment(span.path, span.record.id, "exec", AbortSignal.any([signal, deadline.signal]),
-      ["/bin/sh", "-c", 'export "$1"; shift; exec /bin/sh "$@"', "fabric", pin, `${guest}/launch`, guest, alone ? "" : span.origin.bootId, span.record.network === "direct" ? network : "same"],
+      ["/bin/sh", "-c", 'export "$1"; shift; exec /bin/sh "$@"', "fabric", pin, `${guest}/launch`, guest, alone ? "" : span.origin.bootId],
       undefined, sink(stdout), sink(stderr), { id: job.id, signal, output() {}, exited() {},
         update(fields) { if (fields.receipt !== undefined) receipt = fields.receipt; else if (fields.problem) job.update({ problem: fields.problem }); } });
     settled.abort();

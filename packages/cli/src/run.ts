@@ -30,6 +30,7 @@ import { parseOutputs } from "./frozen-check.ts";
 import { projectDirectory } from "./project.ts";
 import { checkProjectGitPlacement, projectGitDirectories, projectGitEnv } from "./project-git.ts";
 import type { ProjectGitDirectory } from "./project-git.ts";
+import type { ProjectSetup } from "./project-setup.ts";
 import { projectConfig, resolveProjectProfile } from "./project-profile.ts";
 import { requirements } from "./requirements.ts";
 import { duration, guestAdmissionMs, parseNetworkOption, recordDescriptor, reportDescriptor, UsageError } from "./usage.ts";
@@ -278,6 +279,7 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
   let projectReason: string | undefined;
   let projectAuto = false;
   let projectCache = false;
+  let setup: ProjectSetup | undefined;
   let members: string[] | undefined;
   let memberNames: string[] | undefined;
   let projectGit: ProjectGitDirectory[] | undefined;
@@ -291,6 +293,7 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
       ? await resolveProjectProfile(directory, original, action, explicitRuntime) : undefined;
     const config = profile ?? (options.profile ? await projectConfig(directory) : undefined);
     projectCache = config?.cache === true;
+    if (config?.setup && action === "run") setup = await (await import("./project-setup.ts")).findSetup(directory, config.setup);
     if (profile) {
       if (options.architecture && !explicitRuntime && !profile.image) throw new UsageError(platformNeedsRuntime);
       if (profile.image) options = { ...options, image: profile.image };
@@ -387,6 +390,7 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
   if (options.useProjectPlacement) reason += " Using placement from fabric.ts.";
   if (needs) reason += ` Requires ${needs.terms.join(", ")}.`;
   if (projectReason) reason += " " + projectReason;
+  if (setup) reason += ` The command starts on the result of ${setup.script}, which runs once for its contents and ${setup.files.length} named files.`;
   const mode = options.distributed ? "span" : options.preset;
   const placement = options.target ?? mode;
   const gitMounts = projectGit ?? [];
@@ -399,7 +403,7 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
   if (options.outputs.length && access !== "copy") throw new UsageError("--output needs a project copy, which only a single fleet guest uses.");
   if (access === "copy") reason += " The guest runs on a copy of the project on its own disk and its writes are discarded.";
   const spec = { program, placement, reason, workload, mode, network: options.network, requested: options.request.size } as const;
-  return { options, spec, members, memberNames, gitMounts, access, projectCache, primaryOnly, rootBytes, rootDeadline } as const;
+  return { options, spec, members, memberNames, gitMounts, access, projectCache, primaryOnly, rootBytes, rootDeadline, setup } as const;
 }
 
 type PlannedRun = Awaited<ReturnType<typeof planRun>>;
@@ -485,6 +489,9 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   const previous = options.span ? vitestHistory(store.list(), workload) : undefined;
   let selected: Submission;
   const live = mode === "fleet" && action === "run" ? await liveSpanFor(plan, fabricHome(), cancelled) : undefined;
+  if (plan.setup && !live) {
+    throw new UsageError("The setup in fabric.ts runs in a live Span, and none can take this run now. Create one with fabric env create NAME --jobs, or pass --no-profile to run without the setup. A Span that was down is starting, so try again in a minute.");
+  }
   if (!live && sources.length > 1 && mode === "fleet") {
     const { selectSubmission, typicalExecMs } = await import("./fleet-selection.ts");
     const execMs = options.target || primaryOnly || options.stdin ? undefined : typicalExecMs(store.list(), workload);
@@ -596,7 +603,7 @@ export function recordReceipt(job: Pick<JobContext, "update">, receipt: Receipt,
   }
 }
 
-async function execute({ options, access, members, gitMounts, rootDeadline }: PlannedRun, job: JobContext, reports: ReturnType<typeof runReporter>,
+async function execute({ options, access, members, gitMounts, rootDeadline, setup }: PlannedRun, job: JobContext, reports: ReturnType<typeof runReporter>,
   { selected, cacheEnv, previous, live }: {
     selected: Submission;
     live: LiveSpan | undefined;
@@ -691,7 +698,8 @@ async function execute({ options, access, members, gitMounts, rootDeadline }: Pl
         ...(staged && { inputs: staged }) });
       const start = async (copy?: Promise<ProjectCopy>) => {
         const status = live && folder ? await (await import("./live-span.ts")).runLive(live, folder.directory, requested, io,
-          { target: options.target, projectGit: gitMounts, job, ...(copy && { copy }), ...(staged && { inputs: staged }) }) : undefined;
+          { target: options.target, projectGit: gitMounts, job, ...(copy && { copy }), ...(staged && { inputs: staged }), ...(setup && { setup }) }) : undefined;
+        if (setup && status === undefined) throw new Error("The live Span ended before the command started. Nothing ran. Run it again to use the next one.");
         // The live Span ended before it started the command. The job gets a guest of its own.
         return status ?? await fleet(copy);
       };

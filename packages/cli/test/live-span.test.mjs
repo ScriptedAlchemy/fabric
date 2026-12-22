@@ -85,7 +85,7 @@ test("concurrent jobs share the live Span and keep their output, exit codes and 
   const f = await liveSpan(t, async (command, args, io) => {
     assert.equal(command, "/bin/sh");
     assert.equal(io.background, true);
-    const id = args.at(-3).slice("/workspace/".length), folder = join(f.workspace, id);
+    const id = args.at(-2).slice("/workspace/".length), folder = join(f.workspace, id);
     assert.match(await readFile(join(folder, "command"), "utf8"), /'echo'/);
     const provider = members[++running];
     await writeFile(join(folder, "started"), provider.bootId);
@@ -124,7 +124,7 @@ test("concurrent jobs share the live Span and keep their output, exit codes and 
 test("a timeout kills the job, a lost machine ends its job as lost, and a lost Span leaves the outcome unknown", { skip: unixSocketUnavailable }, async t => {
   let killed = false;
   const f = await liveSpan(t, async (_command, args, io) => {
-    const id = args.at(-3).slice("/workspace/".length);
+    const id = args.at(-2).slice("/workspace/".length);
     if (id.startsWith("7")) return { exitCode: 125, signal: null, processes: [] };
     await writeFile(join(f.workspace, id, "started"), members[1].bootId);
     if (id.startsWith("5")) return { exitCode: 137, signal: null, processes: [{ provider: members[1], exit: { error: "Span member one: session closed" }, userMs: null, systemMs: null, maxRssKiB: null }] };
@@ -191,7 +191,7 @@ test("a failed start is tried again after 20 seconds, doubling to ten minutes", 
 test("a live Span of another build or one that was retired takes no more jobs, and ends after its last one", { skip: unixSocketUnavailable }, async t => {
   const release = Promise.withResolvers(), begun = Promise.withResolvers();
   const f = await liveSpan(t, async (_command, args) => {
-    await writeFile(join(f.workspace, args.at(-3).slice("/workspace/".length), "started"), members[1].bootId);
+    await writeFile(join(f.workspace, args.at(-2).slice("/workspace/".length), "started"), members[1].bootId);
     begun.resolve();
     await release.promise;
     return { exitCode: 0, signal: null, processes: [{ provider: members[1], exit: { status: 0 }, userMs: 1, systemMs: 1, maxRssKiB: 1 }] };

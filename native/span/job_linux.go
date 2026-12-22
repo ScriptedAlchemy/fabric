@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -23,7 +24,7 @@ import (
 // path exists on all of them and names no private storage.
 const jobPath = "/usr/local/bin/fabric-job"
 
-const jobUsage = `usage: fabric-job --memory-mib N [--cpus N] [--pids N] [--user USER] [--bind SRC:DST[:ro]]... [--disk DIR]... [--cwd DIR]
+const jobUsage = `usage: fabric-job --memory-mib N [--cpus N] [--pids N] [--user USER] [--bind SRC:DST[:ro]]... [--disk DIR]... [--cwd DIR] [--isolated]
                   [--layers DIR --base ID --project DIR --setup SCRIPT [--setup-file FILE]...] -- COMMAND [ARG ...]
 
 Runs COMMAND apart from the other jobs in this guest. It gets its own processes, IPC and network ports and a private
@@ -40,6 +41,7 @@ range of user IDs: its root has no power outside the job.
   --disk DIR           an empty directory of USER at DIR, directly on the work disk; repeatable. /tmp and /var/tmp are
                        like that already. The rest of the job's root is an overlay
   --cwd DIR            where COMMAND starts; default the home directory
+  --isolated           give COMMAND only its own loopback, also in a guest with a network
 
 A project's setup runs once, as root in a job of its own, and COMMAND starts on the image with what the setup changed.
   --setup SCRIPT       an executable of the project; it sees only itself and the files below, in /fabric/setup, and the network
@@ -62,6 +64,7 @@ type jobSpec struct {
 	Binds     []jobBind `json:"binds,omitempty"`
 	Disks     []string  `json:"disks,omitempty"`
 	Cwd       string    `json:"cwd,omitempty"`
+	Isolated  bool      `json:"isolated,omitempty"`
 	Command   []string  `json:"command"`
 	Layer     layerSpec `json:"layer,omitzero"`
 	// Setup marks the job that makes a layer. Tree is the unpacked layer a job starts from.
@@ -80,6 +83,7 @@ func parseJob(args []string) (jobSpec, error) {
 	flags.IntVar(&spec.Pids, "pids", 8192, "")
 	flags.StringVar(&spec.User, "user", "runner", "")
 	flags.StringVar(&spec.Cwd, "cwd", "", "")
+	flags.BoolVar(&spec.Isolated, "isolated", false, "")
 	flags.StringVar(&spec.Layer.Store, "layers", "", "")
 	flags.StringVar(&spec.Layer.Base, "base", "", "")
 	flags.StringVar(&spec.Layer.Project, "project", "", "")
@@ -228,11 +232,13 @@ func jobKeeper(spec jobSpec) int {
 	}
 	reapJobs(jobs)
 	runtime.LockOSThread() // The network, and Pdeathsig below, belong to the thread that starts the child.
-	if err := enterJobNetwork(); err != nil {
-		return jobFailed(fmt.Errorf("give the job a network: %w", err))
-	}
+	// A setup downloads what an isolated job then uses, so the network it runs on is not always the job's.
+	online := sync.OnceValue(enterJobNetwork)
 	if spec.Layer.Script != "" {
 		tree, used, err := useLayer(spec.Layer, filepath.Join(localScratch, "fabric-layers"), func(files []setupFile, output io.Writer) (string, func(), error) {
+			if err := online(); err != nil {
+				return "", nil, fmt.Errorf("give the setup a network: %w", err)
+			}
 			return runSetup(jobs, spec, files, output)
 		})
 		if err != nil {
@@ -240,6 +246,13 @@ func jobKeeper(spec jobSpec) int {
 		}
 		defer used.Close()
 		spec.Tree = tree
+	}
+	network := online
+	if spec.Isolated {
+		network = enterLoopback
+	}
+	if err := network(); err != nil {
+		return jobFailed(fmt.Errorf("give the job a network: %w", err))
 	}
 	dir, ids, lock, err := newJobDir(jobs)
 	if err != nil {

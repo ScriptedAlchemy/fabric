@@ -1,6 +1,6 @@
 import { setTimeout } from "node:timers/promises";
 import { evaluateGuest, placeFleetJob } from "@fabric/client/provider-pool";
-import type { GuestRoot, ProviderView, ReadyProviderView } from "@fabric/contract";
+import type { GuestArchitecture, GuestRoot, ProviderView, ReadyProviderView } from "@fabric/contract";
 import { nativeVmMinimumMiB } from "@fabric/contract/membership";
 import { errorMessage } from "@fabric/contract/wire";
 import type { EnvironmentConfig } from "./environment-store.ts";
@@ -8,7 +8,8 @@ import { matchesRequirements, requirements } from "./requirements.ts";
 import { runsNativeSpan } from "./placement.ts";
 import { namedReadyProvider } from "./provider-names.ts";
 
-type Environment = EnvironmentConfig & { name: string };
+/** With `architecture`, the instruction set its root's programs need. A native Span runs ARM64 guests otherwise. */
+type Environment = EnvironmentConfig & { name: string; architecture?: GuestArchitecture | undefined };
 
 /** A paused provider lists the backends it will offer again beside the reason. */
 function offeredBackends({ capabilities: { backends, unavailable }, offer }: ReadyProviderView): readonly { kind: string }[] {
@@ -23,7 +24,8 @@ export const jobsOriginSize = { cpus: 2, memoryMiB: 1024 };
 function guestRequest(record: Environment, views: readonly ProviderView[], root?: GuestRoot) {
   const backend = record.image || record.root ? "native-vm" : record.backend;
   const needs = record.requires && requirements(record.requires);
-  const job = { where: { kind: "any" as const }, backend, cpus: record.cpus, memoryMiB: record.memoryMiB, network: record.network, root };
+  const job = { where: { kind: "any" as const }, backend, cpus: record.cpus, memoryMiB: record.memoryMiB, network: record.network, root,
+    ...(record.architecture && { architecture: record.architecture }) };
   const ready = views.filter(view => view.state === "ready");
   const span = record.placement === "span";
   const names = span ? record.members ?? [] : [];
@@ -39,11 +41,11 @@ function guestRequest(record: Environment, views: readonly ProviderView[], root?
     const { capabilities, offer } = view;
     const offered = { ...capabilities, backends: offeredBackends(view) };
     if (needs && !matchesRequirements(needs, offered)) return;
-    const native = runsNativeSpan(offered);
+    const native = runsNativeSpan(offered, record.architecture);
     const memoryMiB = request.memoryMiB ?? Math.min(2048, capabilities.limits.maxGuestMemoryMiB);
     if (backend === "native-vm" && (!native || memoryMiB < nativeVmMinimumMiB || ((record.image || record.root) && !offer.roots))) return;
     if (backend !== "wasm" && native && memoryMiB >= nativeVmMinimumMiB && capabilities.nativeAdmissionRefusal) return;
-    // Span uses Wasm on hosts where its ARM64 native agent cannot run.
+    // Span uses Wasm on hosts that cannot run its native guest.
     const portable = <T extends { kind: string }>(backends: readonly T[]) => backends.filter(backend => backend.kind !== "native-vm");
     return native ? view : { ...view, capabilities: { ...capabilities,
       backends: portable(capabilities.backends), unavailable: portable(capabilities.unavailable) } };

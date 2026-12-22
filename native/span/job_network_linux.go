@@ -271,6 +271,19 @@ func (s routeSocket) connectJob(netns int) (netip.Addr, error) {
 	return netip.Addr{}, fmt.Errorf("this guest already runs %d jobs with a network", count)
 }
 
+// enterLoopback moves the calling thread to a network that has nothing but its own loopback.
+func enterLoopback() error {
+	if err := syscall.Unshare(syscall.CLONE_NEWNET); err != nil {
+		return err
+	}
+	inside, err := openRouteSocket()
+	if err != nil {
+		return err
+	}
+	defer inside.close()
+	return inside.up(1)
+}
+
 // enterJobNetwork moves the calling thread, which must be locked, into a new network namespace for the job. What that
 // thread starts is in there too.
 func enterJobNetwork() error {
