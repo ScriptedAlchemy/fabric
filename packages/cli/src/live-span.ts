@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Writable } from "node:stream";
 import { decodeJsonText, jobInputsAt, parseReceipt } from "@fabric/contract";
 import type { GuestArchitecture, GuestNetwork, GuestReceipt, ProviderId, ReadyProviderView, Sha256 } from "@fabric/contract";
-import { errorMessage } from "@fabric/contract/wire";
+import { errorMessage, field } from "@fabric/contract/wire";
 import { privateRead, privateWrite } from "@fabric/provider/provider-identity";
 import { active, EnvironmentOutcomeUnknown, EnvironmentRefused, EnvironmentUnavailable, requestEnvironment } from "./environment-session.ts";
 import { mainModule, version } from "./build-dir.ts";
@@ -194,7 +194,11 @@ export async function findLiveSpan(home: string, job: LiveRequest, signal: Abort
 export async function liveJobDirectory(span: LiveSpan, job: string) {
   const directory = join(span.directory, job);
   await mkdir(directory, { mode: 0o700 });
-  return { directory, discard: () => removeTree(directory) };
+  return { directory, async discard() {
+    for (const file of ["launch", "command", startedFile, `${startedFile}.new`]) await rm(join(directory, file), { force: true });
+    // A copy or input whose export could not be confirmed withdrawn is still in here. Its run has named the path.
+    await rmdir(directory).catch(error => { if (field(error, "code") !== "ENOTEMPTY") throw error; });
+  } };
 }
 
 /**
@@ -269,15 +273,16 @@ export async function runLive(span: LiveSpan, directory: string, requested: Requ
     const finished = performance.now();
     // A short job can end before the wait above sees its file.
     const bootId = await readStarted();
-    // The launcher writes it before it starts the command.
-    if (bootId === undefined) return;
-    const placed = memberOf(bootId);
+    const placed = bootId === undefined ? undefined : memberOf(bootId);
+    // Before the check below: a guest behind a broken link can still start the command.
     if (usage.lost) {
       const problem = `lost · ${usage.lost}. Check for side effects before retrying.`;
       job.update({ state: "lost", problem, ...placedOn(placed) });
       report(`fabric: ${problem}`);
       return 1;
     }
+    // The launcher writes it before it starts the command.
+    if (bootId === undefined) return;
     if (!placed) throw new Error("The live Span did not say which machine ran the job.");
     job.exited(status);
     const execMs = finished - (startedAt ?? finished);
