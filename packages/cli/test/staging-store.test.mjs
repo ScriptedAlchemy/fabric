@@ -7,6 +7,11 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 import { decodeJsonText } from "@fabric/contract";
+import { rootCertificates } from "node:tls";
+import { certificateIdentity } from "@fabric/contract/membership-tls";
+import { createFileExports } from "@fabric/provider/file-exports";
+import { localExportControl } from "../src/membership.ts";
+import { publishExport } from "../src/share.ts";
 import { stagingDirectory, stagingScratch } from "../src/staging.ts";
 import { stagingStore } from "../src/staging-store.ts";
 import { storageCommand, storageOverview } from "../src/storage.ts";
@@ -77,6 +82,44 @@ test("staging that holds the home of a running provider stays until the provider
   provider.closeAllConnections();
   await once(provider, "close");
   assert.deepEqual(await listed(), [fleet]);
+});
+
+test("staging that an export still serves stays after its owner ended", async t => {
+  const { home, abandon, listed } = await fixture(t);
+  const exporter = certificateIdentity(rootCertificates[0]);
+  const files = await createFileExports({ exporter, home, origin: () => "https://127.0.0.1:7700", liveMembers: async () => new Set([exporter]) });
+  let elsewhere = async () => [];
+  const provider = createServer(async (request, response) => {
+    if (!await localExportControl(request, response, files, undefined, () => elsewhere())) response.writeHead(404).end("{}");
+  }).listen(join(home, "control.sock"));
+  await once(provider, "listening");
+  t.after(async () => { await files.close(); await provider[Symbol.asyncDispose](); });
+  const path = await abandon("mount-bench");
+  await mkdir(join(path, "files"));
+  const [before] = await stagingStore(home, new Set());
+  assert.equal(before.path, path);
+
+  // This connection stands for a fabric share whose parent was killed.
+  const { response } = await publishExport(home, { name: "bench", directory: join(path, "files"), mode: "rw", allow: "enrolled", ttlMs: 60_000 });
+  assert.deepEqual(await listed(), []);
+  assert.equal(await before.remove(), false, "an export published after the inventory keeps the directory");
+  response.destroy();
+  while (files.busy()) await new Promise(setImmediate);
+  assert.deepEqual(await listed(), [path]);
+
+  elsewhere = async () => [path];
+  assert.deepEqual(await listed(), [], "a replaced build still exports it");
+  elsewhere = async () => { throw new Error("no answer"); };
+  assert.deepEqual(await listed(), [], "a build that does not answer may export it");
+});
+
+test("a provider that cannot list its exports keeps all staging", async t => {
+  const { home, abandon, listed } = await fixture(t);
+  await abandon("inputs");
+  const provider = createServer((_request, response) => response.writeHead(404).end("{}")).listen(join(home, "control.sock"));
+  await once(provider, "listening");
+  t.after(() => provider[Symbol.asyncDispose]());
+  assert.deepEqual(await listed(), []);
 });
 
 test("a directory replaced after the inventory is not removed", async t => {

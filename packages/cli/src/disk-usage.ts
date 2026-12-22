@@ -10,6 +10,11 @@ export function skippedPath(error: unknown, path: string, unreadable: Set<string
   unreadable.add(path);
 }
 
+/** What `read` gives, or undefined for a path that is gone or that this user may not read. */
+export async function ifReadable<T>(path: string, unreadable: Set<string>, read: Promise<T>) {
+  return read.catch(error => { skippedPath(error, path, unreadable); });
+}
+
 /** Allocated bytes under `path`, with each inode counted once across calls that share `seen`. */
 export async function diskUsage(
   path: string,

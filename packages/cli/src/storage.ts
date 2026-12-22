@@ -201,7 +201,8 @@ export async function storageOverview(home = fabricHome()) {
     return [];
   });
   // Attribute hard links to the cache before counting other categories.
-  const priority = (name: string) => Number(name !== "roots" && name !== "image-archives");
+  const imageCaches = ["roots", "image-archives", "group-archives"];
+  const priority = (name: string) => Number(!imageCaches.includes(name));
   for (const name of names.sort((a, b) => priority(a) - priority(b) || a.localeCompare(b))) {
     const located = join(resolvedHome, name);
     // Span scratch can link to a data volume. Report what it holds there.
@@ -225,11 +226,12 @@ export async function storageOverview(home = fabricHome()) {
     const bytes = await diskUsage(path, seen, unreadable);
     const incomplete = [...unreadable].some(item => item === path || item.startsWith(path + "/"));
     if (!bytes && !incomplete) continue;
-    const owner = name === "roots" || name === "image-archives" ? "image cache" :
+    const owner = imageCaches.includes(name) ? "image cache" :
       name === "work-disks" ? "guest work disks" :
       name === "span-scratch" ? "Span scratch" :
       name === "fleet-roots" ? "provider" :
       name === "staging" ? "staging" :
+      name === "root-digests" ? "archive digests" :
       /^jobs\.sqlite(?:-wal|-shm)?$/.test(name) ? "history" : "protected";
     // Everything outside verified idle entries stays protected, even when
     // the cache directories contain unknown files or unfinished builds.
@@ -340,7 +342,7 @@ function showClean(result: CleanResult, dryRun: boolean) {
   const retained = result.total - protectedBytes - result.reclaimable;
   console.log(`${size(reclaimed)} ${dryRun ? "reclaimable" : "removed"} · ${size(retained)} kept by policy · ${size(protectedBytes)} in protected images`);
   const cleaned = stores.filter(item => item.action !== "skipped");
-  if (cleaned.length) console.log(`${size(bytesOf(cleaned))} ${dryRun ? "reclaimable" : "removed"} in abandoned staging`);
+  if (cleaned.length) console.log(`${size(bytesOf(cleaned))} ${dryRun ? "reclaimable" : "removed"} in other unused files`);
   if (unreadablePaths.length) {
     console.log(`${unreadablePaths.length} unreadable path${unreadablePaths.length === 1 ? "" : "s"} preserved`);
     for (const path of unreadablePaths) console.log(`  unreadable · ${display(path)}`);

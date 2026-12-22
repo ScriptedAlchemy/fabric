@@ -1,3 +1,4 @@
+import { archiveDigestStore, workspaceIndexStore } from "./record-store.ts";
 import { stagingStore } from "./staging-store.ts";
 
 /** One thing a store keeps on this machine that nothing uses any more. */
@@ -19,7 +20,9 @@ export interface StoredItem {
 export type HostStore = (home: string, unreadable: Set<string>) => Promise<StoredItem[]>;
 
 /** Every store under a Fabric home, by its directory there. A new store belongs here. */
-const hostStores: Readonly<Record<string, HostStore>> = { staging: stagingStore };
+const hostStores: Readonly<Record<string, HostStore>> = {
+  staging: stagingStore, "root-digests": archiveDigestStore, "group-archives": workspaceIndexStore,
+};
 
 export type StoreAction = Pick<StoredItem, "path" | "bytes" | "used" | "reason"> & {
   store: string;
