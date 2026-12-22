@@ -300,7 +300,7 @@ test("every job names a Fabric runner, and a fork starts none", () => {
   const field = (job, name) => jobs[job].match(new RegExp(`^    ${name}: (.+)$`, "m"))?.[1];
   assert.deepEqual(Object.fromEntries(Object.keys(jobs).map(job => [job, field(job, "runs-on")])), {
     checks: x64Label, fleet: armLabel, "linux-helpers": armLabel, "mac-helper": "${{ github.event_name == 'pull_request' && 'fabric-macos-arm64' || 'fabric-macos-arm64-main' }}",
-    kernel: armLabel,
+    kernel: x64Label,
     smoke: `\${{ matrix.arch == 'x64' && '${x64Label}' || '${armLabel}' }}`,
     image: "${{ matrix.runner }}",
     preview: x64Label,
@@ -308,8 +308,9 @@ test("every job names a Fabric runner, and a fork starts none", () => {
   const trusted = "${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}";
   for (const job of ["checks", "fleet", "kernel", "image", "linux-helpers", "mac-helper"]) assert.equal(field(job, "if"), trusted, job);
   // An image builds on its own architecture. Nothing here emulates another.
-  assert.deepEqual([...jobs.image.matchAll(/- variant: (\S+)\n +runner: (\S+)/g)].map(match => match.slice(1)),
-    [["arm64", armLabel], ["arm64-64k", armLabel], ["x86_64", x64Label]]);
+  assert.deepEqual([...jobs.image.matchAll(/- variant: (\S+)\n(?: +also: (\S+)\n)? +runner: (\S+)/g)].map(match => match.slice(1)),
+    [["arm64", "arm64-64k", armLabel], ["x86_64", undefined, x64Label]]);
+  assert.match(jobs.image, /- if: matrix\.also\n +uses: \.\/\.github\/actions\/pr-image\n +with:\n +variant: \$\{\{ matrix\.also \}\}\n/);
   const handoff = readFileSync(new URL("../.github/workflows/disk-handoff.yml", import.meta.url), "utf8");
   assert.deepEqual([...handoff.matchAll(/^    runs-on: (.+)$/gm)].map(match => match[1]), [x64Label, armLabel]);
   // These run only after one of the jobs above, or on main.

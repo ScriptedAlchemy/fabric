@@ -17,8 +17,8 @@ The [workflow](../../.github/workflows/unkernel.yml) sends every job to a Fabric
 | Fleet tests, including Span and Bazel | `fabric-live-arm64` |
 | ARM64 smoke | `fabric-live-arm64` |
 | Linux helpers | `fabric-live-arm64` |
-| Wasm kernel, and the `arm64` and `arm64-64k` guest images | `fabric-live-arm64` |
-| `x86_64` guest image | `fabric-live-x64` |
+| The `arm64` and `arm64-64k` guest images, in one job | `fabric-live-arm64` |
+| Wasm kernel, and the `x86_64` guest image | `fabric-live-x64` |
 | Signed preview on `main` | `fabric-live-x64` |
 | macOS helper | `fabric-macos-arm64`, or `fabric-macos-arm64-main` for `main` |
 
