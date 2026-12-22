@@ -53,6 +53,7 @@ func newCgroups() *cgroups {
 	// The kernel refuses this where the parent itself has processes, except at the top. Jobs then run without limits.
 	delegateLimits(filepath.Dir(base))
 	delegateLimits(base)
+	reserveThreads(base)
 	c := &cgroups{base: base, roots: map[string]*rootGroup{}, remove: syscall.Rmdir,
 		stop: make(chan struct{}), done: make(chan struct{})}
 	go c.reap()
@@ -62,7 +63,22 @@ func newCgroups() *cgroups {
 // delegateLimits lets the cgroups inside dir limit memory and processes, or changes nothing. It asks for both at once: where
 // dir has processes the kernel refuses memory but accepts pids alone, and then no process can start in the cgroups inside.
 func delegateLimits(dir string) {
-	os.WriteFile(filepath.Join(dir, "cgroup.subtree_control"), []byte("+memory +pids"), 0)
+	control := filepath.Join(dir, "cgroup.subtree_control")
+	os.WriteFile(control, []byte("+memory +pids"), 0)
+	// Apart, so that a kernel without the processor controller still limits the rest.
+	os.WriteFile(control, []byte("+cpu"), 0)
+}
+
+// reserveThreads keeps the member itself able to start threads: everything its commands start together stays this far
+// below what the guest's kernel allows. Each command may have thousands, and the member dies when it can start none.
+func reserveThreads(base string) {
+	text, err := os.ReadFile("/proc/sys/kernel/threads-max")
+	if err != nil {
+		return
+	}
+	if all, err := strconv.Atoi(strings.TrimSpace(string(text))); err == nil {
+		os.WriteFile(filepath.Join(base, "pids.max"), []byte(strconv.Itoa(all-max(1024, all/8))), 0)
+	}
 }
 
 // root returns the cgroup of a root, made on first use. The caller holds c.mu.

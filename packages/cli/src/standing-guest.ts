@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
 import { untilAbort } from "@fabric/client/abort";
 import { startSpan } from "@fabric/client/span";
 import type { SpanProvider, SpanSubmit } from "@fabric/client/span";
@@ -61,6 +63,8 @@ export interface StandingJob extends Omit<SpanRunOptions, "cwd"> {
   cwd?: string;
   /** Host folders the job sees. The caller closes them after `run` has settled. */
   folders?: readonly { fs: JobFolder; at: string; readOnly?: boolean }[];
+  /** A line the launcher writes to standard error just before the command starts. */
+  startedMark?: string;
 }
 
 /**
@@ -117,10 +121,18 @@ export async function openStandingGuest(options: StandingGuestOptions) {
   }
   const observed = started?.observed;
   let turn = 0;
-  // One command prints for as long as the guest lives. A guest that hangs stops printing, with or without jobs.
+  // One command prints for as long as the guest lives. A guest that hangs stops printing, with or without jobs. It
+  // starts no process, so it goes on in a guest whose jobs have used up all of those, and one that ends is started again.
   const beating = new AbortController();
-  const beat = runOnSpan(hub, "/bin/sh", ["-c", `while echo; do sleep ${beatSeconds}; done`], { onStdout: listen, signal: beating.signal }, true)
-    .catch(() => {}).finally(() => clearTimeout(silence));
+  void hub.ended().then(() => beating.abort(), () => beating.abort());
+  const beat = (async () => {
+    while (!beating.signal.aborted) {
+      // Nothing is ever written to it, so each read waits out its time.
+      await runOnSpan(hub, "/bin/sh", ["-c", `while echo; do read -t ${beatSeconds} _; done`],
+        { stdin: new ReadableStream(), onStdout: listen, signal: beating.signal }, true).catch(() => {});
+      if (!beating.signal.aborted) await sleep(beatSeconds * 1000, undefined, { signal: beating.signal }).catch(() => {});
+    }
+  })().finally(() => clearTimeout(silence));
   listen();
   const running = new Set<Promise<unknown>>();
 
@@ -128,13 +140,14 @@ export async function openStandingGuest(options: StandingGuestOptions) {
     /** What the guest reported of its own size. */
     observed,
     /** Runs one job and waits until everything it started is gone. */
-    async run({ id, command, user, memoryMiB, cpus, cwd, folders = [], ...io }: StandingJob): Promise<SpanCommandResult> {
+    async run({ id, command, user, memoryMiB, cpus, cwd, folders = [], startedMark, ...io }: StandingJob): Promise<SpanCommandResult> {
       const index = turn++ % mountCount;
       const mount = mounts[index]!;
       mount.show(id, folders.map(({ fs }) => fs));
       const done = runOnSpan(hub, launcher, ["--memory-mib", String(memoryMiB), "--user", user,
         ...(cpus === undefined ? [] : ["--cpus", String(cpus)]), ...(cwd === undefined ? [] : ["--cwd", cwd]),
         ...(jobDiskMiB === undefined ? [] : ["--disk-mib", String(jobDiskMiB)]),
+        ...(startedMark === undefined ? [] : ["--started-mark", startedMark]),
         ...folders.flatMap(({ at, readOnly }, folder) => ["--bind", `${mountAt(index)}/${id}/${folder}:${at}${readOnly ? ":ro" : ""}`]),
         "--", ...command], io, true);
       running.add(done);
@@ -157,7 +170,9 @@ export async function openStandingGuest(options: StandingGuestOptions) {
 }
 
 /** A guest without jobs is stopped after this long. The next job opens another one. */
-const idleMs = 600_000;
+const defaultIdleMs = 600_000;
+/** How many guests without jobs are kept, each of which has a disk of its own. */
+const maxIdle = 4;
 /** A cancelled or late job is confirmed gone by its guest within this long, or the guest is given up. */
 const giveUpMs = 10_000;
 /** How often a guest shows that it runs, and how long it may stay silent before it is given up. */
@@ -177,9 +192,33 @@ export interface StandingGuestsOptions extends Pick<StandingGuestOptions, "provi
   /** The backend that a job's receipt names. */
   backend: NativeVmBackend;
   log(message: string): void;
+  /** Guests without jobs hold no more of the host's memory than this together. */
+  memoryBudgetMiB: number;
+  idleMs?: number;
 }
 
 type StandingGuest = Awaited<ReturnType<typeof openStandingGuest>>;
+
+/** Takes the mark out of a job's standard error. Until it arrives, the command has not run. */
+function startMark() {
+  const line = `fabric-job: started ${randomUUID()}`;
+  const mark = Buffer.from(`${line}\n`);
+  let before: Buffer | undefined = Buffer.alloc(0);
+  return {
+    line,
+    /** What the launcher said, while the command has not started. */
+    unstarted: () => before?.toString().slice(-2000).trim(),
+    filter(data: Uint8Array): Uint8Array | undefined {
+      if (!before) return data;
+      before = Buffer.concat([before, data]);
+      const at = before.indexOf(mark);
+      if (at < 0) return;
+      const rest = Buffer.concat([before.subarray(0, at), before.subarray(at + mark.length)]);
+      before = undefined;
+      return rest.length ? rest : undefined;
+    },
+  };
+}
 
 /** Passes a job's input on as the chunks a command reads. A write settles once the command takes it. */
 function commandInput() {
@@ -196,7 +235,7 @@ const signalName = (number: number) => Object.entries(constants.signals).find(([
  * The guests a provider keeps: one for each submitter, project, root image and network. The first job opens one, and so
  * does the first job after a guest was lost. A job that was sent to a guest is never sent to another.
  */
-export function standingGuests({ provider, agent, cpus, memoryMiB, root, workDisk, backend, log }: StandingGuestsOptions) {
+export function standingGuests({ provider, agent, cpus, memoryMiB, root, workDisk, backend, log, memoryBudgetMiB, idleMs = defaultIdleMs }: StandingGuestsOptions) {
   interface Entry {
     opening: Promise<StandingGuest>;
     jobs: number;
@@ -209,6 +248,7 @@ export function standingGuests({ provider, agent, cpus, memoryMiB, root, workDis
     /** Reads what the guest holds of the host's memory, and nothing once its VM is gone. */
     memory?: () => GuestMemory | undefined;
     idle?: ReturnType<typeof setTimeout>;
+    idleSince?: number;
   }
   const stop = new AbortController();
   const guests = new Map<string, Entry>();
@@ -279,6 +319,23 @@ export function standingGuests({ provider, agent, cpus, memoryMiB, root, workDis
     clearTimeout(entry.idle);
   }
 
+  function retire(entry: Entry) {
+    forget(entry);
+    void entry.opening.then(guest => guest.close()).catch(() => {});
+  }
+
+  /** Closes the guests idle the longest until those left are few enough and fit in the provider's memory budget. */
+  function trimIdle() {
+    const idle = [...guests.values()].filter(entry => !entry.jobs).sort((a, b) => a.idleSince! - b.idleSince!);
+    const resident = (entry: Entry) => entry.memory?.()?.residentMiB ?? 0;
+    let held = idle.reduce((sum, entry) => sum + resident(entry), 0);
+    while (idle.length > maxIdle || idle.length && held > memoryBudgetMiB) {
+      const oldest = idle.shift()!;
+      held -= resident(oldest);
+      retire(oldest);
+    }
+  }
+
   return {
     async run(job: GuestExecutionJob, { id, signal, onEvent, onStdin }: Pick<GuestExecutionContext, "id" | "signal" | "onEvent" | "onStdin">,
       folders: StandingJob["folders"]) {
@@ -317,10 +374,16 @@ export function standingGuests({ provider, agent, cpus, memoryMiB, root, workDis
           captured.append(stream, data);
           return onEvent({ type: "output", stream, data });
         };
+        const mark = startMark();
+        const keep = take("stderr");
         const input = onStdin && commandInput();
         if (input) onStdin(input.writer);
         const result = await guest.run({ id, command: [job.command, ...job.args], user: String(job.user ?? 0), memoryMiB: job.memoryMiB, cpus: job.cpus,
-          signal, onStdout: take("stdout"), onStderr: take("stderr"), ...(folders && { folders }), ...(job.env && { env: job.env }), ...(job.cwd !== undefined && { cwd: job.cwd }),
+          signal, startedMark: mark.line, onStdout: take("stdout"), ...(folders && { folders }), ...(job.env && { env: job.env }), ...(job.cwd !== undefined && { cwd: job.cwd }),
+          onStderr: data => {
+            const own = mark.filter(data);
+            return own && keep(own);
+          },
           ...(input ? { stdin: input.readable } : job.input !== undefined && {
             stdin: typeof job.input === "object" ? Buffer.from(job.input.base64, "base64") : job.input }),
         }).catch(error => {
@@ -329,6 +392,9 @@ export function standingGuests({ provider, agent, cpus, memoryMiB, root, workDis
           throw error;
         });
         if (result.error !== undefined && !signal.aborted) throw new Error(result.error);
+        // The launcher's own exit status is not the job's.
+        const unstarted = mark.unstarted();
+        if (unstarted !== undefined && !signal.aborted) throw new Error(`The job's command did not run. ${unstarted}`);
         const { stdout, stderr, truncated } = captured.finish();
         return { exitCode: result.exitCode, signal: result.signal === null ? null : signalName(result.signal), stdout, stderr, truncated, backend,
           placement: { mode: "local", ...(guest.observed && { guest: guest.observed }) },
@@ -338,10 +404,9 @@ export function standingGuests({ provider, agent, cpus, memoryMiB, root, workDis
         entry.pauses.delete(hear);
         if (sent) clearTimeout(overdue);
         if (!--entry.jobs) {
-          entry.idle = setTimeout(() => {
-            forget(entry);
-            void entry.opening.then(guest => guest.close()).catch(() => {});
-          }, idleMs).unref();
+          entry.idleSince = performance.now();
+          entry.idle = setTimeout(() => retire(entry), idleMs).unref();
+          trimIdle();
         }
       }
     },

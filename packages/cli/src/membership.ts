@@ -596,7 +596,7 @@ async function launch({ command, args, home }: Launch) {
     standing = nativeBackend && workDisks?.supported && roots ? standingGuests({
       provider: { id, name }, agent: () => readAgent(guestArchitecture(process.arch)), cpus: maxJobCpus, memoryMiB: maxMemoryMiB,
       root: (sha256, job) => roots?.acquire(sha256, job, id), workDisk: signal => workDisks.disks.allocate(workDiskMiB, signal),
-      backend: nativeBackend, log: message => process.stderr.write(`fabric: ${message}\n`),
+      backend: nativeBackend, memoryBudgetMiB, log: message => process.stderr.write(`fabric: ${message}\n`),
     }) : undefined;
     const startGuest = async (job: GuestExecutionJob, context: GuestExecutionContext): Promise<GuestExecutionResult> => {
       const payloads = job.mounts?.length ? createFilesystemPayloadAccumulator() : undefined;

@@ -1,6 +1,6 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
@@ -31,8 +31,11 @@ async function rootArchive(t, imageDir) {
   const directory = await mkdtemp(join(process.env.FABRIC_HOME, "standing-guest-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const initramfs = gunzipSync(await readFile(join(imageDir, "initramfs.cpio.gz")));
-  const applets = ["chmod", "echo", "head", "mkdir", "tail", "test", "wc"]
+  const applets = ["chmod", "echo", "head", "mkdir", "nproc", "seq", "sleep", "tail", "taskset", "test", "wc"]
     .map(applet => ({ path: `bin/${applet}`, type: "symlink", mode: 0o777, target: "busybox" }));
+  const probeBinary = join(directory, "job-probe");
+  execFileSync("cc", ["-static", "-O2", "-pthread", "-o", probeBinary, fileURLToPath(new URL("fixtures/job-probe.c", import.meta.url))]);
+  applets.push({ path: "bin/job-probe", mode: 0o755, data: await readFile(probeBinary) });
   await writeFile(join(directory, "root.tar"), busyboxRoot(cpioFile(initramfs, "bin/busybox"), applets));
   return directory;
 }
@@ -246,7 +249,7 @@ function guestsNow(directory) {
 test("a provider keeps guests apart and replaces one that died or froze", { skip, timeout: 300_000 }, async t => {
   const { directory, agent, root } = await prepare(t);
   const disks = await openWorkDisks(join(directory, "work"));
-  const guests = standingGuests({ provider: { id: "a".repeat(64), name: "host" }, agent: async () => agent, cpus: 2, memoryMiB: 1024,
+  const guests = standingGuests({ provider: { id: "a".repeat(64), name: "host" }, agent: async () => agent, cpus: 2, memoryMiB: 1024, memoryBudgetMiB: 8192,
     root: () => ({ image: root.image, receipt: { sha256: root.sha256, cache: "hit" }, async [Symbol.asyncDispose]() {} }),
     workDisk: signal => disks.allocate(256, signal),
     backend: { kind: "native-vm", cost: "native", hypervisor: probe.hypervisor, nativeLinuxImage: probe.imageDigest },
@@ -295,7 +298,7 @@ test("a job's deadline stands still while the host has its standing guest paused
   const { directory, agent, root } = await prepare(t);
   let short = false;
   const disks = await openWorkDisks(join(directory, "work"), { freeBytes: () => short ? 4096 : 100 * 2 ** 30 });
-  const guests = standingGuests({ provider: { id: "a".repeat(64), name: "host" }, agent: async () => agent, cpus: 2, memoryMiB: 1024,
+  const guests = standingGuests({ provider: { id: "a".repeat(64), name: "host" }, agent: async () => agent, cpus: 2, memoryMiB: 1024, memoryBudgetMiB: 8192,
     root: () => ({ image: root.image, receipt: { sha256: root.sha256, cache: "hit" }, async [Symbol.asyncDispose]() {} }),
     // Only a growing disk makes a host pause its guest.
     workDisk: signal => disks.allocate(256, signal, { grows: true }),
@@ -338,4 +341,88 @@ test("a job's deadline stands still while the host has its standing guest paused
   assert.deepEqual([result.exitCode, result.stdout, result.events], [0, "up\nfinished\n", ["paused", "resumed"]]);
   const second = await joined;
   assert.deepEqual([second.exitCode, second.stdout, second.events], [0, "joined\n", ["paused", "resumed"]]);
+});
+
+/** A provider's guests, reached as its jobs reach them. */
+async function keeper(t, options = {}) {
+  const { directory, agent, root } = await prepare(t);
+  const disks = await openWorkDisks(join(directory, "work"));
+  const guests = standingGuests({ provider: { id: "a".repeat(64), name: "host" }, agent: async () => agent, cpus: 2, memoryMiB: 2048,
+    root: () => ({ image: root.image, receipt: { sha256: root.sha256, cache: "hit" }, async [Symbol.asyncDispose]() {} }),
+    workDisk: signal => disks.allocate(512, signal), memoryBudgetMiB: 8192,
+    backend: { kind: "native-vm", cost: "native", hypervisor: probe.hypervisor, nativeLinuxImage: probe.imageDigest },
+    log: line => t.diagnostic(line), ...options });
+  t.after(() => guests.close());
+  const send = (script, { project = "example", memoryMiB = 256, folders = [], output, network, sha256 = root.sha256 } = {}) => guests.run(
+    { command: "sh", args: ["-c", script], cpus: 1, memoryMiB, user: "dev", root: { image: root.image, sha256 }, ...(network && { network }),
+      standing: { project, submitter: "one" } },
+    { id: randomUUID(), signal: t.signal, onEvent: event => { if (event.type === "output") output?.(); } }, folders);
+  return { directory, root, send };
+}
+const bootId = "cat /proc/sys/kernel/random/boot_id";
+
+test("jobs at their process limits leave their guest room to run", { skip, timeout: 200_000 }, async t => {
+  const { send } = await keeper(t);
+  const first = (await send(`${bootId}; cat /proc/sys/kernel/threads-max`)).stdout.split("\n");
+  let up = 0;
+  const full = Promise.withResolvers();
+  const hogs = [1, 2].map(() => send("job-probe threads 8150 12", { memoryMiB: 900, output: () => { if (++up === 2) full.resolve(); } }));
+  await full.promise;
+  // These may not start while the others hold every thread they may have, which must not cost the guest.
+  for (let i = 0; i < 3; i++) await send("true").catch(error => t.diagnostic(error.message));
+  const started = (await Promise.all(hogs)).map(result => Number(/^(\d+) threads\n$/.exec(result.stdout)[1]));
+  t.diagnostic(`${started.join(" + ")} threads of ${first[1]}`);
+  // The guest's agent dies when it cannot start a thread, so every job together stays below what the kernel allows.
+  assert.ok(started[0] + started[1] <= Number(first[1]) - 1024, `${started[0]} + ${started[1]} threads of ${first[1]}`);
+  assert.equal((await send(bootId)).stdout, `${first[0]}\n`);
+});
+
+test("a guest whose jobs used up its processes is still noticed when it freezes", { skip, timeout: 200_000 }, async t => {
+  const { directory, send } = await keeper(t, { memoryMiB: 8192 });
+  const first = (await send(bootId)).stdout;
+  // A job that cannot start its own last process is beside the point.
+  await Promise.all(Array.from({ length: 5 }, () => send("job-probe threads 8150 20", { memoryMiB: 1400 }).catch(error => t.diagnostic(error.message))));
+  const [pid] = guestsNow(directory);
+  process.kill(pid, "SIGSTOP");
+  while (guestsNow(directory).includes(pid)) await new Promise(resolve => setTimeout(resolve, 200));
+  assert.notEqual((await send(bootId)).stdout, first);
+});
+
+test("a job cannot lift its core limit or its disk limit, and one that never ran is not an exit status", { skip, timeout: 200_000 }, async t => {
+  const { send } = await keeper(t);
+  // Two busy loops for three seconds get one core's time, not two, although the job widened the cores it may run on.
+  const cores = await send("taskset -p ffffffff $$ >/dev/null; nproc; while :; do :; done & a=$!; while :; do :; done & b=$!; " +
+    "sleep 3; kill $a $b; wait; times");
+  const [counted, , children] = cores.stdout.split("\n");
+  assert.equal(counted, "2");
+  const seconds = children.split(" ").map(time => time.split(/[ms]/)).reduce((sum, [minutes, rest]) => sum + Number(minutes) * 60 + Number(rest), 0);
+  assert.ok(seconds > 0 && seconds < 4.5, `a job of one core used ${seconds} s of processor time in 3 s`);
+  assert.equal((await send("job-probe flags /tmp/file")).stdout, "Operation not permitted\n");
+  // What the launcher says before its command starts is not the command's.
+  await assert.rejects(send("true", { memoryMiB: 1 }), /did not run/);
+  assert.equal((await send("echo own >&2; exit 125")).stderr, "own\n");
+});
+
+test("idle guests stay few and inside the memory budget, and an idle one is closed in time", { skip, timeout: 300_000 }, async t => {
+  const { directory, send } = await keeper(t);
+  for (const project of ["a", "b", "c", "d", "e"]) await send("true", { project });
+  while (guestsNow(directory).length > 4) await new Promise(resolve => setTimeout(resolve, 200));
+  const small = await keeper(t, { memoryBudgetMiB: 1 });
+  await small.send("true");
+  while (guestsNow(small.directory).length) await new Promise(resolve => setTimeout(resolve, 200));
+  const brief = await keeper(t, { idleMs: 1000 });
+  await brief.send("true");
+  while (guestsNow(brief.directory).length) await new Promise(resolve => setTimeout(resolve, 200));
+});
+
+test("another root or network is another guest, and a read-only folder stays one", { skip, timeout: 200_000 }, async t => {
+  const { directory, root, send } = await keeper(t);
+  const folder = join(directory, "folder");
+  await mkdir(folder);
+  const first = (await send(bootId)).stdout;
+  assert.notEqual((await send(bootId, { sha256: "f".repeat(64) })).stdout, first);
+  assert.notEqual((await send(bootId, { network: "direct" })).stdout, first);
+  const written = await send("echo no > /data/file || echo refused", { folders: [{ fs: nodeFs(folder), at: "/data", readOnly: true }] });
+  assert.equal(written.stdout, "refused\n");
+  assert.deepEqual(await readdir(folder), []);
 });

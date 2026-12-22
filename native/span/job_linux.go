@@ -33,8 +33,8 @@ with everything COMMAND started. The guest's other mounts are not there unless -
 range of user IDs: its root has no power outside the job.
 
   --memory-mib N       memory the job may use, page cache it can drop included; past it only this job is killed
-  --cpus N             run on N of the guest's cores, those the fewest jobs use, so tools plan their work for N;
-                       default all of them
+  --cpus N             use at most N cores' time, and start on the N that the fewest jobs use, so tools plan their
+                       work for N; default all of them
   --pids N             processes and threads the job may have at once; default 8192
   --disk-mib N         what the job may write to the work disk; past it its writes fail. Default no limit of its own
   --user USER          NAME, UID, NAME:GID or UID:GID of the image; default runner
@@ -42,6 +42,7 @@ range of user IDs: its root has no power outside the job.
   --disk DIR           an empty directory of USER at DIR, directly on the work disk; repeatable. /tmp and /var/tmp are
                        like that already. The rest of the job's root is an overlay
   --cwd DIR            where COMMAND starts; default the home directory
+  --started-mark LINE  write LINE to standard error just before COMMAND starts; without it COMMAND never ran
 
 A project's setup runs once, as root in a job of its own, and COMMAND starts on the image with what the setup changed.
   --setup SCRIPT       an executable of the project; it sees only itself and the files below, in /fabric/setup, and the network
@@ -69,8 +70,10 @@ type jobSpec struct {
 	Command   []string  `json:"command"`
 	Layer     layerSpec `json:"layer,omitzero"`
 	// Setup marks the job that makes a layer. Tree is the unpacked layer a job starts from.
-	Setup bool   `json:"setup,omitempty"`
-	Tree  string `json:"tree,omitempty"`
+	Setup bool `json:"setup,omitempty"`
+	// Mark is a line of standard error that says the command is about to start.
+	Mark string `json:"mark,omitempty"`
+	Tree string `json:"tree,omitempty"`
 	// Environment is what the layer's setup changed in /etc/environment.
 	Environment []string `json:"environment,omitempty"`
 	// Dir is the job's directory, set once it exists.
@@ -87,6 +90,7 @@ func parseJob(args []string) (jobSpec, error) {
 	flags.IntVar(&spec.DiskMiB, "disk-mib", 0, "")
 	flags.StringVar(&spec.User, "user", "runner", "")
 	flags.StringVar(&spec.Cwd, "cwd", "", "")
+	flags.StringVar(&spec.Mark, "started-mark", "", "")
 	flags.StringVar(&spec.Layer.Store, "layers", "", "")
 	flags.StringVar(&spec.Layer.Base, "base", "", "")
 	flags.StringVar(&spec.Layer.Project, "project", "", "")
@@ -195,6 +199,13 @@ func limitCgroup(spec jobSpec) error {
 		return err
 	}
 	set := func(file, value string) error { return os.WriteFile(filepath.Join(dir, file), []byte(value), 0) }
+	// The job can widen the cores it starts on, so a limit of time holds it to their number.
+	if spec.CPUs > 0 && spec.CPUs < runtime.NumCPU() {
+		const period = 100000
+		if err := set("cpu.max", strconv.Itoa(spec.CPUs*period)+" "+strconv.Itoa(period)); err != nil {
+			return fmt.Errorf("limit cores: %w", err)
+		}
+	}
 	if err := set("memory.max", strconv.Itoa(spec.MemoryMiB)+"M"); err != nil {
 		return fmt.Errorf("limit memory: %w", err)
 	}
@@ -678,6 +689,9 @@ func jobInit(spec jobSpec) int {
 		child.Dir = user.home
 	}
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: user.cred}
+	if spec.Mark != "" {
+		fmt.Fprintln(os.Stderr, spec.Mark)
+	}
 	return superviseJob(child, func(signal os.Signal) { syscall.Kill(-child.Process.Pid, signal.(syscall.Signal)) }, func() syscall.WaitStatus {
 		// The first process of a PID namespace inherits every orphan and must collect it when it ends.
 		for {
