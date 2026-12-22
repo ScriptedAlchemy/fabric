@@ -131,7 +131,7 @@ func (f *fakeSpans) start(name string, r StartRequest) error {
 		return f.mute
 	}
 	f.started = append(f.started, r)
-	f.span(name).status.Jobs[r.ID] = SpanJob{Started: f.now()}
+	f.span(name).status.Jobs[r.ID] = SpanJob{Member: r.Member, Started: f.now()}
 	return nil
 }
 
@@ -209,6 +209,11 @@ func opened(t *testing.T, idle float64, availableMiB int) *liveFixture {
 func TestMeasuredRoomDecidesHowManyRunnersStart(t *testing.T) {
 	f := opened(t, 20, 60000)
 	f.step(liveTick, jobAvailable(slices.Collect(maps.Keys(map[int64]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true, 8: true, 9: true, 10: true, 11: true, 12: true}))...))
+	for _, member := range f.members {
+		if n := len(slices.DeleteFunc(slices.Clone(f.fake.started), func(r StartRequest) bool { return r.Member != member })); n != 5 {
+			t.Fatalf("%d runners on %s, want 5", n, member)
+		}
+	}
 	// Two members with 20 idle CPUs hold five new runners each until those show what they use.
 	if len(f.fake.started) != 10 {
 		t.Fatalf("started %d runners, want 10", len(f.fake.started))
@@ -294,6 +299,22 @@ func TestALostSpanReopensAndTurnsTheSignalOff(t *testing.T) {
 	f.step(liveTick, nil)
 	if !f.up() || len(f.fake.started) != 2 || len(f.github.runners) != 1 {
 		t.Fatalf("after reopening: up %t, %d starts, registrations %v", f.up(), len(f.fake.started), f.github.runners)
+	}
+}
+
+func TestALossSoonAfterAHandOverReopensAtOnce(t *testing.T) {
+	f := opened(t, 20, 60000)
+	c := f.next.Config
+	c.Image = "second"
+	f.restart(c, f.dir)
+	f.step(reopenAfter, nil)
+	f.fake.measure("span-2", 20, 60000)
+	f.step(liveTick, nil)
+	f.fake.held = nil
+	f.step(liveTick, nil)
+	f.step(liveTick, nil)
+	if len(f.fake.held) != 1 {
+		t.Fatalf("%d Spans opened after the loss", len(f.fake.held))
 	}
 }
 
@@ -429,35 +450,14 @@ func TestAnOldSpanStillUsesTheMachinesItShares(t *testing.T) {
 	}
 }
 
-func TestAFailedRunnerDelaysTheNext(t *testing.T) {
+func TestAFailedRunnerHoldsItsMember(t *testing.T) {
 	f := opened(t, 20, 60000)
 	f.step(liveTick, jobAvailable(1))
-	f.fake.span("span-1").status.Jobs[f.fake.started[0].ID] = SpanJob{Member: "one", Done: true, Code: 125}
+	first := f.fake.started[0]
+	f.fake.span("span-1").status.Jobs[first.ID] = SpanJob{Member: first.Member, Done: true, Code: 125}
 	f.step(liveTick, nil)
-	if len(f.fake.started) != 1 {
-		t.Fatal("a launcher that failed was tried again at once")
-	}
-	f.step(retrySlotAfter, nil)
-	if len(f.fake.started) != 2 {
-		t.Fatalf("%d starts after the delay", len(f.fake.started))
-	}
-}
-
-func TestSpanMayPickAMemberWithoutMemory(t *testing.T) {
-	f := opened(t, 8, 60000)
-	loads := f.fake.span("span-1").status.Loads
-	one := loads["one"]
-	one.Idle, one.AvailableMiB = 13, 4096
-	loads["one"] = one
-	f.step(liveTick, jobAvailable(1))
-	if len(f.fake.started) != 0 {
-		t.Fatal("started a runner that Span would put on the idlest member, which has no memory left")
-	}
-	one.Idle = 5
-	loads["one"] = one
-	f.step(liveTick, nil)
-	if len(f.fake.started) != 1 {
-		t.Fatal("started no runner although the idlest member has room")
+	if len(f.fake.started) != 2 || f.fake.started[1].Member == first.Member {
+		t.Fatalf("a launcher that failed on %s led to starts %+v", first.Member, f.fake.started)
 	}
 }
 
@@ -496,11 +496,6 @@ case "$1" in
 esac
 `
 
-const fakeCat = `#!/bin/sh
-[ "$1" != /proc/sys/kernel/random/boot_id ] || { echo test-boot; exit; }
-exec /bin/cat "$@"
-`
-
 func processSpan(t *testing.T, runner ...string) (spanDir, generation) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("needs node")
@@ -514,7 +509,7 @@ func processSpan(t *testing.T, runner ...string) (spanDir, generation) {
 	if err := os.Mkdir(filepath.Join(root, "bin"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	for name, content := range map[string]string{"cli": fakeFabric, "bin/grep": fakeTool, "bin/ip": "#!/bin/sh\n", "bin/sysctl": "#!/bin/sh\n", "bin/cat": fakeCat} {
+	for name, content := range map[string]string{"cli": fakeFabric, "bin/grep": fakeTool, "bin/ip": "#!/bin/sh\n", "bin/sysctl": "#!/bin/sh\n"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -565,10 +560,13 @@ while [ ! -e "$FABRIC_HOME/$1.go" ]; do sleep 0.05; done; exit "$(cat "$FABRIC_H
 	if err != nil || !strings.HasPrefix(string(args), "span\n--image\n") || strings.Contains(string(args), "\n--provider\ntwo\n") {
 		t.Fatalf("opened with %s, error %v", args, err)
 	}
-	for _, r := range []StartRequest{{"a", []byte("first\x00bytes")}, {"b", nil}, {"a", []byte("again")}} {
+	for _, r := range []StartRequest{{"a", "one", []byte("first\x00bytes")}, {"b", "one", nil}, {"a", "one", []byte("again")}} {
 		if err := d.start(name, r); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if d.start(name, StartRequest{ID: "c", Member: "two"}) == nil {
+		t.Fatal("started a runner on an absent member")
 	}
 	file := func(name string) string { return filepath.Join(string(d), name) }
 	finish := func(id, code string) {
@@ -595,10 +593,18 @@ while [ ! -e "$FABRIC_HOME/$1.go" ]; do sleep 0.05; done; exit "$(cat "$FABRIC_H
 	if err != nil || len(held) != 1 || !held[0].status.Draining || len(held[0].status.Jobs) != 1 || held[0].status.Jobs["b"].Done {
 		t.Fatalf("a retired Span with one runner: %+v, error %v", held, err)
 	}
-	if d.start(name, StartRequest{ID: "d"}) == nil {
+	if d.start(name, StartRequest{ID: "d", Member: "one"}) == nil {
 		t.Fatal("a retired Span took a runner")
 	}
 	finish("b", "0")
+	// The result outlives the Span until it has been read.
+	held = until(t, d, func(held []heldSpan) bool { return held[0].status != nil && held[0].status.Jobs["b"].Done })
+	if held[0].status.Jobs["b"].Lost {
+		t.Fatal("a runner that finished is listed as lost")
+	}
+	if err := d.forget(name, "b"); err != nil {
+		t.Fatal(err)
+	}
 	until(t, d, func(held []heldSpan) bool { return len(held) == 0 })
 	if left, _ := filepath.Glob(file("span-*")); len(left) != 0 {
 		t.Fatalf("left %v", left)
@@ -611,7 +617,7 @@ func TestAKilledRunnerIsLostAndAKilledHolderEndsItsSpan(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := until(t, d, func(held []heldSpan) bool { return len(held) == 1 && held[0].ready() && len(held[0].status.Loads) == 1 })[0].name
-	if err := d.start(name, StartRequest{ID: "a"}); err != nil {
+	if err := d.start(name, StartRequest{ID: "a", Member: "one"}); err != nil {
 		t.Fatal(err)
 	}
 	pid := 0

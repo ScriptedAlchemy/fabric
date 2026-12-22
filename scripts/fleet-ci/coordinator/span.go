@@ -34,6 +34,7 @@ const (
 	// Providers end every guest after this.
 	spanLifetime = 8 * time.Hour
 	loadMaxAge   = 20 * time.Second
+	resultsKept  = 30 * time.Second
 	rpcTimeout   = 10 * time.Second
 )
 
@@ -115,7 +116,7 @@ type MemberLoad struct {
 
 // SpanJob is one runner. It stays listed after it ends until the dispatcher has recorded the end.
 type SpanJob struct {
-	Member     string // Empty until the runner has started there.
+	Member     string
 	Started    time.Time
 	Done, Lost bool // Lost means the runner died with its member or was killed.
 	Code       int
@@ -129,8 +130,9 @@ type SpanStatus struct {
 }
 
 type StartRequest struct {
-	ID    string `json:"id"`
-	Stdin []byte `json:"stdin"`
+	ID     string `json:"id"`
+	Member string `json:"member"`
+	Stdin  []byte `json:"stdin"`
 }
 
 // SpanHost owns one live Span and outlives the dispatcher that opened it.
@@ -165,16 +167,17 @@ func (h *SpanHost) Status(_ struct{}, reply *SpanStatus) error {
 func (h *SpanHost) Start(request StartRequest, _ *struct{}) error {
 	h.mu.Lock()
 	_, known := h.status.Jobs[request.ID]
-	open := !h.status.Draining && len(h.status.Loads) > 0
+	_, open := h.status.Loads[request.Member]
+	open = open && !h.status.Draining
 	if !known && open {
-		h.status.Jobs[request.ID] = SpanJob{Started: time.Now()}
+		h.status.Jobs[request.ID] = SpanJob{Member: request.Member, Started: time.Now()}
 	}
 	h.mu.Unlock()
 	if known {
 		return nil
 	}
 	if !open {
-		return errors.New("the live Span takes no runners")
+		return errors.New("the live Span takes no runner on " + request.Member)
 	}
 	return h.order(map[string]StartRequest{"start": request})
 }
@@ -199,10 +202,9 @@ func (h *SpanHost) read(reports io.Reader) error {
 	scanner := bufio.NewScanner(reports)
 	for scanner.Scan() {
 		var report struct {
-			Load   *MemberLoad
-			Gone   string
-			Placed *struct{ ID, Member string }
-			Exit   *struct {
+			Load *MemberLoad
+			Gone string
+			Exit *struct {
 				ID   string
 				Code *int
 			}
@@ -219,12 +221,6 @@ func (h *SpanHost) read(reports io.Reader) error {
 		if report.Gone != "" {
 			delete(h.status.Loads, report.Gone)
 			log.Printf("member %s left the live Span", report.Gone)
-		}
-		if report.Placed != nil {
-			job := h.status.Jobs[report.Placed.ID]
-			job.Member = report.Placed.Member
-			h.status.Jobs[report.Placed.ID] = job
-			log.Printf("runner %s runs on %s", report.Placed.ID, report.Placed.Member)
 		}
 		if report.Exit != nil {
 			job := h.status.Jobs[report.Exit.ID]
@@ -286,7 +282,34 @@ func holdSpan(ctx context.Context, path string) error {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		_, _ = io.Copy(io.Discard, stdout)
 	}
-	return errors.Join(readErr, cmd.Wait())
+	err = errors.Join(readErr, cmd.Wait())
+	host.end(ctx)
+	return err
+}
+
+// end ends every runner still listed as lost and waits a while for the dispatcher to read how each one ended.
+func (h *SpanHost) end(ctx context.Context) {
+	h.mu.Lock()
+	h.status.Ready, h.status.Draining = true, true
+	clear(h.status.Loads)
+	for id, job := range h.status.Jobs {
+		if !job.Done {
+			job.Done, job.Lost = true, true
+			h.status.Jobs[id] = job
+		}
+	}
+	h.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, resultsKept)
+	defer cancel()
+	for ctx.Err() == nil {
+		h.mu.Lock()
+		left := len(h.status.Jobs)
+		h.mu.Unlock()
+		if left == 0 {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // heldSpan is a generation whose holder is alive. Its status is missing while the holder does not answer.

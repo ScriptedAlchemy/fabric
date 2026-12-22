@@ -36,7 +36,7 @@ func TestRealSpan(t *testing.T) {
 		command := slices.Clone(runnerCommand[:slices.Index(runnerCommand, "--")+1])
 		return append(command, "/bin/bash", "-c", `set -e
 test "$(tar -tf - | tr '\n' ' ')" = ".runner .credentials .credentials_rsaparams "
-test "$(id -un)" = runner; test -z "$FABRIC_SPAN"
+test "$(id -un)" = runner; test -z "$FABRIC_SPAN_TARGET"
 ! timeout 3 bash -c 'echo > /dev/tcp/192.168.0.1/443' 2>/dev/null
 ip route get 192.168.0.1 2>&1 | grep -qi -e prohibit -e denied
 timeout 10 bash -c 'echo > /dev/tcp/github.com/443'
@@ -48,8 +48,31 @@ echo "job ok as $(id -un)"; sleep `+seconds, "job")
 		d.next = newGeneration(c, p.platform, runner)
 		return d
 	}
+	// GitHub sees a job start with its runner and end just before the runner exits. It hears nothing from a lost one.
+	seen := map[string]bool{}
+	observe := func(d *dispatcher) {
+		held, err := d.spans.list()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range held {
+			if s.status == nil {
+				continue
+			}
+			for name, job := range s.status.Jobs {
+				if !seen[name] && github.runners[name] != 0 {
+					seen[name] = true
+					github.take(name)
+				}
+				if job.Done && !job.Lost && github.busy[name] {
+					github.finish(name)
+				}
+			}
+		}
+	}
 	step := func(d *dispatcher, ids ...int64) {
 		t.Helper()
+		observe(d)
 		if err := d.Scale(t.Context(), jobAvailable(ids...)); err != nil {
 			t.Fatal(err)
 		}
@@ -75,7 +98,7 @@ echo "job ok as $(id -un)"; sleep `+seconds, "job")
 		n := 0
 		if s.status != nil {
 			for _, job := range s.status.Jobs {
-				if !job.Done && job.Member != "" {
+				if !job.Done {
 					n++
 				}
 			}
@@ -120,20 +143,11 @@ echo "job ok as $(id -un)"; sleep `+seconds, "job")
 	wait(d, "the next Span is up and the first takes no more work", func(held []heldSpan) bool {
 		return len(held) == 2 && held[0].status != nil && held[0].status.Draining && held[1].ready()
 	})
-	for _, name := range github.registered[:2] {
-		if github.runners[name] != 0 {
-			github.take(name)
-		}
-	}
 	wait(d, "the first Span ended with its jobs", func(held []heldSpan) bool { return len(held) == 1 && held[0].name != first.name })
-	for _, name := range github.registered[:2] {
-		github.finish(name)
-	}
 	wait(d, "the waiting job runs in the next Span", func(held []heldSpan) bool { return running(held[0]) == 1 })
 
 	if kill := os.Getenv("FABRIC_LIVE_SPAN_KILL"); kill != "" {
 		lost := github.registered[len(github.registered)-1]
-		github.take(lost)
 		if out, err := exec.Command("sh", "-c", kill).CombinedOutput(); err != nil {
 			t.Fatalf("kill a member: %v %s", err, out)
 		}

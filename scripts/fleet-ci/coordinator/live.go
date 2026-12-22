@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -99,9 +100,9 @@ type dispatcher struct {
 	upAt       atomic.Int64 // When the Span was last seen able to take work, or zero while it is down.
 	opened     time.Time
 	openFailed int
-	lookAgain  time.Time
+	lookedAt   time.Time
 	kept       map[string]keptRunner // Ended runners GitHub would not remove yet.
-	holdUntil  time.Time             // Set when a runner failed to run, so a broken launcher cannot burn registrations.
+	hold       map[string]time.Time  // Members whose last runner failed to run.
 	readAt     time.Time             // When GitHub's counts were read, or zero once a runner has ended since.
 	waiting    int
 }
@@ -170,7 +171,7 @@ func (d *dispatcher) settle(ctx context.Context, held []heldSpan) (covered int, 
 				log.Printf("runner %s on %s exited %d", r.Name, job.Member, job.Code)
 			}
 			if known && !job.Lost && job.Code != 0 {
-				d.holdUntil = d.now().Add(retrySlotAfter)
+				d.hold[job.Member] = d.now().Add(retrySlotAfter)
 			}
 			r.Phase = "unused"
 			if err := writePrivate(d.path(r.Name), r); err != nil {
@@ -252,13 +253,14 @@ func (d *dispatcher) current(ctx context.Context, held []heldSpan) *heldSpan {
 			return current
 		}
 	}
-	if now.Before(d.opened.Add(min(10*time.Minute, reopenAfter<<min(d.openFailed, 6)))) || now.Before(d.lookAgain) {
+	pause := reopenAfter
+	if current != nil {
+		pause = heartbeat
+	}
+	if now.Before(d.opened.Add(min(10*time.Minute, reopenAfter<<min(d.openFailed, 6)))) || now.Before(d.lookedAt.Add(pause)) {
 		return current
 	}
-	d.lookAgain = now.Add(reopenAfter)
-	if current != nil {
-		d.lookAgain = now.Add(heartbeat)
-	}
+	d.lookedAt = now
 	members, err := d.ready(ctx, d.next.Config)
 	if err != nil {
 		log.Printf("%s: %s", d.pool.label, err)
@@ -290,58 +292,35 @@ func (d *dispatcher) retire(s heldSpan) {
 	}
 }
 
-// room is how many more runners a Span can start by its members' measured idle CPU and memory. Span gives each runner
-// to the member with the most idle CPU, so the count ends when that member has no room.
-func (d *dispatcher) room(s heldSpan, held []heldSpan) int {
-	if d.now().Before(d.holdUntil) {
-		return 0
-	}
-	type free struct{ cpus, memoryMiB float64 }
-	members := map[string]*free{}
+// room is how many more runners each member of a Span can start by its measured idle CPU and memory.
+func (d *dispatcher) room(s heldSpan, held []heldSpan) map[string]int {
+	room := map[string]int{}
 	for name, load := range d.freshLoads(s) {
-		members[name] = &free{load.Idle, float64(load.AvailableMiB - reserveMemoryMiB)}
+		if d.now().Before(d.hold[name]) {
+			continue
+		}
+		cpus, memory := load.Idle, load.AvailableMiB-reserveMemoryMiB
 		// An older Span's guest on the same machine still uses part of it.
 		for _, other := range held {
 			if old, shared := d.freshLoads(other)[name]; shared && other.name != s.name {
-				members[name].cpus -= float64(old.CPUs) - old.Idle
-				members[name].memoryMiB -= float64(old.MemoryMiB - old.AvailableMiB)
+				cpus -= float64(old.CPUs) - old.Idle
+				memory -= old.MemoryMiB - old.AvailableMiB
 			}
 		}
-	}
-	take := func(member *free) {
-		member.cpus -= runnerCPUs
-		member.memoryMiB -= runnerMemoryMiB
-	}
-	idlest := func() *free {
-		var best *free
-		for _, member := range members {
-			if best == nil || member.cpus > best.cpus || member.cpus == best.cpus && member.memoryMiB < best.memoryMiB {
-				best = member
+		for _, job := range s.status.Jobs {
+			if job.Member == name && !job.Done && d.now().Sub(job.Started) < settleTime {
+				cpus -= runnerCPUs
+				memory -= runnerMemoryMiB
 			}
 		}
-		return best
-	}
-	unplaced := 0
-	for _, job := range s.status.Jobs {
-		if job.Done || d.now().Sub(job.Started) >= settleTime {
-			continue
-		}
-		if member := members[job.Member]; member != nil {
-			take(member)
-		} else if job.Member == "" {
-			unplaced++
+		if n := min(int(cpus/runnerCPUs), memory/runnerMemoryMiB); n > 0 {
+			room[name] = n
 		}
 	}
-	for count := -unplaced; ; count++ {
-		best := idlest()
-		if best == nil || best.cpus < runnerCPUs || best.memoryMiB < runnerMemoryMiB {
-			return max(0, count)
-		}
-		take(best)
-	}
+	return room
 }
 
-func (d *dispatcher) launch(ctx context.Context, span string) error {
+func (d *dispatcher) launch(ctx context.Context, span, member string) error {
 	r := liveRunner{marker: newRunner(d.pool, d.now()), Span: span}
 	save := func() error {
 		if err := writePrivate(d.path(r.Name), r); err != nil {
@@ -358,11 +337,11 @@ func (d *dispatcher) launch(ctx context.Context, span string) error {
 		return err
 	}
 	// The next tick learns from the Span whether an unanswered start arrived.
-	if err := d.spans.start(span, StartRequest{ID: r.Name, Stdin: registration}); err != nil {
-		log.Printf("runner %s start unconfirmed: %s", r.Name, err)
+	if err := d.spans.start(span, StartRequest{ID: r.Name, Member: member, Stdin: registration}); err != nil {
+		log.Printf("runner %s start on %s unconfirmed: %s", r.Name, member, err)
 		return nil
 	}
-	log.Printf("runner %s sent to %s", r.Name, span)
+	log.Printf("runner %s sent to %s in %s", r.Name, member, span)
 	return nil
 }
 
@@ -405,7 +384,7 @@ func (d *dispatcher) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSet
 		}
 	}
 	room := d.room(*current, held)
-	if msg == nil && (d.waiting == 0 || room == 0) && d.now().Sub(d.readAt) < heartbeat {
+	if msg == nil && (d.waiting == 0 || len(room) == 0) && d.now().Sub(d.readAt) < heartbeat {
 		return ctx.Err()
 	}
 	set, err := readSet(ctx, d.client, d.pool)
@@ -416,11 +395,14 @@ func (d *dispatcher) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSet
 	stats := set.Statistics
 	// GitHub counts the job of a lost runner as running until it notices, and gives it no second runner.
 	d.waiting = max(0, min(stats.TotalAssignedJobs-covered, stats.TotalAssignedJobs-stats.TotalRunningJobs))
-	for ; d.waiting > 0 && room > 0; room-- {
-		if err := d.launch(ctx, current.name); err != nil {
+	for ; d.waiting > 0 && len(room) > 0; d.waiting-- {
+		member := slices.MaxFunc(slices.Sorted(maps.Keys(room)), func(a, b string) int { return room[a] - room[b] })
+		if err := d.launch(ctx, current.name, member); err != nil {
 			return err
 		}
-		d.waiting--
+		if room[member]--; room[member] == 0 {
+			delete(room, member)
+		}
 	}
 	return ctx.Err()
 }
@@ -442,7 +424,7 @@ func signalAt(pools []*dispatcher, now time.Time, stopping bool) liveSignal {
 
 func newDispatcher(p pool, c spanConfig, dir string, wake func()) *dispatcher {
 	return &dispatcher{pool: p, next: newGeneration(c, p.platform, runnerCommand), dir: dir, spans: spanDir(dir), now: time.Now, ready: readyMembers, wake: wake,
-		kept: map[string]keptRunner{}}
+		kept: map[string]keptRunner{}, hold: map[string]time.Time{}}
 }
 
 func live(ctx context.Context, configPath, dir string) error {

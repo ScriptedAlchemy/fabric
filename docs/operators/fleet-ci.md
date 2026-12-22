@@ -77,7 +77,7 @@ The executable also accepts `serve` and `worker INSTANCE`. The coordinator calls
 
 `fabric-ci-coordinator live` keeps one Span open for each architecture and starts single-use runners on it as placed processes. It replaces the slots above once every job type has passed on it. Until then nothing in the workflow reads its signal, and it must not listen to a scale set the slot coordinator still serves.
 
-- **No slots.** The dispatcher takes every job GitHub assigns. It starts a runner while the members' own kernels measure room for one: 4 idle CPUs, and 8 GiB available beyond a 4 GiB reserve. A new runner counts in full for its first minute. Span chooses the member.
+- **No slots.** The dispatcher takes every job GitHub assigns. It starts a runner while the members' own kernels measure room for one: 4 idle CPUs, and 8 GiB available beyond a 4 GiB reserve. A new runner counts in full for its first minute. It runs on the member with the most room.
 - **Origin.** The origin is a guest with 2 vCPUs and 2 GiB that runs no jobs. It needs a provider of its own, so enroll a second one on a machine of that architecture.
 - **Losses.** When the origin is lost, the dispatcher opens another Span at once and then waits longer after each failure, up to 10 minutes. A lost runner's job is never run again. Its registration is removed as soon as GitHub ends the job.
 - **Restarts.** Each Span belongs to a holder process that outlives the dispatcher. A restarted dispatcher finds its Spans and runners under `~/.local/share/fabric-ci/live-state`.
