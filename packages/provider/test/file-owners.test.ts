@@ -260,7 +260,7 @@ test("a stalled creation holds a request for a second in all, and none after the
     limits[0]!.expire();
     assert.deepEqual((await walk).map((attr: { uid: number }) => attr.uid), [0, 0, 0]);
     assert.equal(limits.length, 1, "three names share one limit");
-    assert.ok(limits[0]!.ms > 0 && limits[0]!.ms <= 1000);
+    assert.equal(Math.round(limits[0]!.ms), 1000);
 
     started = Promise.withResolvers();
     const look = call("getattr", "/a");
