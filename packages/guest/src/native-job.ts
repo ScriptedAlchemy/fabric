@@ -360,7 +360,7 @@ function bytes(value: JobBytes, label: string) {
 const rootSerial = "fabric-root";
 
 export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env = {}, cwd = "/", user, input, onStdin, root, workspaceChanges, workspaceEdits, workspaceOverlay, network }: PayloadOptions = {}, mounts: readonly JobMount[] = [],
-  work?: Pick<WorkDisk, "bytes" | "filesystem">) {
+  work?: Pick<WorkDisk, "bytes" | "filesystem" | "grows">) {
   const file = bytes(command, "command");
   if (!file.length || !Array.isArray(args)) throw new TypeError("A native job requires a command and an argument array");
   if (network !== undefined && network !== "isolated" && network !== "direct") throw new TypeError("network must be \"isolated\" or \"direct\"");
