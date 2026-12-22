@@ -1,10 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
-	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -14,17 +12,8 @@ import (
 // FABRIC_LIVE_SPAN_TEST to name a spanConfig file for providers of this architecture with an origin and two members.
 // FABRIC_LIVE_SPAN_KILL, when set, is a shell command that ends the provider of the second member.
 func TestRealSpan(t *testing.T) {
-	path := os.Getenv("FABRIC_LIVE_SPAN_TEST")
-	if path == "" {
-		t.Skip("needs FABRIC_LIVE_SPAN_TEST")
-	}
-	data, err := os.ReadFile(path)
-	var c spanConfig
-	if err != nil || json.Unmarshal(data, &c) != nil || !c.valid() {
-		t.Fatalf("invalid Span configuration, error %v", err)
-	}
-	pools := livePools()
-	p := pools[slices.IndexFunc(pools[:], func(p pool) bool { return p.platform == "linux/"+runtime.GOARCH })]
+	c := readSpanConfig(t)
+	p := hostPool()
 	p.setID = c.SetID
 	github := newFakeGitHub(p)
 	dir := t.TempDir()
@@ -50,6 +39,9 @@ echo "job ok as $(id -un)"; sleep `+seconds, "job")
 		d := newDispatcher(p, c, dir, func() {})
 		d.client, d.session, d.max = github, github, func(int) {}
 		d.hosts = watch.read
+		if err := d.loadOffers(); err != nil {
+			t.Fatal(err)
+		}
 		d.next = newGeneration(c, p.platform, runner)
 		return d
 	}
@@ -131,8 +123,8 @@ echo "job ok as $(id -un)"; sleep `+seconds, "job")
 		members = append(members, job.Member)
 	}
 	slices.Sort(members)
-	if !slices.Equal(members, c.Members) || d.waiting != 1 {
-		t.Fatalf("jobs on %v with %d waiting, want one on each of %v", members, d.waiting, c.Members)
+	if !slices.Equal(members, c.Members) || d.waiting+len(d.offers) != 1 {
+		t.Fatalf("jobs on %v with %d waiting, want one on each of %v", members, d.waiting+len(d.offers), c.Members)
 	}
 	minted := github.minted
 	d = start(c, script("25"))
