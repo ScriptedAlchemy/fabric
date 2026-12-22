@@ -365,6 +365,26 @@ func checkExt4(device string, spec workSpec) error {
 	return nil
 }
 
+// BusyBox mke2fs makes ext2, where fallocate fails. This is the feature ext4 needs for it: the kernel then
+// gives every new file extents. BusyBox leaves metadata checksums off, so the superblock carries none to update.
+func enableExtents(device string) error {
+	file, err := os.OpenFile(device, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	const incompatibleFeatures, extents = 1024 + 0x60, 0x40
+	features := make([]byte, 4)
+	if _, err := file.ReadAt(features, incompatibleFeatures); err != nil {
+		return err
+	}
+	binary.LittleEndian.PutUint32(features, binary.LittleEndian.Uint32(features)|extents)
+	if _, err := file.WriteAt(features, incompatibleFeatures); err != nil {
+		return err
+	}
+	return file.Sync()
+}
+
 func prepareWork(spec workSpec) error {
 	format, err := spec.guestFormats()
 	if err != nil {
@@ -389,6 +409,9 @@ func prepareWork(spec workSpec) error {
 		spacing := strconv.FormatUint(spec.BytesPerInode, 10)
 		if output, err := exec.Command("/bin/mke2fs", "-F", "-b", "4096", "-I", "256", "-i", spacing, "-m", "0", device).CombinedOutput(); err != nil {
 			return fmt.Errorf("format %s: %w: %s", spec.Serial, err, strings.TrimSpace(string(output)))
+		}
+		if err := enableExtents(device); err != nil {
+			return fmt.Errorf("enable extents on %s: %w", spec.Serial, err)
 		}
 	} else if err := checkExt4(device, spec); err != nil {
 		return err

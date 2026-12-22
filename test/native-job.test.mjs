@@ -1317,8 +1317,12 @@ vm("a guest formats a work disk when the host assigns it the format step", async
   t.after(() => held.close());
   const marker = `marker-${randomUUID()}`;
   const result = await runNativeJob("sh", ["-c", `df -k /tmp | awk 'NR == 2 { print $1, ($2 > 50000 && $2 <= 65536) }'
-stat -f -c '%c' /tmp; echo ${marker} > /tmp/marker; mkfifo /tmp/fifo; test -p /tmp/fifo && echo fifo; sync`], { workDisk: disk });
-  assert.equal(result.stdout.toString(), "overlay 1\n8192\nfifo\n", result.stderr.toString());
+stat -f -c '%c' /tmp; echo ${marker} > /tmp/marker; mkfifo /tmp/fifo; test -p /tmp/fifo && echo fifo
+# Where the filesystem refuses the call, BusyBox fallocate writes to every block instead. Count what reaches the disk.
+for d in /sys/block/vd*; do if [ "$(cat "$d/serial")" = fabric-work ]; then stat=$d/stat; fi; done
+sync; before=$(awk '{ print $7 }' $stat); fallocate -l 33554432 /tmp/reserved; sync
+stat -c '%s' /tmp/reserved; awk -v before=$before '{ print (($7 - before) * 512 < 4194304) ? "reserved" : "written" }' $stat; sync`], { workDisk: disk });
+  assert.equal(result.stdout.toString(), "overlay 1\n8192\nfifo\n33554432\nreserved\n", result.stderr.toString());
   assert.deepEqual(await readdir(directory), []);
   assert.equal(await diskOccurrences(held, marker), 1);
 });
