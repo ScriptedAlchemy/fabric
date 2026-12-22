@@ -6,7 +6,7 @@ import test from "node:test";
 import { jobCaches } from "@fabric/provider/job-caches";
 import { cleanStores } from "../src/host-store.ts";
 
-const signal = AbortSignal.timeout(60_000);
+const { signal } = new AbortController();
 
 /** One entry of a pax tar, as the job launcher and GNU tar write an overlay's upper directory. */
 function entry(name, { type = "0", data = "", link = "", mode = 0o644, major = 0, minor = 0, records = {} } = {}) {

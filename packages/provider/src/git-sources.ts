@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
@@ -18,6 +18,8 @@ export interface GitCommit {
   readonly git: string;
   /** The commit's full object name. */
   readonly commit: string;
+  /** Also bring the commits behind it, and the files to compare it with `base`. */
+  readonly history?: boolean | { readonly base: string };
 }
 
 /** One job's own files at a commit. */
@@ -33,6 +35,8 @@ export interface GitCheckout {
 export interface MissingCommit {
   /** Commits whose files this machine has already, the last used first. */
   readonly have: readonly string[];
+  /** Commits whose history this machine has. Only for a source with history. */
+  readonly history: readonly string[];
   readonly reason: string;
 }
 
@@ -50,7 +54,7 @@ const maxCommits = 64;
 export const unusedMs = 7 * 86_400_000;
 
 /** Refuse what is not a plain https address or a full object name, before either reaches Git. */
-export function checkCommit({ git, commit }: GitCommit, protocol = "https") {
+export function checkCommit({ git, commit, history }: GitCommit, protocol = "https") {
   let url;
   try { url = new URL(git); } catch { throw new GitSourceError("A Git source needs an https address."); }
   // The address is not repeated in these messages, because it can hold a password.
@@ -58,8 +62,11 @@ export function checkCommit({ git, commit }: GitCommit, protocol = "https") {
   if (url.username || url.password || url.search || url.hash) {
     throw new GitSourceError("The address of a Git source cannot hold credentials, a query or a fragment. Name a local clone as repository instead.");
   }
-  if (!objectName.test(commit)) throw new GitSourceError("A Git source needs the commit's full object name.");
-  return { git: url.href, commit };
+  const base = typeof history === "object" ? history.base : undefined;
+  if (!objectName.test(commit) || base !== undefined && (!objectName.test(base) || base.length !== commit.length)) {
+    throw new GitSourceError("A Git source needs the commit's full object name.");
+  }
+  return { git: url.href, commit, past: Boolean(history), base, needed: base ? [commit, base] : [commit] };
 }
 
 /**
@@ -68,7 +75,8 @@ export function checkCommit({ git, commit }: GitCommit, protocol = "https") {
  * What a remote gives to anybody is kept once for each address. What a submitter sent is kept apart, for that submitter
  * alone, so nobody gets a private commit by naming it. Only packs that Git has verified enter a store, each by a rename,
  * and a commit counts as present once its record exists. An interrupted fetch leaves only a directory in `checkouts`.
- * Jobs never see a store.
+ * Jobs never see a store. History is kept in stores of its own, with commits and trees but no old files: a record there
+ * means that the whole history behind the commit is present.
  */
 export function gitSources(machine = machineDirectory(), {
   floorBytes = diskFloorBytes, protocol = "https",
@@ -78,8 +86,14 @@ export function gitSources(machine = machineDirectory(), {
   const stores = join(machine, "git"), scratch = join(machine, "checkouts");
   const { ready, work } = machineScratch(machine, floorBytes, "the Git source", message => new GitSourceError(message), [stores]);
 
-  const storeOf = (git: string, commit: string, submitter = "") =>
-    join(stores, createHash("sha256").update([git, commit.length, submitter].join("\0")).digest("hex"));
+  const storeOf = (git: string, commit: string, ...of: string[]) =>
+    join(stores, createHash("sha256").update([git, commit.length, ...of].join("\0")).digest("hex"));
+  /** The stores of files and of history: what anybody may use, then what this submitter sent. */
+  function storesOf({ git, commit, past }: ReturnType<typeof checkCommit>, submitter: string) {
+    const files = [storeOf(git, commit, ""), storeOf(git, commit, submitter)] as const;
+    const history = [storeOf(git, commit, "", "history"), storeOf(git, commit, submitter, "history")] as const;
+    return { files, history, read: past ? [...files, ...history] : files };
+  }
 
   /** A bare repository in scratch that reads the stores' objects and offers their commits to a remote. */
   async function borrow(directory: string, commit: string, from: readonly string[], signal: AbortSignal, bare = true) {
@@ -130,12 +144,20 @@ export function gitSources(machine = machineDirectory(), {
     // Git would follow a tag to its commit, and the job would get another commit than the one named.
     const types = await git(["cat-file", "--batch-check=%(objecttype)"], lines(commits));
     if (types !== "commit\n".repeat(commits.length)) throw new GitSourceError(`${commits.length === 1 ? commits[0] : "An object"} is not a commit this machine has.`);
-    await git(["rev-list", "--objects", "--quiet", "--stdin"], lines(commits));
+    await git(["rev-list", "--objects", "--quiet", "--stdin"], lines(commits.map(name => `${name}^{tree}`)));
   }
 
+  /** Every commit and tree behind these commits is here. */
+  const completeHistory = (git: Borrowed["git"], commits: readonly string[]) =>
+    git(["rev-list", "--objects", "--filter=blob:none", "--quiet", "--stdin"], lines(commits));
+
   /** Whether these commits are whole. A record alone proves nothing: a submitter's store counts on objects of the shared one. */
-  async function whole(git: Borrowed["git"], commits: readonly string[], stores: readonly string[], signal: AbortSignal) {
-    try { await complete(git, commits); return true; }
+  async function whole(git: Borrowed["git"], commits: readonly string[], stores: readonly string[], signal: AbortSignal, past: readonly string[] = []) {
+    try {
+      await complete(git, commits);
+      if (past.length) await completeHistory(git, past);
+      return true;
+    }
     catch (error) {
       signal.throwIfAborted();
       if (!(error instanceof GitSourceError)) throw error;
@@ -144,21 +166,22 @@ export function gitSources(machine = machineDirectory(), {
     }
   }
 
-  async function fetch(source: GitCommit, store: string, wanted: string, signal: AbortSignal) {
+  /** Fetch a commit and its files into a store, or with `past` its history without them. */
+  async function fetch(source: GitCommit, store: string, wanted: string, signal: AbortSignal, past = false) {
     await work(signal, async (directory, signal) => {
       const { git, base } = await borrow(directory, wanted, [store], signal);
       const known = (await commitsIn(store)).slice(0, maxCommits).map(({ name }) => name);
-      await shallow(base, known);
+      if (!past) await shallow(base, known);
       await writeFile(join(base, "packed-refs"), known.map(name => `${name} refs/have/${name}\n`).join(""));
-      await git(["fetch", "-q", "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--no-recurse-submodules",
+      await git(["fetch", "-q", past ? "--filter=blob:none" : "--depth=1", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--no-recurse-submodules",
         "--", source.git, wanted]);
-      await complete(git, [wanted]);
+      await (past ? completeHistory : complete)(git, [wanted]);
       await publish(base, store, wanted);
     });
   }
 
   /** Join a store's packs once there are many, without the commits nobody used for a week. Skipped while the store is read. */
-  async function tidy(store: string, signal: AbortSignal) {
+  async function tidy(store: string, past: boolean, signal: AbortSignal) {
     const packs = async () => (await readdir(join(store, "objects/pack")).catch(absent) ?? []).filter(name => name.endsWith(".idx"));
     if ((await packs()).length <= maxPacks) return;
     using alone = await tryRootBuildLock(store + ".lock", "exclusive");
@@ -167,7 +190,7 @@ export function gitSources(machine = machineDirectory(), {
       const old = await packs(), commits = (await commitsIn(store)).map(({ name, at }) => ({ name, kept: Date.now() - at < unusedMs }));
       const kept = commits.filter(commit => commit.kept).map(({ name }) => name);
       const { git, base } = await borrow(directory, commits[0]?.name ?? "", [store], signal);
-      await shallow(base, kept);
+      if (!past) await shallow(base, kept);
       // Objects of the shared store are not here. Whoever needs one finds it missing and has it sent again.
       const joined = (await git(["pack-objects", "-q", "--revs", "--missing=allow-any", join(base, "objects/pack/pack")], lines(kept))).trim();
       for (const { name, kept } of commits) if (!kept) await rm(join(store, "commits", name));
@@ -179,28 +202,57 @@ export function gitSources(machine = machineDirectory(), {
     });
   }
 
-  async function checkout(source: GitCommit, from: readonly string[], signal: AbortSignal): Promise<GitCheckout | undefined> {
+  /** The commit that a three-dot diff compares with, or none when the stores cannot tell. */
+  async function mergeBases(git: Borrowed["git"], base: string | undefined, commit: string) {
+    if (!base) return [];
+    try { return (await git(["merge-base", "--all", base, commit])).split("\n").filter(Boolean).slice(0, 1); }
+    catch (error) {
+      if (!(error instanceof GitSourceError)) throw error;
+      return [];
+    }
+  }
+
+  /** The job's folder, from stores that hold all of it, or nothing when they do not. */
+  async function checkout(source: ReturnType<typeof checkCommit>, stores: ReturnType<typeof storesOf>, signal: AbortSignal): Promise<GitCheckout | undefined> {
+    const { commit, past, needed } = source, from = stores.read;
     return work(signal, async (directory, signal) => {
-      const { git, base } = await borrow(directory, source.commit, from, signal, false);
-      await shallow(base, [source.commit]);
-      if (!await whole(git, [source.commit], from, signal)) return;
-      await git(["-c", "checkout.workers=8", "checkout", "-q", "--detach", source.commit]);
+      const { git, base } = await borrow(directory, commit, from, signal, false);
+      // Git treats a shallow commit as if it had no parents. With history it has to see them.
+      if (!past) await shallow(base, [commit]);
+      const files = [...needed, ...await mergeBases(git, source.base, commit)];
+      if (!await whole(git, files, from, signal, past ? needed : [])) return;
+      await git(["-c", "checkout.workers=8", "checkout", "-q", "--detach", commit]);
       if (process.platform === "darwin" && await git(["status", "--porcelain", "-uno"])) {
         throw new GitSourceError("The commit has file names that this machine's disk cannot keep apart. Run the job on a Linux machine.");
       }
       const notes = await missingFiles(git);
-      await git(["pack-objects", "-q", "--revs", join(base, "objects/pack/pack")], source.commit + "\n");
+      const pack = join(base, "objects/pack/pack");
+      if (!past) await git(["pack-objects", "-q", "--revs", pack], commit + "\n");
+      else {
+        const trees = await git(["rev-list", "--objects", "--stdin"], lines(files.map(name => `${name}^{tree}`)));
+        await git(["pack-objects", "-q", pack], trees);
+        const behind = await git(["rev-list", "--objects", "--filter=blob:none", "--stdin"], lines(needed));
+        await git(["pack-objects", "-q", pack], behind);
+        // Old files are absent on purpose, which Git accepts in a partial clone.
+        for (const name of await readdir(dirname(pack))) if (name.endsWith(".pack")) await writeFile(join(dirname(pack), name.replace(/pack$/, "promisor")), "");
+        for (const setting of [["core.repositoryformatversion", "1"], ["extensions.partialclone", "origin"],
+          ["remote.origin.promisor", "true"], ["remote.origin.partialclonefilter", "blob:none"]]) await git(["config", ...setting]);
+      }
       await rm(join(base, "objects/info/alternates"));
       await git(["config", "remote.origin.url", source.git]);
       const now = new Date();
-      for (const store of from) await utimes(join(store, "commits", source.commit), now, now).catch(absent);
+      for (const store of from) await utimes(join(store, "commits", commit), now, now).catch(absent);
       return { directory, notes, async close() {
         await removeTree(directory);
         // Nobody waits for this job any more.
-        for (const store of from) await tidy(store, AbortSignal.timeout(10 * 60_000)).catch(error => process.emitWarning(error));
+        for (const store of from) {
+          await tidy(store, stores.history.includes(store), AbortSignal.timeout(10 * 60_000)).catch(error => process.emitWarning(error));
+        }
       } };
     }, true);
   }
+
+  const has = async (store: string, name: string) => await stat(join(store, "commits", name)).catch(absent) !== undefined;
 
   return {
     /**
@@ -208,26 +260,30 @@ export function gitSources(machine = machineDirectory(), {
      * commits in `near` are fetched, and the answer says what `receive` can leave out.
      */
     async checkout(named: GitCommit, submitter: string, near: readonly string[], signal: AbortSignal): Promise<GitCheckout | MissingCommit> {
-      const source = checkCommit(named, protocol), { git, commit } = source;
+      const source = checkCommit(named, protocol), { commit, past, needed } = source;
       if (near.length > maxCommits || !near.every(name => objectName.test(name) && name.length === commit.length)) {
         throw new GitSourceError(`Name at most ${maxCommits} commits near the wanted one, each by its full object name.`);
       }
       await ready();
-      const shared = storeOf(git, commit), own = storeOf(git, commit, submitter);
-      using _shared = await lockStore(shared, "read", signal);
-      using _own = await lockStore(own, "read", signal);
-      const has = async (store: string, name: string) => await stat(join(store, "commits", name)).catch(absent) !== undefined;
-      const present = async () => await has(shared, commit) || await has(own, commit) ? checkout(source, [shared, own], signal) : undefined;
+      const stores = storesOf(source, submitter), [shared, own] = stores.files, [sharedPast, ownPast] = stores.history;
+      using held = new DisposableStack();
+      for (const store of stores.read) held.use(await lockStore(store, "read", signal));
+      const hasPast = async (name: string) => await has(sharedPast, name) || await has(ownPast, name);
+      const hasFiles = async (name: string) => await has(shared, name) || await has(own, name);
+      const every = async (names: readonly string[], present: (name: string) => Promise<boolean>) => (await Promise.all(names.map(present))).every(Boolean);
+      // A submitter's history store holds the files it sent too, so only the checkout can tell whether they are all here.
+      const present = async () => await every(needed, past ? hasPast : hasFiles) ? checkout(source, stores, signal) : undefined;
       const found = await present();
       if (found) return found;
       let reason = "";
-      {
+      /** Get what is needed into a shared store, and what is near it when the remote does not have all of that. */
+      const gather = async (store: string, wanted: readonly string[], here: (name: string) => Promise<boolean>, historic: boolean) => {
         // Jobs that need the same repository wait for one fetch, whichever provider of this machine makes it.
-        using _fetching = await lockStore(shared, "write", signal);
-        for (const wanted of [commit, ...near]) {
+        using _fetching = await lockStore(store, "write", signal);
+        for (const name of new Set([...wanted, ...near])) {
+          if (!wanted.includes(name) && await every(wanted, here)) break;
           try {
-            if (!await has(shared, wanted)) await fetch(source, shared, wanted, signal);
-            if (wanted === commit) break;
+            if (!await here(name)) await fetch(source, store, name, signal, historic);
           } catch (error) {
             signal.throwIfAborted();
             if (!(error instanceof GitSourceError)) throw error;
@@ -236,32 +292,47 @@ export function gitSources(machine = machineDirectory(), {
             if (!/not our ref|unadvertised object/.test(error.message)) break;
           }
         }
+      };
+      let files = needed;
+      if (past) {
+        await gather(sharedPast, needed, hasPast, true);
+        if (source.base && await every(needed, hasPast)) {
+          files = [...needed, ...await work(signal, async (directory, signal) => {
+            const { git } = await borrow(directory, commit, stores.read, signal);
+            return mergeBases(git, source.base, commit);
+          })];
+        }
       }
+      await gather(shared, files, past ? name => has(shared, name) : hasFiles, false);
       const fetched = await present();
       if (fetched) return fetched;
+      const recent = async (stores: readonly string[]) =>
+        (await Promise.all(stores.map(commitsIn))).flat().sort((a, b) => b.at - a.at).slice(0, maxCommits).map(({ name }) => name);
       const sent = (await commitsIn(own)).map(({ name }) => name);
       const usable = !sent.length || await work(signal, async (directory, signal) => {
         const { git, base } = await borrow(directory, commit, [shared, own], signal);
         await shallow(base, sent);
         return whole(git, sent, [own], signal);
       });
-      const have = [...usable ? await commitsIn(own) : [], ...await commitsIn(shared)].sort((a, b) => b.at - a.at);
-      return { have: have.slice(0, maxCommits).map(({ name }) => name), reason };
+      return { have: await recent(usable ? [own, shared] : [shared]), history: past ? await recent([ownPast, sharedPast]) : [], reason };
     },
 
     /** Take a pack with what this machine lacks of a commit, for this submitter's jobs only. */
     async receive(named: GitCommit, submitter: string, pack: Readable, signal: AbortSignal) {
-      const { git: address, commit } = checkCommit(named, protocol);
+      const source = checkCommit(named, protocol), { commit, past, needed } = source;
       await ready();
-      const shared = storeOf(address, commit), own = storeOf(address, commit, submitter);
-      using _shared = await lockStore(shared, "read", signal);
-      using _own = await lockStore(own, "read", signal);
+      const stores = storesOf(source, submitter);
+      using held = new DisposableStack();
+      for (const store of stores.read) held.use(await lockStore(store, "read", signal));
       await work(signal, async (directory, signal) => {
-        const { git, base } = await borrow(directory, commit, [shared, own], signal);
-        await shallow(base, [commit]);
-        await git(["index-pack", "--stdin", "--strict"], pack);
-        await complete(git, [commit]);
-        await publish(base, own, commit);
+        const { git, base } = await borrow(directory, commit, stores.read, signal);
+        if (!past) await shallow(base, [commit]);
+        // With history old files are absent, so Git can check each object but not that every link leads somewhere.
+        await git(["index-pack", "--stdin", past ? "--fsck-objects" : "--strict"], pack);
+        if (past) await completeHistory(git, needed);
+        await complete(git, [...needed, ...await mergeBases(git, source.base, commit)]);
+        const store = past ? stores.history[1] : stores.files[1];
+        for (const name of needed) await publish(base, store, name);
       });
     },
   };
@@ -302,7 +373,10 @@ async function missingFiles(git: (args: readonly string[]) => Promise<string>) {
 async function runGit(directory: string, args: readonly string[], signal: AbortSignal, protocol: string, input?: Readable | string) {
   signal.throwIfAborted();
   const env: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH, LC_ALL: "C", HOME: directory, XDG_CONFIG_HOME: directory, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+    PATH: process.env.PATH, LC_ALL: "C",
+    // A machine may have to trust a private certificate authority, such as a proxy's.
+    GIT_SSL_CAINFO: process.env.GIT_SSL_CAINFO ?? process.env.SSL_CERT_FILE,
+    HOME: directory, XDG_CONFIG_HOME: directory, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_ATTR_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: protocol, GIT_CEILING_DIRECTORIES: join(directory, ".."),
   };
   const fixed = ["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.logAllRefUpdates=false", "credential.helper=", "gc.auto=0",
