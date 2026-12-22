@@ -15,7 +15,7 @@ import (
 
 func testPool() pool {
 	p := (config{}).pools()[0]
-	p.setID = 17
+	p.setID, p.limit = 17, 4
 	return p
 }
 
@@ -133,7 +133,7 @@ func TestScaleSetDemandAndPartialAcquisition(t *testing.T) {
 
 func TestScaleSetServesFreshDemandDuringUncertainHold(t *testing.T) {
 	p := (config{}).pools()[1]
-	p.setID = 4
+	p.setID, p.limit = 4, 2
 	f := newFakeScaleSet(p)
 	dir := t.TempDir()
 	m := marker{Name: p.label + "-aaaaaaaaaaaaaaaaaaaaaaaa", Phase: "dispatch", FabricID: fabricTestID,
@@ -187,7 +187,7 @@ func TestScaleSetForgetsClearedAssignment(t *testing.T) {
 	for _, changed := range []string{"marker", "activity", "session"} {
 		t.Run(changed, func(t *testing.T) {
 			p := (config{}).pools()[1]
-			p.setID = 4
+			p.setID, p.limit = 4, 2
 			f := newFakeScaleSet(p)
 			dir := t.TempDir()
 			path := filepath.Join(dir, "x64-1.json")

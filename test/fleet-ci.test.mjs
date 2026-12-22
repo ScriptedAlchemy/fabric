@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
+import slotLimits from "../scripts/fleet-ci/coordinator/slots.json" with { type: "json" };
 import { chooseRunners, kernelRunner } from "../scripts/fleet-ci/routing.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
@@ -180,12 +181,15 @@ test("each initial PR route consumes one slot from a fresh capacity snapshot", (
   const now = 1_000_000;
   const internal = { internal: true };
   for (const input of [undefined, "broken", "null", "{}", snapshot(now - 180_000, 4, 2), snapshot(now + 1, 4, 2),
-    snapshot(now, 5, 1), snapshot(now, 1, 3), snapshot(now, 1, -1), snapshot(now, 1.5, 2), snapshot(now, "1", 2), snapshot(now, null, 2),
+    snapshot(now, slotLimits[armLabel] + 1, 1), snapshot(now, 1, slotLimits[x64Label] + 1), snapshot(now, 1, -1), snapshot(now, 1.5, 2), snapshot(now, "1", 2), snapshot(now, null, 2),
     JSON.stringify({ at: now, free: { [armLabel]: 1, unknown: 0 } }),
     JSON.stringify({ at: now, free: { [armLabel]: 1, [x64Label]: 2, unknown: 0 } }),
     JSON.stringify({ at: now, free: { [armLabel]: 1, [x64Label]: 2 }, extra: true })]) {
     assert.deepEqual(chooseRunners(input, internal, now), hosted);
   }
+  assert.deepEqual(chooseRunners(snapshot(now, slotLimits[armLabel], slotLimits[x64Label]), internal, now), {
+    fleet: armLabel, helpers: armLabel, checks: x64Label, warmKernel: armLabel,
+  });
   assert.deepEqual(chooseRunners(snapshot(now, 1, 1), internal, now), { ...hosted, helpers: armLabel, checks: x64Label });
   assert.deepEqual(chooseRunners(snapshot(now, 1, 0), internal, now), { ...hosted, checks: armLabel });
   assert.deepEqual(chooseRunners(snapshot(now, 0, 2), internal, now), { ...hosted, checks: x64Label, fleet: x64Label });
@@ -204,14 +208,15 @@ test("each initial PR route consumes one slot from a fresh capacity snapshot", (
 });
 
 test("portable jobs can use either architecture without spending any slot twice", () => {
-  for (let arm = 0; arm <= 4; arm++) {
-    for (let x64 = 0; x64 <= 2; x64++) {
+  for (let arm = 0; arm <= slotLimits[armLabel]; arm++) {
+    for (let x64 = 0; x64 <= slotLimits[x64Label]; x64++) {
       const routes = chooseRunners(snapshot(1, arm, x64), { internal: true }, 1);
       const labels = Object.values(routes);
       const armUsed = labels.filter(label => label === armLabel).length;
       const x64Used = labels.filter(label => label === x64Label).length;
       assert.ok(armUsed <= arm && x64Used <= x64);
-      assert.equal(armUsed + x64Used, Math.min(arm + x64, 4));
+      // Only an ARM64 slot can run the helpers, so x64 serves at most three of the four jobs.
+      assert.equal(armUsed + x64Used, Math.min(arm + Math.min(x64, 3), 4));
       assert.notEqual(routes.helpers, x64Label);
     }
   }
@@ -274,8 +279,8 @@ test("the router emits fresh smoke outputs and keeps fork and main smoke jobs ho
   assert.deepEqual(run({}, fresh, "--smoke"), smoke);
   assert.deepEqual(run(main, fresh, "--smoke"), smoke);
   assert.deepEqual(run(internal, snapshot(0, 4, 2), "--smoke"), smoke);
-  assert.deepEqual(run(internal, snapshot(Date.now(), 1, 3), "--smoke"), smoke);
-  assert.deepEqual(run(internal, snapshot(Date.now(), 5, 1), "--smoke"), smoke);
+  assert.deepEqual(run(internal, snapshot(Date.now(), 1, slotLimits[x64Label] + 1), "--smoke"), smoke);
+  assert.deepEqual(run(internal, snapshot(Date.now(), slotLimits[armLabel] + 1, 1), "--smoke"), smoke);
   assert.deepEqual(run(internal, fresh), { fleet: hosted.fleet, helpers: hosted.helpers, checks: x64Label, kernel: hosted.warmKernel });
 });
 

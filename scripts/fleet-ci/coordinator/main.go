@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,11 @@ import (
 )
 
 const requestTimeout = 20 * time.Second
+
+// Runner routing reads the same file, so both always agree on the limits.
+//
+//go:embed slots.json
+var slotLimits []byte
 
 var (
 	repositoryName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$`)
@@ -48,9 +54,13 @@ func (c config) pools() [2]pool {
 		}
 		return 0
 	}
+	var limits map[string]int
+	if err := json.Unmarshal(slotLimits, &limits); err != nil {
+		panic(err)
+	}
 	return [2]pool{
-		{"arm64", "fabric-jit-arm64", "linux/arm64", c.ARM64.Image, 4, id(c.ARM64)},
-		{"x64", "fabric-jit-x64", "linux/amd64", c.X64.Image, 2, id(c.X64)},
+		{"arm64", "fabric-jit-arm64", "linux/arm64", c.ARM64.Image, limits["fabric-jit-arm64"], id(c.ARM64)},
+		{"x64", "fabric-jit-x64", "linux/amd64", c.X64.Image, limits["fabric-jit-x64"], id(c.X64)},
 	}
 }
 

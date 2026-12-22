@@ -109,7 +109,8 @@ func TestPrivateConfigurationAndSlotNames(t *testing.T) {
 	if err := writePrivate(filepath.Join(home, ".config", "fabric-ci-jit.json"), valid); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"arm64-0", "arm64-5", "arm64-01", "x64-3", "amd64-1", "../x64-1"} {
+	pools := valid.pools()
+	for _, name := range []string{"arm64-0", pools[0].slot(pools[0].limit + 1), "arm64-01", pools[1].slot(pools[1].limit + 1), "amd64-1", "../x64-1"} {
 		if err := run(t.Context(), []string{"worker", name}); err == nil || err.Error() != "unsupported worker instance" {
 			t.Fatalf("worker accepted %q: %v", name, err)
 		}

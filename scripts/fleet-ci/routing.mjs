@@ -1,8 +1,8 @@
 import { appendFileSync } from "node:fs";
+import poolLimits from "./coordinator/slots.json" with { type: "json" };
 
 const armLabel = "fabric-jit-arm64";
 const x64Label = "fabric-jit-x64";
-const poolLimits = { [armLabel]: 4, [x64Label]: 2 };
 
 export function chooseRunners(snapshot, { internal, main, smoke = false }, now) {
   let capacity;
