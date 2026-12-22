@@ -7,8 +7,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { startSpan } from "@fabric/client/span";
 import { PeerJobClient } from "@fabric/client/peer-jobs";
-import { encodeSpanPeerOpen, SpanFrameReader, spanDataBytes, spanFrameParts, spanPeerControl, spanWindowBytes } from "@fabric/contract/span";
-import { parsePeerJobInput, peerJobControl, peerOperation } from "@fabric/contract/peer";
+import { EnrolledProviderPool } from "@fabric/client/provider-pool";
+import { encodeSpanPeerOpen, SpanFrameReader, spanDataBytes, spanFrameParts, spanPeerControl, spanWindowBytes, spanWire } from "@fabric/contract/span";
+import { encodePeerJobReply, parsePeerJobInput, peerJobControl, peerOperation } from "@fabric/contract/peer";
 import { providerIdentity } from "@fabric/provider/provider-identity";
 import { providerFixture } from "./provider-fixture.mjs";
 
@@ -693,3 +694,29 @@ test("a missing final pair acknowledgement fails close on an otherwise live sess
   release.resolve();
   for (const fixture of fixtures.values()) assert.equal(fixture.server.active.size, 0);
 });
+
+for (const build of ["older", "updated"]) {
+  test(`a member meets a Span stream format from an ${build} build once and starts no guest`, async t => {
+    let submissions = 0, started = 0;
+    const fixture = await providerFixture(t, { startGuest() { started++; return {}; },
+      observePeer(_session, header, _body, _signal, handle) {
+        if (header.operation !== peerOperation.job || header.handle !== peerJobControl.start) return handle();
+        submissions++;
+        // A build from before the format had a number refuses the field it does not know, in these words.
+        return build === "updated" ? handle() : { body: encodePeerJobReply({ refused: { status: 400, name: "BadRequest",
+          message: "$.span.wire: Field is not valid here.", host: "beta" } }) };
+      } });
+    const { capabilities, offer } = await fixture.view();
+    const registry = { refresh: async () => {}, list: () => [{ state: "ready", capabilities, offer: { ...offer, at: Date.now() } }], target: () => fixture.address };
+    const pool = new EnrolledProviderPool(registry, { grant: async () => fixture.token }, fixture.key);
+    const id = randomUUID();
+    const [result] = await pool.schedule([{ isolation: "guest", where: { kind: "provider", id: fixture.key.id }, command: "agent", cpus: 1, memoryMiB: 256 }], {
+      deadlineMs: 5_000, signal: t.signal, onStdin() {},
+      span: { jobs: [{ provider: fixture.key.id, job: id }, { provider: `SHA256:${"b".repeat(64)}`, job: randomUUID() }], agentBytes: 1,
+        wire: build === "updated" ? spanWire + 1 : spanWire } });
+    assert.equal(result.outcome.status, "refused");
+    assert.match(result.outcome.reason.providers[0].why, /Fabric version relays Span streams in another format/);
+    assert.equal(submissions, 1, "waiting cannot change a provider's build");
+    assert.equal(started, 0);
+  });
+}

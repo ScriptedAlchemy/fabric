@@ -62,10 +62,16 @@ export interface SpanJobMember {
   readonly job: JobId;
 }
 
-/** The first job is the origin. */
+/** The frame format members relay to each other. Raise it with any change to those frames, so a provider with another format refuses its member before boot. */
+export const spanWire = 1;
+/** Where a refusal for another format points. A provider from before the number existed names the same unknown field. */
+export const spanWirePath = "$.span.wire";
+
+/** The first job is the origin. `wire` is present exactly when there is another member to relay to. */
 export interface SpanJob {
   readonly jobs: readonly SpanJobMember[];
   readonly agentBytes: number;
+  readonly wire?: typeof spanWire;
 }
 
 export interface SpanPeerOpen {
@@ -78,9 +84,14 @@ export function parseSpanJob(value: unknown): ParseResult<SpanJob> {
   const path = "$.span";
   const record = recordAt(value, path);
   if (!record.ok) return record;
-  const extra = onlyFields(record.value, ["agentBytes", "jobs"], path);
+  const { agentBytes, jobs, wire } = record.value;
+  const relays = Array.isArray(jobs) && jobs.length > 1;
+  // Compare this first, because another format can also change the fields below.
+  if (wire !== (relays ? spanWire : undefined)) {
+    return fail(spanWirePath, "invalid-value", `This provider relays Span streams in format ${spanWire}. Run the same Fabric version on every member and the submitter.`);
+  }
+  const extra = onlyFields(record.value, ["agentBytes", "jobs", "wire"], path);
   if (extra) return extra;
-  const { agentBytes, jobs } = record.value;
   if (!integer(agentBytes, 1, 32 * spanWindowBytes)) return fail(path, "invalid-value", "Invalid Span agent size.");
   if (!Array.isArray(jobs) || jobs.length < 1 || jobs.length > 64) {
     return fail(path, "invalid-value", "Expected one to 64 Span members.");
@@ -101,7 +112,7 @@ export function parseSpanJob(value: unknown): ParseResult<SpanJob> {
     }
     roster.push({ provider: provider.value, job: job.value });
   }
-  return ok({ agentBytes, jobs: roster });
+  return ok({ agentBytes, jobs: roster, ...(relays && { wire: spanWire }) });
 }
 
 export const encodeSpanPeerOpen = (open: SpanPeerOpen) => textEncoder.encode(JSON.stringify(open));
