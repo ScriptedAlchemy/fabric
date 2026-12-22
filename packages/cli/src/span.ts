@@ -17,7 +17,7 @@ import type { Fleet } from "./fleet.ts";
 import { assertMembersBoot, eligibleMembers, guestCpuLimit, memberBootRefusal, runsNativeSpan, spanArchitecture } from "./placement.ts";
 import type { GuestRequest, GuestSize } from "./local.ts";
 import { runVitest, type VitestRun } from "./vitest-run.ts";
-import { guestOptions, parseGuestArguments, runReporter } from "./run.ts";
+import { guestOptions, parseGuestArguments, parseGuestSize, runReporter } from "./run.ts";
 import { publishExport } from "./share.ts";
 import { publishSpanSeed } from "./span-seed.ts";
 import { createSpanScratch, releaseSpanScratch } from "./span-scratch.ts";
@@ -184,6 +184,8 @@ type FleetSpanOptions = {
   backend: Backend | undefined;
   deadlineHint?: string;
   memberSizes?: MemberSizes;
+  /** The origin's own size. The other members keep the request's. */
+  originSize?: GuestSize;
   workspace?: boolean;
 };
 /** A span's report, with why its scratch directory could not be removed when that failed. */
@@ -288,7 +290,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
 }
 
 function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
-  request: Omit<GuestRequest, "command">, { mounts, deadlineAt, backend, memberSizes, localExports, privateDisk = false,
+  request: Omit<GuestRequest, "command">, { mounts, deadlineAt, backend, memberSizes, originSize, localExports, privateDisk = false,
     deadlineHint = "Pass --deadline DURATION to allow longer, such as --deadline 5m." }:
     Omit<FleetSpanOptions, "home"> & { localExports: ReadonlySet<Mount["export"]>; privateDisk?: boolean },
   io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">): Span {
@@ -299,7 +301,7 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
   return startSpan({ ...io, providers, origin, startupMs: remainingAdmissionMs(deadlineAt), startupHint: deadlineHint, agent: () => agent,
     async submit(provider, member) {
       const memberBackend = backend ?? (wasmOnly.has(provider.id) ? "wasm" : undefined);
-      const size = memberSizes ? memberSizes.get(provider.id) : request.size;
+      const size = memberSizes ? memberSizes.get(provider.id) : provider.id === origin && originSize || request.size;
       if (!size) throw new Error(`Missing guest size for Span provider ${provider.name}.`);
       // The member seals its file tree as root and then runs the root command as the requested user.
       const { user, cwd, ...asRoot } = request;
@@ -348,7 +350,7 @@ export async function spanCommand(args: string[], help: () => void) {
   const { values } = parseArgs({
     args: delimiter < 0 ? args : args.slice(0, delimiter), options: { ...guestOptions,
       provider: { type: "string", multiple: true }, origin: { type: "string" }, backend: { type: "string" },
-      "max-resources": { type: "boolean" },
+      "max-resources": { type: "boolean" }, "origin-cpus": { type: "string" }, "origin-memory-mib": { type: "string" }, user: { type: "string" },
       stdin: { type: "boolean" }, record: { type: "string" }, network: { type: "string" }, "report-fd": { type: "string" }, "record-fd": { type: "string" }, help: { type: "boolean", short: "h" },
     },
   });
@@ -359,6 +361,9 @@ export async function spanCommand(args: string[], help: () => void) {
     throw new UsageError("Use --max-resources without --cpus or --memory-mib.");
   }
   const requested = parseGuestArguments(values, "fleet", args.slice(delimiter + 1));
+  const ownSize = parseGuestSize({ cpus: values["origin-cpus"], "memory-mib": values["origin-memory-mib"] }, "origin-");
+  const originSize = Object.keys(ownSize).length ? { ...requested.request.size, ...ownSize } : undefined;
+  if (originSize && (maxResources || !values.origin)) throw new UsageError("--origin-cpus and --origin-memory-mib need --origin and do not go with --max-resources.");
   const backend = spanBackend(values.backend);
   const network = values.network === undefined ? undefined : parseNetworkOption(values.network);
   if (network) requested.request.network = network;
@@ -411,17 +416,19 @@ export async function spanCommand(args: string[], help: () => void) {
     const initial = await selectSpanProviders(fleet, values.provider, requested.architecture, signal);
     const architecture = spanArchitecture(initial, pinnedBackend, requested.architecture);
     const { selected, memberSizes } = selectSpanAdmission(initial, values.provider, pinnedBackend, roots, network, maxResources, architecture);
-    if (!memberSizes) assertMembersBoot(selected, requested.request.size, pinnedBackend, network, roots, architecture);
+    const matches = values.origin === undefined ? [selected[0]!]
+      : selected.filter(({ capabilities: { id, name } }) => values.origin === id || values.origin === name);
+    if (!matches.length) throw new UsageError("--origin must name one of the selected span providers.");
+    if (matches.length > 1) throw new UsageError("Multiple span providers match --origin. Use the provider ID.");
+    const origin = matches[0]!.capabilities;
+    const alike = originSize ? selected.filter(view => view !== matches[0]) : selected;
+    if (originSize) assertMembersBoot(matches, originSize, pinnedBackend, network, roots, architecture);
+    if (!memberSizes) assertMembersBoot(alike, requested.request.size, pinnedBackend, network, roots, architecture);
     const { request } = await prepareFleetGuest(fleet, requested.request, requested.image, architecture, signal, selected);
     spanRootFits(selected, fleet.architecture);
     const providers = selected.map(({ capabilities: { id, name } }) => ({ id, name }));
-    const origin = values.origin === undefined ? providers[0] : providers.find(({ id, name }) => values.origin === id || values.origin === name);
-    if (!origin) throw new UsageError("--origin must name one of the selected span providers.");
-    if (values.origin && providers.filter(({ name }) => values.origin === name).length > 1) {
-      throw new UsageError("Multiple span providers match --origin. Use the provider ID.");
-    }
     const binaries = await prepareSpanMembers(selected, pinnedBackend, architecture);
-    const guest = memberSizes ? request : spanGuest(request, selected, !!fleet.root);
+    const guest = memberSizes ? request : spanGuest(request, alike, !!fleet.root);
     const { history } = await import("./jobs.ts");
     using store = await history(fleet.home);
     const workload = createHash("sha256").update(JSON.stringify(["span", args])).digest("hex");
@@ -431,7 +438,7 @@ export async function spanCommand(args: string[], help: () => void) {
     }, signal, async job => {
       reports.started(job);
       const result = await runFleetSpan(fleet, binaries, providers, origin.id, guest,
-        { home: fleet.home, mounts: requested.mounts, deadlineAt, backend: pinnedBackend, ...(memberSizes && { memberSizes }) }, {
+        { home: fleet.home, mounts: requested.mounts, deadlineAt, backend: pinnedBackend, ...(memberSizes && { memberSizes }), ...(originSize && { originSize }) }, {
           signal: job.signal, ...(values.stdin && { input: stopInput => addAbortSignal(stopInput, process.stdin) }),
           onDispatch() {
             job.update({ state: "running", providers: providers.map(provider => provider.id) });

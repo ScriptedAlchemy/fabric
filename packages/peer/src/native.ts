@@ -71,6 +71,9 @@ export interface NativeFileLocks {
   /** `birth` is the inode's creation time in nanoseconds, or 0n. The record does not apply to a file born later. */
   setFileOwner(table: bigint, device: bigint, inode: bigint, birth: bigint, uid: number, gid: number): void;
   removeFileOwner(table: bigint, device: bigint, inode: bigint): void;
+  /** Until the creation ends, lookups wait before they answer for a file without a record that was born at `since` or later. */
+  beginFileCreation(table: bigint, since: bigint): bigint;
+  endFileCreation(table: bigint, creation: bigint): void;
   releaseFileOwners(table: bigint): void;
 }
 

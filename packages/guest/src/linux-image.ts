@@ -145,8 +145,10 @@ export function qemuArguments(arch: string, image: LocalImage, gate?: readonly [
     "-kernel", kernel, "-append", image.network === "direct" ? `${image.append} ip=dhcp` : image.append];
   if (initrd) args.push("-initrd", initrd);
   for (const [index, { host, serial, readOnly, reserved }] of disks.entries()) {
-    args.push("-blockdev", JSON.stringify({ driver: "raw", "node-name": `disk${index}`, "read-only": readOnly,
-      file: { driver: "file", filename: host, "read-only": readOnly } }),
+    // The work disk goes with its VM, so nothing the guest syncs there has to reach the host's disk.
+    const cache = reserved && { cache: { "no-flush": true } };
+    args.push("-blockdev", JSON.stringify({ driver: "raw", "node-name": `disk${index}`, "read-only": readOnly, ...cache,
+      file: { driver: "file", filename: host, "read-only": readOnly, ...cache } }),
       // A discard or a zeroing request can punch a hole in the host's file. Without them the guest writes zeros.
       "-device", `virtio-blk-pci,drive=disk${index},serial=${serial}${reserved ? ",discard=off,write-zeroes=off" : ""}`);
   }

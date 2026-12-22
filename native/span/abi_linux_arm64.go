@@ -4,6 +4,7 @@ package main
 const (
 	sysSeccomp      = 277
 	sysMemfdCreate  = 279
+	sysSetns        = 268
 	nrExecve        = 221
 	nrExecveat      = 281
 	auditArch       = 0xC00000B7 // AUDIT_ARCH_AARCH64
