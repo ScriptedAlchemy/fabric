@@ -285,7 +285,7 @@ jobs:
         if: ${{ !cancelled() && runner.environment == 'self-hosted' }}
         run: |
           nproc; uptime; grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|Active.file|Inactive.file|Shmem|SReclaimable|AnonPages)' /proc/meminfo
-          cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events || true
+          df -BM "$GITHUB_WORKSPACE"; du -sm "$GITHUB_WORKSPACE" ~/.cache /tmp 2>/dev/null || true
           grep -E '^(anon|file|active_file|inactive_file) ' /sys/fs/cgroup/memory.stat || true
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: runner.environment == 'github-hosted'
@@ -297,7 +297,7 @@ jobs:
         if: ${{ !cancelled() && runner.environment == 'self-hosted' }}
         run: |
           nproc; uptime; grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|Active.file|Inactive.file|Shmem|SReclaimable|AnonPages)' /proc/meminfo
-          cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events || true
+          df -BM "$GITHUB_WORKSPACE"; du -sm "$GITHUB_WORKSPACE" ~/.cache /tmp 2>/dev/null || true
           grep -E '^(anon|file|active_file|inactive_file) ' /sys/fs/cgroup/memory.stat || true
       - if: matrix.arch == 'x64'
         env:
