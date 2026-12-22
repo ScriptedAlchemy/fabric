@@ -128,8 +128,9 @@ type offer struct {
 	At time.Time
 }
 
-// shortJobs run for seconds, mostly from a cache. No timing depends on their share of a member.
-var shortJobs = []string{"image", "kernel", "linux-helpers"}
+// shortJobs run for seconds, mostly from a cache. No timing depends on their share of a member. kernel is not one of
+// them: without a cached result it compiles for a quarter of an hour on every core it gets.
+var shortJobs = []string{"image", "linux-helpers"}
 
 // isShort takes a job's name as GitHub shows it, such as "image (arm64, fabric-live-arm64)".
 func isShort(name string) bool {
