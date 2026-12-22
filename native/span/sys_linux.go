@@ -96,12 +96,18 @@ func installExecFilter() (int, error) {
 	return int(fd), nil
 }
 
+// ioctlPtr asks again after a signal. The kernel does not restart a listener's requests by itself, and an exec whose
+// answer was interrupted would wait for ever.
 func ioctlPtr(fd int, req uintptr, p unsafe.Pointer) syscall.Errno {
-	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), req, uintptr(p))
-	return e
+	for {
+		if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), req, uintptr(p)); e != syscall.EINTR {
+			return e
+		}
+	}
 }
 
-// pollIn waits until fd is readable and reports whether it hung up instead.
+// pollIn waits until fd is readable and reports whether it hung up instead. An error alone is no hang-up: a listener's
+// poll reports one when a signal reaches this thread while it waits for the filter's lock.
 func pollIn(fd int) (hup bool, err error) {
 	pfd := struct {
 		fd             int32
@@ -109,13 +115,13 @@ func pollIn(fd int) (hup bool, err error) {
 	}{int32(fd), 0x1, 0}
 	for {
 		_, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&pfd)), 1, 0, 0, 0, 0)
-		if e == syscall.EINTR {
+		if e == syscall.EINTR || e == 0 && pfd.revent == pollErrFlag {
 			continue
 		}
 		if e != 0 {
 			return false, e
 		}
-		return pfd.revent&0x1 == 0 && pfd.revent&(0x10|0x8) != 0, nil
+		return pfd.revent&pollInFlag == 0 && pfd.revent&pollHupFlag != 0, nil
 	}
 }
 
@@ -258,6 +264,7 @@ const (
 	sysPidfdOpen    = 434
 	sysPidfdGetfd   = 438
 	pollInFlag      = 0x1
+	pollErrFlag     = 0x8
 	pollHupFlag     = 0x10
 	pidfdThread     = syscall.O_EXCL // PIDFD_THREAD, Linux 6.9
 	pfNprocExceeded = 0x1000
