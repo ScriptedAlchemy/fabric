@@ -201,6 +201,8 @@ export class PeerSessions {
 
   #attach(peer: ProviderId, incarnation: string, socket: TLSSocket, initiator: boolean, native?: PeerEngine, fallback?: string): PeerSession {
     const link = socketTransferLink(socket, "sender");
+    // Without this a frame waits for the ACK of the reply before it, which the other side delays by about 40 ms.
+    socket.setNoDelay();
     let ready = !native;
     let idleTimer: NodeJS.Timeout | undefined;
     const idleChanged = () => {
