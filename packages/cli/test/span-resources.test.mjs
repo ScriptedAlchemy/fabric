@@ -354,7 +354,7 @@ test("an available-resources session starts beside its workspace export unless t
   };
   const start = async options => {
     origins = new Set();
-    await assert.rejects(openSpan({ home, backend: "native-vm", agent: new Uint8Array(1), signal: t.signal, ...options }), /stop after dispatch/);
+    await assert.rejects(openSpan({ home, backend: "native-vm", agent: async () => new Uint8Array(1), signal: t.signal, ...options }), /stop after dispatch/);
     return [...origins];
   };
   const available = { resources: "available" };
