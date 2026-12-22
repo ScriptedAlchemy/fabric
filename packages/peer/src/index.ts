@@ -282,14 +282,14 @@ export class PeerSessions {
     signal.throwIfAborted();
     this.#lifetime.signal.throwIfAborted();
     const accepted = this.#inboundProviders.get(peer.id);
-    if (accepted && !accepted.frames.signal.aborted) {
+    if (accepted && !accepted.frames.signal.aborted && !accepted.frames.retiring) {
       if (accepted.native) await cancellable(accepted.native.ready, signal);
       signal.throwIfAborted();
       accepted.frames.signal.throwIfAborted();
       return accepted;
     }
     let current = this.#active.get(peer.id);
-    if (!current) {
+    if (!current || current.session?.frames.retiring) {
       const inbound = Promise.withResolvers<PeerSession>();
       const opening = this.#connect(peer, inbound.promise);
       current = { opening, inbound };
@@ -405,6 +405,11 @@ export class PeerSessions {
       transport.removeListener("close", gone);
       if (this.#inbound.get(key)?.frames.signal.aborted === false) transport.removeListener("error", gone);
     }
+  }
+
+  /** Tells every peer that another process of this provider takes its new work. */
+  retire() {
+    for (const session of this.#sessions) session.frames.announceRetirement();
   }
 
   close() {
