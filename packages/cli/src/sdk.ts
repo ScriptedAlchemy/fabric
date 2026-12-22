@@ -5,8 +5,6 @@ import { decodeJsonText } from "@fabric/contract";
 import type { ArtifactTask, GuestNetwork } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { manifestUrl } from "./build-dir.ts";
-import { buildImage } from "./container-image.ts";
-import type { BuildImageOptions, ImageRecipe } from "./container-image.ts";
 import type { CudaGrant } from "./environment-dispatch.ts";
 import { environmentName, parseConfig } from "./environment-store.ts";
 import type { EnvironmentRecord } from "./environment-store.ts";
@@ -27,8 +25,6 @@ import type { RunPlan } from "./sdk-task-plan.ts";
 import type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
 import type { OpenSpan, OpenSpanOptions } from "./exposes/span.ts";
 
-export { buildImage, ImageSetupError } from "./container-image.ts";
-export type { BuildImageOptions, BuiltImage, ExecOptions, ExecResult, ImageRecipe, ImageSetup } from "./container-image.ts";
 export type { BindingClient, BindingOptions, BindingTaskMethods, BindingTaskOptions } from "./bindgen-types.ts";
 export type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
 export type { ProviderPlan, RunPlan } from "./sdk-task-plan.ts";
@@ -318,10 +314,6 @@ export function createFabric(options: { home?: string; project?: string; manifes
   return {
     ...openControl({ home }),
     run, submit, close,
-    /** Build a root tar from a container image and a JavaScript setup hook. See buildImage. */
-    buildImage(recipe: ImageRecipe, buildOptions: Omit<BuildImageOptions, "home" | "directory"> & { directory?: string }) {
-      return retain(buildImage(recipe, { ...buildOptions, home, directory: resolve(project, buildOptions.directory ?? "."), signal: clientSignal(buildOptions.signal) }));
-    },
     tasks({ from, signal }: CapabilityLoadOptions = {}) {
       return retain(capabilities.tasks(from, clientSignal(signal)));
     },
