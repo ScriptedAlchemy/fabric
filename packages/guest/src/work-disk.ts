@@ -16,6 +16,8 @@ const MiB = 2 ** 20;
 
 /** Free space a host keeps on the filesystem that holds root images and work disks. */
 export const diskFloorBytes = 10 * 2 ** 30;
+/** A growing disk needs this much free above the disk floor before its guest starts or takes another job. */
+const growingRoomBytes = 16 * 2 ** 30;
 /** The virtio-blk serial a native guest finds its work disk by. */
 export const workDiskSerial = "fabric-work";
 const minimumMiB = 16;
@@ -35,6 +37,8 @@ const allocating = new Map<bigint, Promise<void>>();
  * boot. Whoever holds this owns the file and ends that with releaseWorkDisk.
  */
 export interface WorkDisk {
+  /** The file takes host space as the guest writes and gives it back when the guest deletes. */
+  readonly grows?: true;
   readonly path: string;
   readonly bytes: number;
   readonly filesystem: { readonly madeBy: "host"; readonly uuid: string } | { readonly madeBy: "guest" };
@@ -211,11 +215,11 @@ async function preallocate(file: FileHandle, path: string, bytes: number, signal
 }
 
 /** mkfs.ext4 can discard the file's preallocated blocks unless given nodiscard. */
-async function formatExt4(file: FileHandle, path: string, bytes: number, signal: AbortSignal): Promise<WorkDisk["filesystem"]> {
+async function formatExt4(file: FileHandle, path: string, bytes: number, grows: boolean, signal: AbortSignal): Promise<WorkDisk["filesystem"]> {
   const uuid = randomUUID();
   await runDiskTool("mkfs.ext4", ["-q", "-F", "-b", "4096", "-I", "256", "-i", String(workDiskBytesPerInode), "-m", "0", "-U", uuid, "-E", "nodiscard"],
     file, path, signal);
-  await allocated(file, path, bytes, "formatting");
+  if (!grows) await allocated(file, path, bytes, "formatting");
   const superblock = Buffer.alloc(1024);
   await file.read(superblock, 0, 1024, 1024);
   const id = superblock.subarray(0x68, 0x78).toString("hex");
@@ -256,7 +260,7 @@ export async function pinWorkDisk(disk: WorkDisk) {
     const backing = descriptorPath(file, path);
     const problem = await unsupportedBacking(backing);
     if (problem) throw refuse(problem);
-    if (!Number.isSafeInteger(disk.bytes) || disk.bytes <= 0 || info.size !== BigInt(disk.bytes) || info.blocks * 512n < info.size) {
+    if (!Number.isSafeInteger(disk.bytes) || disk.bytes <= 0 || info.size !== BigInt(disk.bytes) || (!disk.grows && info.blocks * 512n < info.size)) {
       throw refuse(`The file does not hold ${disk.bytes} fully allocated bytes.`);
     }
     const current = await lstat(path, { bigint: true });
@@ -336,6 +340,11 @@ export async function openWorkDisks(location: string, { floorBytes = diskFloorBy
 
   return {
     directory,
+    /** Why the guest on a growing disk should take no more jobs now. */
+    growthRefusal() {
+      const available = usable(directory);
+      if (available < growingRoomBytes) return new WorkDiskRefused(growingRoomBytes, available).message;
+    },
     admissionRefusal(mib: number) {
       try {
         const bytes = mib * MiB;
@@ -347,10 +356,13 @@ export async function openWorkDisks(location: string, { floorBytes = diskFloorBy
         return "Cannot check available space for native work disks.";
       }
     },
-    async allocate(mib: number, signal: AbortSignal): Promise<WorkDisk> {
+    /** Only a Linux host can punch holes in a disk its guest has open, so a Mac allocates every disk in full. */
+    async allocate(mib: number, signal: AbortSignal, { grows = false }: { grows?: boolean } = {}): Promise<WorkDisk> {
+      grows &&= process.platform === "linux";
       if (!Number.isSafeInteger(mib * MiB) || !Number.isInteger(mib) || mib < minimumMiB) throw new RangeError(`A work disk takes at least ${minimumMiB} MiB`);
       signal.throwIfAborted();
       const bytes = mib * MiB;
+      const needs = grows ? Math.min(bytes, growingRoomBytes) : bytes;
       const name = `${process.pid}.${randomUUID()}.img`;
       const path = join(directory, name);
       const checkFile = (info: BigIntStats) => {
@@ -368,19 +380,20 @@ export async function openWorkDisks(location: string, { floorBytes = diskFloorBy
         try {
           checkDirectory(await handle.stat({ bigint: true }));
           signal.throwIfAborted();
-          if (bytes > usable(backing) && reclaim) {
+          if (needs > usable(backing) && reclaim) {
             checkDirectory();
-            await reclaim(bytes, signal, device);
+            await reclaim(needs, signal, device);
           }
           signal.throwIfAborted();
           const beforeAllocation = usable(backing);
-          if (bytes > beforeAllocation) throw new WorkDiskRefused(bytes, beforeAllocation);
+          if (needs > beforeAllocation) throw new WorkDiskRefused(needs, beforeAllocation);
           checkDirectory();
           file = await open(entry, "wx+", 0o600);
           info = await file.stat({ bigint: true });
           checkFile(info);
           if (info.dev !== device) throw directoryChanged();
-          await preallocate(file, path, bytes, signal);
+          if (grows) await file.truncate(bytes);
+          else await preallocate(file, path, bytes, signal);
           checkFile(info);
           const afterAllocation = usable(backing);
           if (afterAllocation < 0) throw new WorkDiskRefused(bytes, afterAllocation + bytes);
@@ -399,10 +412,10 @@ export async function openWorkDisks(location: string, { floorBytes = diskFloorBy
       try {
         signal.throwIfAborted();
         checkFile(info);
-        const filesystem = process.platform === "linux" ? await formatExt4(file, path, bytes, signal) : { madeBy: "guest" } as const;
+        const filesystem = process.platform === "linux" ? await formatExt4(file, path, bytes, grows, signal) : { madeBy: "guest" } as const;
         checkFile(info);
         signal.throwIfAborted();
-        const disk = { path, bytes, filesystem };
+        const disk = { path, bytes, filesystem, ...(grows && { grows: true as const }) };
         ownedDisks.set(disk, { path, dev: info.dev, ino: info.ino });
         return disk;
       } catch (error) {

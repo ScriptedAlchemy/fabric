@@ -135,6 +135,26 @@ test("a work disk that would cross the floor is refused before any file exists",
   assert.deepEqual(await readdir(directory), []);
 });
 
+test("a growing disk takes almost no host space until its guest writes, and needs room to grow in", { skip }, async t => {
+  const { directory } = await store(t);
+  const GiB = 2 ** 30;
+  let free = 27 * GiB;
+  const disks = await openWorkDisks(directory, { freeBytes: () => free });
+  const disk = await disks.allocate(64 * 1024, t.signal, { grows: true });
+  const { file } = await pinWorkDisk(disk);
+  const info = await file.stat();
+  await file.close();
+  assert.equal(info.size, 64 * GiB);
+  assert.ok(info.blocks * 512 < GiB / 4, `${info.blocks * 512} bytes are allocated`);
+  await assert.rejects(pinWorkDisk({ ...disk, grows: undefined }), /fully allocated/);
+  assert.equal(disks.growthRefusal(), undefined);
+  free = 25 * GiB;
+  assert.match(disks.growthRefusal(), /available above the disk floor/);
+  await assert.rejects(disks.allocate(64 * 1024, t.signal, { grows: true }), WorkDiskRefused);
+  await releaseWorkDisk(disk);
+  assert.deepEqual(await images(directory), []);
+});
+
 test("two guests that ask together get the disks that fit, and the second waits for no release", { skip }, async t => {
   const directory = await mkdtemp(join(tmpdir(), "fabric-work-disk-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

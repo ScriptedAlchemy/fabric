@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import fs, { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { PassThrough, Readable, duplexPair } from "node:stream";
 import test from "node:test";
@@ -934,6 +935,49 @@ test("a KVM guest returns the cache of a file it keeps to the host", {
   } finally {
     clearInterval(timer);
   }
+});
+
+test("a growing work disk follows what its guest keeps, and the guest waits while the host is short of space", {
+  skip: probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`,
+  timeout: 180_000,
+}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "native-job-grows-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const disk = await (await openWorkDisks(directory)).allocate(8192, t.signal, { grows: true });
+  await using file = await open(disk.path);
+  const heldMiB = async () => (await file.stat()).blocks / 2048;
+  const { statfsSync } = fs;
+  let short = false;
+  t.mock.method(fs, "statfsSync", (...args) => short ? { bavail: 1, bsize: 4096 } : statfsSync(...args));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const before = await heldMiB();
+  const said = new Map(), stop = new AbortController();
+  const heard = word => said.get(word)?.promise ?? said.set(word, Promise.withResolvers()).get(word).promise;
+  let ticks = 0;
+  const job = runNativeJob("sh", ["-c", "dd if=/dev/urandom of=/tmp/f bs=1M count=1024 2>/dev/null; sync; echo WRITTEN; while :; do sleep 1; echo tick; [ -e /tmp/f ] && [ $((n=n+1)) = 12 ] && rm /tmp/f && sync && echo DELETED; done"], {
+    cpus: 1, memoryMiB: 1024, timeoutMs: 170_000, workDisk: disk, signal: stop.signal,
+    onStdout: chunk => {
+      ticks += chunk.toString().split("tick").length - 1;
+      for (const word of ["WRITTEN", "DELETED"]) if (chunk.toString().includes(word)) { heard(word); said.get(word).resolve(); }
+    },
+  });
+  const until = async holds => { while (!await holds()) await new Promise(resolve => setTimeout(resolve, 200)); };
+  const steps = (async () => {
+    await heard("WRITTEN");
+    assert.ok(before < 256, `an empty disk holds ${before} MiB`);
+    assert.ok(await heldMiB() >= 1024);
+    short = true;
+    // The guest ticks every second. Three quiet seconds mean that it is paused.
+    let seen = -1;
+    await until(async () => { if (seen === ticks) return true; seen = ticks; await new Promise(resolve => setTimeout(resolve, 3000)); return false; });
+    short = false;
+    await until(() => ticks > seen);
+    await heard("DELETED");
+    await until(async () => await heldMiB() < before + 256);
+    stop.abort(new Error("shrunk"));
+  })();
+  await Promise.all([steps, assert.rejects(job, /shrunk/)]);
 });
 
 test("a KVM probe tells a missing device from a missing permission", { skip: process.getuid?.() === 0 && "root opens any file" }, async () => {

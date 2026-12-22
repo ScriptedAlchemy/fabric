@@ -1,15 +1,16 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, statfsSync, writeFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { hostname } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { debuglog, promisify } from "node:util";
 import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import type { Fs } from "./filesystem.ts";
 import { guestObservation } from "./kernel-info.ts";
+import { guardGrowingDisk } from "./disk-guard.ts";
 import { gateFrames, gateRequests, guestConnections } from "./connection-gate.ts";
 import { kvmUnavailable, parentBound, qemuArguments, qemuNetworkArguments } from "./linux-image.ts";
 import { nativeImageDirectory, nativeJobProtocol } from "./native-image.ts";
@@ -375,7 +376,7 @@ export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env =
     argv: [file, ...args.map(arg => bytes(arg, "argument"))].map(arg => arg.toString("base64")),
     env: environment, cwd: bytes(cwd, "cwd").toString("base64"), user: user === undefined ? user : String(user), stdin: input !== undefined || onStdin !== undefined, mounts,
     ...(root && { root: { serial: rootSerial } }),
-    ...(work && { work: { serial: workDiskSerial, bytes: work.bytes, bytesPerInode: workDiskBytesPerInode, ...work.filesystem } }),
+    ...(work && { work: { serial: workDiskSerial, bytes: work.bytes, bytesPerInode: workDiskBytesPerInode, ...work.filesystem, ...(work.grows && { grows: true }) } }),
     ...(workspaceEdits && { workspaceEdits }),
     ...(workspaceChanges && { workspaceChanges }),
     ...(workspaceOverlay && { workspaceOverlay }),
@@ -599,7 +600,7 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
   const vz = hypervisor === "vz";
   if (attached.some(({ serial }) => serial === workDiskSerial)) throw new TypeError(`Invalid or duplicated disk serial ${workDiskSerial}`);
   const { disk: work, file, path } = await workDisk(signal ?? new AbortController().signal);
-  const disks = [...attached, { host: vz ? path : "/dev/fdset/1", serial: workDiskSerial, readOnly: false, reserved: true }];
+  const disks = [...attached, { host: vz ? path : "/dev/fdset/1", serial: workDiskSerial, readOnly: false, reserved: true, ...(work.grows && { grows: true }) }];
   // VZ resets the auxiliary serial stream when a 9p frame reaches 64 KiB.
   const msize = vz ? (64 << 10) - 1 : 1 << 20;
   const image = { kernel: join(imageDir, kernel), initrd: join(imageDir, "initramfs.cpio.gz"),
@@ -616,9 +617,12 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
   const stdio: ("pipe" | number)[] = Array<"pipe">((vz ? 5 : 4) + exports.length).fill("pipe");
   const gateFd = stdio.length;
   if (image.network === "direct") stdio.push(...vz ? ["pipe" as const] : ["pipe" as const, "pipe" as const]);
+  const guardFd = stdio.length;
+  if (work.grows) stdio.push("pipe");
   const vmArgs = vz
     ? vzJobArguments(image, mounts, ports)
-    : parentBound("fabric-kvm", executable, ["-add-fd", `fd=${stdio.length},set=1`, ...qemuJobArguments(process.arch, image, mounts, ports)]);
+    : parentBound("fabric-kvm", executable, ["-add-fd", `fd=${stdio.length},set=1`, ...qemuJobArguments(process.arch, image, mounts, ports),
+      ...(work.grows ? ["-chardev", `socket,id=guard,fd=${guardFd}`, "-mon", "chardev=guard,mode=control"] : [])]);
   if (!vz) stdio.push(file.fd);
   signal?.throwIfAborted();
   emitter(options.onEvent)("boot", { cpus, memoryMiB });
@@ -631,6 +635,14 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
     const [out, back] = child.stdio.slice(gateFd) as Duplex[];
     if (vz) gateRequests(out!, guestConnections());
     else gateFrames(out!, back!, guestConnections());
+  }
+  const shortOfDisk = new AbortController();
+  if (work.grows) {
+    const directory = dirname(path);
+    guardGrowingDisk(child.stdio[guardFd] as Duplex, () => {
+      const { bavail, bsize } = statfsSync(directory);
+      return bavail * bsize;
+    }, reason => shortOfDisk.abort(reason));
   }
   if (!vz && child.pid) {
     // When the host runs out of memory the kernel ends a guest before the provider or anything else on the host.
@@ -649,6 +661,7 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
     });
   }
   return driveNativeJob(child as NativeVmProcess, { command, args, payload, hypervisor, imageDigest, exports, start }, { ...options,
+    signal: AbortSignal.any([shortOfDisk.signal, ...(signal ? [signal] : [])]),
     onEvent(event) {
       if (!vz && event.type === "booted") void releaseWorkDisk(work);
       options.onEvent?.(event);
