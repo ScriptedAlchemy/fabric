@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
+import { setImmediate } from "node:timers/promises";
 import { cp, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,6 +61,21 @@ async function buildRelease(local) {
   await build.build();
 }
 
+/** Runs the session host in `work`, which stands in for the guest's /span-local. Resolves once the process has exited. */
+async function spawnHost(work, command, args, { stdin, onStdout, onStderr, signal }) {
+  const child = spawn(command, [...args, work], { cwd: work });
+  const stop = () => child.kill();
+  signal.addEventListener("abort", stop, { once: true });
+  Readable.from(stdin).pipe(child.stdin);
+  child.stderr.on("data", onStderr);
+  child.stdout.on("data", bytes => {
+    try { onStdout(bytes); } catch (error) { onStderr(Buffer.from(error.message)); stop(); }
+  });
+  const [exitCode] = await once(child, "close");
+  signal.removeEventListener("abort", stop);
+  return { exitCode };
+}
+
 test("the bundled session host keeps application I/O separate and imports the original configuration", {
   skip: !existsSync(sessionHostModule) && "needs the standalone session host build", timeout: 45_000,
 }, async t => {
@@ -84,20 +100,9 @@ test("the bundled session host keeps application I/O separate and imports the or
       }
       return manifest;
     },
-    async runHost(command, args, { stdin, onStdout, onStderr, signal }) {
+    async runHost(command, args, io) {
       if (++launches === 1) return { exitCode: 9 };
-      // Supply private scratch in place of the guest's /span-local.
-      const child = spawn(command, [...args, work], { cwd: work });
-      const stop = () => child.kill();
-      signal.addEventListener("abort", stop, { once: true });
-      Readable.from(stdin).pipe(child.stdin);
-      child.stderr.on("data", bytes => { diagnostics += bytes; onStderr(bytes); });
-      child.stdout.on("data", bytes => {
-        try { onStdout(bytes); } catch (error) { diagnostics += error.message; stop(); }
-      });
-      const [exitCode] = await once(child, "close");
-      signal.removeEventListener("abort", stop);
-      return { exitCode };
+      return spawnHost(work, command, args, { ...io, onStderr(bytes) { diagnostics += bytes; io.onStderr(bytes); } });
     },
   });
   try {
@@ -131,6 +136,55 @@ test("the bundled session host keeps application I/O separate and imports the or
   }
   assert.match(diagnostics, /application output/);
   assert.match(diagnostics, /child output/);
+});
+
+test("closing a session stops an application that blocks its event loop, and still rejects a failed cleanup", {
+  skip: !existsSync(sessionHostModule) && "needs the standalone session host build", timeout: 60_000,
+}, async t => {
+  const work = await mkdtemp(join(tmpdir(), "fabric-session-close-"));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const local = join(work, "local");
+  await buildRelease(local);
+  const pin = await seal(local, "session asset");
+  const release = pin.artifactManifest;
+  const releases = sessionReleases(work, work, { pins: [pin], directories: { [release]: local } });
+  const cleanup = new AbortController();
+  t.after(() => cleanup.abort()); // A failed assertion must not leave a host running.
+  const open = async () => {
+    const path = await mkdtemp(join(work, "session-"));
+    const host = { exited: false };
+    const session = releases({ path, applicationPath: path,
+      withApplicationFiles: write => write(path, t.signal),
+      runHost: (command, args, io) => spawnHost(path, command, args,
+        { ...io, signal: AbortSignal.any([io.signal, cleanup.signal]) }).finally(() => { host.exited = true; }) });
+    return { path, host, session };
+  };
+
+  const healthy = await open();
+  await healthy.session.import(CI, { release });
+  assert.equal(await healthy.session.close(), undefined);
+  assert.equal(existsSync(join(healthy.path, "service-closed")), true);
+
+  const broken = await open();
+  await broken.session.import(CI, { release, configuration: { failClose: true } });
+  await assert.rejects(broken.session.close(), /Disposing application host span-session failed/);
+  assert.equal(broken.host.exited, true);
+
+  const blocked = await open();
+  const ci = await blocked.session.import(CI, { release });
+  const call = assert.rejects(ci.block(10 * 60_000), /terminated/);
+  while (!existsSync(join(blocked.path, "blocking"))) await setImmediate();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let settled = false;
+  const closing = blocked.session.close().finally(() => { settled = true; });
+  for (let turn = 0; turn < 20; turn++) await setImmediate();
+  t.mock.timers.tick(29_999);
+  for (let turn = 0; turn < 20; turn++) await setImmediate();
+  assert.equal(settled || blocked.host.exited, false, "the application keeps its whole shutdown time");
+  t.mock.timers.tick(1);
+  assert.match(await closing, /did not shut down within 30 seconds/);
+  await call;
+  assert.equal(blocked.host.exited, true);
 });
 
 test("available SDK sessions run pinned imports in one resident native guest", { skip, timeout: 240_000 }, async t => {
@@ -222,4 +276,23 @@ test("available SDK sessions run pinned imports in one resident native guest", {
   const failed = await fresh.close();
   assert.equal(failed.records.filter(record => record.argv0 === "/bin/sh").length, 1);
   assert.deepEqual(await readdir(stagingPath(fleet.home, "span")), []);
+
+  const failing = await fabric.session({ resources: "available", root: prepared.archive, platform, signal: t.signal });
+  await failing.import(CI, { release: pin.artifactManifest, configuration: { failClose: true } });
+  const refused = await failing.close().then(() => assert.fail("a failed cleanup resolved"), error => error);
+  assert.match(refused.message, /Disposing application host span-session failed/);
+  await assert.rejects(failing.close(), error => error === refused);
+  assert.deepEqual(await readdir(stagingPath(fleet.home, "span")), []);
+
+  const blocked = await fabric.session({ resources: "available", root: prepared.archive, platform, signal: t.signal });
+  const busy = await blocked.import(CI, { release: pin.artifactManifest });
+  const call = assert.rejects(busy.block(10 * 60_000), /terminated/);
+  assert.equal((await blocked.run("sh", ["-ec", "until test -f blocking; do sleep .05; done"], { signal: AbortSignal.timeout(10_000) })).exitCode, 0);
+  const stopped = await blocked.close();
+  await call;
+  assert.match(stopped.error, /did not shut down within 30 seconds/);
+  assert.equal(stopped.members[0].backend.kind, "native-vm");
+  assert.equal(await blocked.close(), stopped);
+  assert.deepEqual(await readdir(stagingPath(fleet.home, "span")), []);
+  assert.equal((await fabric.status()).machines[0].freeSlots, 1);
 });

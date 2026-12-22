@@ -364,6 +364,36 @@ test("a busy periodic log write preserves buffered output and still checks for c
   }
 });
 
+test("a job goes on while another process holds the whole history and stores what it missed afterwards", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-held-history-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  using store = await history(home);
+  using other = new DatabaseSync(join(home, "jobs.sqlite"));
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let id = "";
+  const status = await store.track(spec, t.signal, async job => {
+    id = job.id;
+    // An exclusive lock refuses readers too, so even the check for a cancellation fails.
+    other.exec("BEGIN EXCLUSIVE");
+    const cpu = process.cpuUsage(), began = performance.now();
+    job.output(Buffer.from("first"));
+    job.update({ state: "running", problem: "noted while the history was held" });
+    t.mock.timers.tick(1000);
+    job.output(Buffer.alloc(100 * 1024, 0x61));
+    t.diagnostic(`${Math.round(performance.now() - began)} ms, ${process.cpuUsage(cpu).user / 1000} ms CPU while the history was held`);
+    assert.equal(job.signal.aborted, false);
+    other.exec("ROLLBACK");
+    t.mock.timers.tick(200);
+    const stored = store.find(id);
+    assert.deepEqual([stored.state, stored.problem], ["running", "noted while the history was held"]);
+    assert.equal(store.logs(id).length, 5 + 100 * 1024);
+    job.exited(0);
+    return 0;
+  });
+  assert.equal(status, 0);
+  assert.equal(store.find(id).state, "succeeded");
+});
+
 test("a failed log flush fails the job even if the guest returns a confirmed zero", async t => {
   const home = await mkdtemp(join(tmpdir(), "fabric-flush-"));
   t.after(() => rm(home, { recursive: true, force: true }));

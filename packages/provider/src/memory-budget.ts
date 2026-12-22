@@ -7,7 +7,7 @@ export function hostMemoryLimitMiB() {
 }
 
 /**
- * Admission reserves declared guest RAM, not resident memory. By default 10%
+ * Guests count against this budget by declared RAM, or by measured use once that is known. By default 10%
  * (at least 128 MiB) stays outside the budget for the host and worker overhead.
  * Process/workspace jobs have no guest RAM declaration and do not use it.
  */

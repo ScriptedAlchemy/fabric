@@ -854,7 +854,7 @@ test("a KVM guest returns memory it has freed to the host", {
   timeout: 180_000,
 }, async () => {
   const gib = 1024 * 1024;
-  let pid;
+  let pid, oomScore;
   let text = "";
   let phase = "boot";
   let peak = 0;
@@ -880,6 +880,7 @@ test("a KVM guest returns memory it has freed to the host", {
         timer = setInterval(() => {
           pid ??= qemuPidForMemory(4096);
           if (!pid) return;
+          oomScore ??= readFileSync(`/proc/${pid}/oom_score_adj`, "utf8").trim();
           let rss;
           try { rss = vmRssKiB(pid); } catch { return; }
           if (phase === "filled") peak = Math.max(peak, rss);
@@ -899,6 +900,7 @@ test("a KVM guest returns memory it has freed to the host", {
     assert.match(text, /SIZE 2147483648\n/);
     assert.equal(phase, "removed");
     assert.ok(pid);
+    assert.equal(oomScore, "1000", "the kernel ends a guest before the provider and the host's services");
     assert.ok(peak >= 1.5 * gib, `filled RSS ${peak} KiB never reached 1.5 GiB`);
     assert.ok(floor < Infinity, "no host RSS sample after the guest freed the file");
     assert.ok(peak - floor >= gib, `host RSS fell ${peak - floor} KiB after the free, want at least 1 GiB`);
