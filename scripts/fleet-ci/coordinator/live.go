@@ -133,10 +133,14 @@ type offer struct {
 	At time.Time
 }
 
-// failure holds back a member whose runners do not start, or every start while GitHub registers none.
+// failure holds back a member whose runners do not start, every start while GitHub registers none, or one offer.
 type failure struct {
 	count int
 	until time.Time
+}
+
+func (f failure) next(now time.Time) failure {
+	return failure{f.count + 1, now.Add(min(longestRetry, retrySlotAfter<<min(f.count, 8)))}
 }
 
 // github is the failure key for registrations. Every other key is a member.
@@ -167,10 +171,11 @@ type dispatcher struct {
 	readAt     time.Time       // When GitHub's counts were read, or zero once a runner has ended since.
 	waiting    int
 	available  int
-	offers     []offer   // Jobs GitHub has offered that nobody has taken. Saved, because it offers each only once.
-	ableAt     time.Time // When a member that starts its runners last had room.
-	queuedAt   time.Time // Since when jobs have waited, or zero while none do.
-	progressAt time.Time // When a runner last proved to run.
+	offers     []offer           // Jobs GitHub has offered that nobody has taken. Saved, because it offers each only once.
+	refused    map[int64]failure // Offers from requests that failed. One that failed with others has no count.
+	ableAt     time.Time         // When a member that starts its runners last had room.
+	queuedAt   time.Time         // Since when jobs have waited, or zero while none do.
+	progressAt time.Time         // When a runner last proved to run.
 }
 
 func (d *dispatcher) setUp(up bool) {
@@ -191,9 +196,7 @@ func (d *dispatcher) failed(key string) {
 	if d.now().Before(f.until) {
 		return // Several runners sent at once fail for one reason.
 	}
-	f.count++
-	f.until = d.now().Add(min(longestRetry, retrySlotAfter<<min(f.count-1, 8)))
-	d.failing[key] = f
+	d.failing[key] = f.next(d.now())
 }
 
 func (d *dispatcher) succeeded(r liveRunner) {
@@ -536,6 +539,9 @@ func (d *dispatcher) saveOffers(offers []offer) error {
 		}
 	}
 	d.offers = offers
+	maps.DeleteFunc(d.refused, func(id int64, _ failure) bool {
+		return !slices.ContainsFunc(offers, func(o offer) bool { return o.ID == id })
+	})
 	return nil
 }
 
@@ -548,32 +554,67 @@ func (d *dispatcher) loadOffers() error {
 		d.offers = nil
 		return setAside(d.offersPath())
 	}
+	for _, o := range d.offers {
+		d.refused[o.ID] = failure{} // The last process may have taken it without seeing the answer.
+	}
 	return nil
 }
 
-// take acquires up to so many of the offered jobs and returns how many it got. The rest stay offered.
+// dueOffers picks the offers for one request: every new one, or else one from a request that failed, whose own pause is
+// over. Such an offer goes alone, so it never holds up another job.
+func (d *dispatcher) dueOffers() (ids []int64, again bool) {
+	var retry []int64
+	for _, o := range d.offers {
+		if f, failed := d.refused[o.ID]; !failed {
+			ids = append(ids, o.ID)
+		} else if retry == nil && !d.now().Before(f.until) {
+			retry = []int64{o.ID}
+		}
+	}
+	if ids == nil {
+		return retry, retry != nil
+	}
+	return ids, false
+}
+
+// take acquires up to so many of the offered jobs and returns how many runners they need beyond GitHub's last count.
 func (d *dispatcher) take(ctx context.Context, most int) (int, error) {
 	if d.failing[github].count > 0 {
 		most = min(most, 1)
 	}
-	most = min(most, len(d.offers))
-	if most <= 0 {
-		return 0, nil
+	needed := 0
+	for most > 0 {
+		ids, again := d.dueOffers()
+		ids = ids[:min(most, len(ids))]
+		if len(ids) == 0 {
+			break
+		}
+		requestCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+		taken, err := d.session.AcquireJobs(requestCtx, ids)
+		cancel()
+		if err != nil {
+			log.Printf("%s: GitHub job acquisition failed for %v", d.pool.label, ids)
+			for _, id := range ids {
+				f := d.refused[id]
+				if len(ids) == 1 {
+					f = f.next(d.now())
+				}
+				d.refused[id] = f
+			}
+			break
+		}
+		most -= len(ids)
+		if again {
+			// The failed request may have taken it, and then GitHub's count already has it. The next count tells.
+			d.readAt = time.Time{}
+		} else {
+			needed += len(taken)
+		}
+		if err := d.saveOffers(slices.DeleteFunc(slices.Clone(d.offers), func(o offer) bool { return slices.Contains(ids, o.ID) })); err != nil {
+			return needed, err
+		}
 	}
-	ids := make([]int64, most)
-	for i, o := range d.offers[:most] {
-		ids[i] = o.ID
-	}
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-	taken, err := d.session.AcquireJobs(ctx, ids)
-	if err != nil {
-		log.Printf("%s: GitHub job acquisition failed", d.pool.label)
-		d.failed(github)
-		// Another job goes first next time, in case this one is the cause.
-		return 0, d.saveOffers(append(slices.Clone(d.offers[most:]), d.offers[:most]...))
-	}
-	return len(taken), d.saveOffers(slices.Clone(d.offers[most:]))
+	return needed, nil
 }
 
 // startsJobs reports whether a job routed here now can expect to start.
@@ -617,7 +658,8 @@ func (d *dispatcher) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSet
 	}
 	// GitHub takes an assigned job back when no runner comes for it, so it assigns only what can start now.
 	defer func() { d.max(covered + places()) }()
-	if msg == nil && (d.waiting == 0 && len(d.offers) == 0 || len(room) == 0) && d.now().Sub(d.readAt) < heartbeat {
+	due, _ := d.dueOffers()
+	if msg == nil && (d.waiting == 0 && len(due) == 0 || len(room) == 0) && d.now().Sub(d.readAt) < heartbeat {
 		return true, ctx.Err()
 	}
 	set, err := readSet(ctx, d.client, d.pool)
@@ -654,7 +696,9 @@ func (d *dispatcher) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSet
 
 // observe records what the signal depends on: who had room, and since when jobs have waited for a start.
 func (d *dispatcher) observe(room map[string]int) {
-	queued := d.waiting > 0 || d.available > 0 || len(d.offers) > 0 || d.starting > 0
+	// GitHub still counts a job it refused to give as available, unless the job is gone.
+	queued := d.waiting > 0 || d.available > 0 || d.starting > 0 ||
+		slices.ContainsFunc(d.offers, func(o offer) bool { return d.refused[o.ID].count == 0 })
 	if !queued {
 		d.queuedAt = time.Time{}
 	} else if d.queuedAt.IsZero() {
@@ -683,9 +727,10 @@ func signalAt(pools []*dispatcher, now time.Time, stopping bool) liveSignal {
 	return signal
 }
 
-func newDispatcher(p pool, c spanConfig, dir string, wake func()) *dispatcher {
-	return &dispatcher{pool: p, next: newGeneration(c, p.platform, runnerCommand), dir: dir, spans: spanDir(dir), now: time.Now, wake: wake,
-		builds: map[string]string{}, kept: map[string]time.Time{}, failing: map[string]failure{}, proven: map[string]bool{}}
+func newDispatcher(p pool, c spanConfig, dir string, wake func()) (*dispatcher, error) {
+	d := &dispatcher{pool: p, next: newGeneration(c, p.platform, runnerCommand), dir: dir, spans: spanDir(dir), now: time.Now, wake: wake,
+		builds: map[string]string{}, kept: map[string]time.Time{}, failing: map[string]failure{}, proven: map[string]bool{}, refused: map[int64]failure{}}
+	return d, d.loadOffers()
 }
 
 func live(ctx context.Context, configPath, dir string) error {
@@ -718,21 +763,21 @@ func live(ctx context.Context, configPath, dir string) error {
 		if err := privateDirectory(stateDir); err != nil {
 			return errors.New("open private live state directory")
 		}
-		d := newDispatcher(p, *span, stateDir, func() {
+		d, err := newDispatcher(p, *span, stateDir, func() {
 			select {
 			case wake <- struct{}{}:
 			default:
 			}
 		})
+		if err != nil {
+			return err
+		}
 		pools = append(pools, d)
 		f := follower{pool: p, repo: c.Repository, owner: owner, every: liveTick, now: d.now, mu: &d.mu, scaler: d,
 			attach: func(client *scaleset.Client, session listener.Client, max func(int)) {
 				d.client, d.session, d.max = client, session, max
 			},
 			down: func() {}, // Without a session the signal expires.
-		}
-		if err := d.loadOffers(); err != nil {
-			return err
 		}
 		watch := &hostWatch{}
 		d.hosts = watch.read

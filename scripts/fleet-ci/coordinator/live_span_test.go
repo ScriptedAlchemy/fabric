@@ -36,12 +36,12 @@ echo "job ok as $(id -un)"; sleep `+seconds, "job")
 	watch := &hostWatch{}
 	go watch.follow(t.Context(), c)
 	start := func(c spanConfig, runner []string) *dispatcher {
-		d := newDispatcher(p, c, dir, func() {})
-		d.client, d.session, d.max = github, github, func(int) {}
-		d.hosts = watch.read
-		if err := d.loadOffers(); err != nil {
+		d, err := newDispatcher(p, c, dir, func() {})
+		if err != nil {
 			t.Fatal(err)
 		}
+		d.client, d.session, d.max = github, github, func(int) {}
+		d.hosts = watch.read
 		d.next = newGeneration(c, p.platform, runner)
 		return d
 	}
