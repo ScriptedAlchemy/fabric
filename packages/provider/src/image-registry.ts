@@ -30,10 +30,48 @@ export interface RegistryImage {
   readonly command: readonly string[];
 }
 
+/** A file of an image. `bytes` is zero for a manifest or configuration whose size nobody has named. */
+export interface ImageFile {
+  readonly sha256: Sha256;
+  readonly bytes: number;
+  readonly kind: "manifests" | "blobs";
+}
+
+/** Write what `source` sends to an empty file. Rejects unless its length and digest are the ones named. Returns the length. */
+export async function writeVerified(source: AsyncIterable<Uint8Array>, { sha256, bytes }: ImageFile, file: FileHandle, sender: string, signal: AbortSignal) {
+  const hash = createHash("sha256"), limit = bytes || documentLimit;
+  let received = 0;
+  async function* checked() {
+    for await (const chunk of source) {
+      received += chunk.byteLength;
+      if (received > limit) throw new ImageFetchError(`${sender} sent more bytes than sha256:${sha256} has`);
+      hash.update(chunk);
+      yield chunk;
+    }
+  }
+  await file.writeFile(checked(), { signal });
+  if (bytes && received !== bytes || hash.digest("hex") !== sha256) throw new ImageFetchError(`${sender} sent a layer that does not match sha256:${sha256}`);
+  return received;
+}
+
+/** The files that a manifest or an index names, with the sizes it gives them. Nothing for any other document. */
+export function namedFiles(body: Buffer): ImageFile[] {
+  const decoded = decodeJsonText(body.toString("utf8"));
+  if (!decoded.ok || !isRecord(decoded.value)) return [];
+  const { manifests, config, layers } = decoded.value;
+  const file = (value: unknown, kind: ImageFile["kind"]) => {
+    if (!isRecord(value) || typeof value.digest !== "string" || !value.digest.startsWith("sha256:")) return [];
+    const digest = parseSha256(value.digest.slice(7)), { size } = value;
+    return digest.ok && typeof size === "number" && Number.isSafeInteger(size) && size > 0 ? [{ sha256: digest.value, bytes: size, kind }] : [];
+  };
+  return Array.isArray(manifests) ? manifests.flatMap(entry => file(entry, "manifests"))
+    : [config, ...Array.isArray(layers) ? layers : []].flatMap(entry => file(entry, "blobs"));
+}
+
 /** Keeps manifests and configurations between runs. What it returns is checked against the digest again. */
 export interface DocumentCache {
-  load(digest: Sha256): Promise<Buffer | undefined>;
-  save(digest: Sha256, bytes: Buffer): Promise<void>;
+  load(digest: Sha256, kind: ImageFile["kind"]): Promise<Buffer | undefined>;
+  save?(digest: Sha256, bytes: Buffer): Promise<void>;
 }
 
 /** How slow a registry may be before its download is given up, so that it cannot hold a place for long. */
@@ -49,6 +87,8 @@ const registryPatience: Patience = { silenceMs: 30_000, graceMs: 60_000, bytesPe
 export interface RegistryOptions {
   readonly signal: AbortSignal;
   readonly patience?: Patience;
+  /** Tokens by registry and repository, for readers that should share them. */
+  readonly tokens?: Map<string, Promise<string>>;
   readonly documents?: DocumentCache;
   readonly fetch?: typeof globalThis.fetch;
 }
@@ -69,12 +109,11 @@ const layerTypes: Record<string, RegistryLayer["compression"]> = {
  * Reads one public image from its registry, over HTTPS and from public addresses only. Everything it returns has matched a digest that leads back to
  * the one that names the image.
  */
-export function openRegistryImage({ image, sha256 }: GuestImageRoot, { signal, documents, fetch = publicFetch, patience = registryPatience }: RegistryOptions) {
+export function openRegistryImage({ image, sha256 }: GuestImageRoot, { signal, documents, fetch = publicFetch, patience = registryPatience, tokens = new Map() }: RegistryOptions) {
   const slash = image.indexOf("/");
   const registry = image.slice(0, slash), repository = image.slice(slash + 1);
   const origin = `https://${registry === "docker.io" ? "registry-1.docker.io" : registry}`;
   const name = `${image}@sha256:${sha256}`;
-  let token: Promise<string> | undefined;
   const needsLogin = () => new ImageFetchError(`${registry} needs a login for ${name}. Fabric fetches public images only`);
 
   /** One request, which ends when it takes too long. Whoever gets the reply reads it with `chunks` or drops it. */
@@ -133,19 +172,16 @@ export function openRegistryImage({ image, sha256 }: GuestImageRoot, { signal, d
     throw new ImageFetchError(`${registry} redirected ${name} too many times`);
   }
 
-  async function* chunks({ response, watch }: Reply, limit: number): AsyncGenerator<Uint8Array> {
+  async function* chunks({ response, watch }: Reply): AsyncGenerator<Uint8Array> {
     const reader = response.body!.getReader();
     // Cancelling the reader ends a read that is waiting.
     watch.signal.addEventListener("abort", () => { void reader.cancel().catch(() => {}); }, { once: true });
-    let bytes = 0;
     try {
       for (;;) {
         const { done, value } = await reader.read();
         watch.signal.throwIfAborted();
         if (done) return;
         watch.heard(value.byteLength);
-        bytes += value.byteLength;
-        if (bytes > limit) throw new ImageFetchError(`${registry} sent more bytes than ${name} declares`);
         yield value;
       }
     } catch (error) {
@@ -156,9 +192,14 @@ export function openRegistryImage({ image, sha256 }: GuestImageRoot, { signal, d
       watch.end();
     }
   }
-  async function document(reply: Reply) {
+  async function text(reply: Reply) {
     const parts: Uint8Array[] = [];
-    for await (const chunk of chunks(reply, documentLimit)) parts.push(chunk);
+    let bytes = 0;
+    for await (const chunk of chunks(reply)) {
+      bytes += chunk.byteLength;
+      if (bytes > documentLimit) throw new ImageFetchError(`${registry} sent an oversized document for ${name}`);
+      parts.push(chunk);
+    }
     return Buffer.concat(parts);
   }
 
@@ -179,7 +220,7 @@ export function openRegistryImage({ image, sha256 }: GuestImageRoot, { signal, d
       drop(reply);
       throw needsLogin();
     }
-    const decoded = decodeJsonText((await document(reply)).toString("utf8"));
+    const decoded = decodeJsonText((await text(reply)).toString("utf8"));
     const issued = decoded.ok && isRecord(decoded.value) ? decoded.value.token ?? decoded.value.access_token : undefined;
     if (typeof issued !== "string") throw needsLogin();
     return issued;
@@ -188,14 +229,26 @@ export function openRegistryImage({ image, sha256 }: GuestImageRoot, { signal, d
   async function get(path: string, accept?: string): Promise<Reply> {
     const url = new URL(`/v2/${repository}/${path}`, origin);
     const ask = async (credential?: string) => request(url, { ...(accept && { accept }), ...(credential && { authorization: `Bearer ${credential}` }) });
-    const used = token;
-    let reply = await ask(await used);
+    const used = tokens.get(image);
+    // A token that another reader gave up on is asked for again.
+    let reply = await ask(await used?.catch(() => undefined));
     if (reply.response.status === 401) {
       const challenge = reply.response.headers.get("www-authenticate");
       drop(reply);
       // Downloads that find the token missing or expired together ask for one.
-      if (token === used) token = anonymousToken(challenge);
-      reply = await ask(await token);
+      let token = tokens.get(image);
+      if (!token || token === used) {
+        token = anonymousToken(challenge);
+        token.catch(() => {});
+        if (tokens.size >= 64) tokens.clear();
+        tokens.set(image, token);
+      }
+      reply = await ask(await token.catch(error => {
+        signal.throwIfAborted();
+        // The other reader's request ended with it.
+        if (error instanceof ImageFetchError) throw error;
+        return anonymousToken(challenge);
+      }));
     }
     const { status, ok, body } = reply.response;
     if (ok && body) return reply;
@@ -206,13 +259,19 @@ export function openRegistryImage({ image, sha256 }: GuestImageRoot, { signal, d
         : `${registry} answered HTTP ${status} for ${name}`);
   }
 
-  async function verified(path: string, digest: Sha256, accept?: string) {
-    const matches = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex") === digest;
-    let body = await documents?.load(digest);
-    if (!body || !matches(body)) {
-      body = await document(await get(path, accept));
-      if (!matches(body)) throw new ImageFetchError(`${registry} sent a document that does not match sha256:${digest} in ${name}`);
-      await documents?.save(digest, body);
+  const matches = (bytes: Uint8Array, digest: Sha256) => createHash("sha256").update(bytes).digest("hex") === digest;
+  /** A manifest or configuration from the registry. */
+  async function document(kind: ImageFile["kind"], digest: Sha256) {
+    const body = await text(await get(`${kind}/sha256:${digest}`, kind === "manifests" ? [...indexTypes, ...manifestTypes].join(", ") : undefined));
+    if (!matches(body, digest)) throw new ImageFetchError(`${registry} sent a document that does not match sha256:${digest} in ${name}`);
+    return body;
+  }
+
+  async function verified(kind: ImageFile["kind"], digest: Sha256) {
+    let body = await documents?.load(digest, kind);
+    if (!body || !matches(body, digest)) {
+      body = await document(kind, digest);
+      await documents?.save?.(digest, body);
     }
     const decoded = decodeJsonText(body.toString("utf8"));
     if (!decoded.ok || !isRecord(decoded.value)) throw invalid();
@@ -242,20 +301,19 @@ export function openRegistryImage({ image, sha256 }: GuestImageRoot, { signal, d
   };
 
   return {
+    document,
     /** The manifest, layers and defaults for one instruction set. */
     async read(architecture: GuestArchitecture): Promise<RegistryImage> {
       const platform = guestPlatform(architecture);
-      const accept = [...indexTypes, ...manifestTypes].join(", ");
-      let manifest = await verified(`manifests/sha256:${sha256}`, sha256, accept);
+      let manifest = await verified("manifests", sha256);
       if (Array.isArray(manifest.manifests)) {
         const match = manifest.manifests.find((entry: unknown) => isRecord(entry) && isRecord(entry.platform) &&
           entry.platform.os === "linux" && entry.platform.architecture === architecture);
         if (!match) throw new ImageFetchError(`${name} has no image for ${platform}`);
-        const chosen = descriptor(match);
-        manifest = await verified(`manifests/sha256:${chosen.sha256}`, chosen.sha256, accept);
+        manifest = await verified("manifests", descriptor(match).sha256);
       }
       const configuration = descriptor(manifest.config);
-      const described = await verified(`blobs/sha256:${configuration.sha256}`, configuration.sha256);
+      const described = await verified("blobs", configuration.sha256);
       if (described.os !== "linux" || described.architecture !== architecture) {
         throw new ImageFetchError(`${name} is for ${String(described.os)}/${String(described.architecture)}, and this guest needs ${platform}`);
       }
@@ -282,23 +340,11 @@ export function openRegistryImage({ image, sha256 }: GuestImageRoot, { signal, d
       };
     },
     /** Write one compressed layer to an empty file. Rejects unless its length and digest are the manifest's. */
-    async download(layer: RegistryLayer, file: FileHandle) {
+    async download(layer: ImageFile, file: FileHandle) {
       const reply = await get(`blobs/sha256:${layer.sha256}`);
-      const hash = createHash("sha256");
-      let bytes = 0;
-      async function* checked() {
-        for await (const chunk of chunks(reply, layer.bytes)) {
-          hash.update(chunk);
-          bytes += chunk.byteLength;
-          yield chunk;
-        }
-      }
       // A cancelled write never starts to read.
-      try { await file.writeFile(checked(), { signal }); }
+      try { return await writeVerified(chunks(reply), layer, file, registry, signal); }
       finally { drop(reply); }
-      if (bytes !== layer.bytes || hash.digest("hex") !== layer.sha256) {
-        throw new ImageFetchError(`${registry} sent a layer that does not match sha256:${layer.sha256} in ${name}`);
-      }
     },
   };
 }

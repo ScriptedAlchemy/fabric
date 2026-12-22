@@ -17,12 +17,12 @@ function unlink(path: string) {
 }
 
 /** When a process started, short enough for a file name. Its number alone may belong to another process by now. */
-function startOf(pid: number) {
+export function startOf(pid: number) {
   const start = processStart(pid);
   return start === undefined ? "unknown" : createHash("sha256").update(start).digest("hex").slice(0, 16);
 }
 
-function processEnded(pid: number, started: string) {
+export function processEnded(pid: number, started: string) {
   try { process.kill(pid, 0); }
   catch (error) { if (field(error, "code") === "ESRCH") return true; }
   const now = startOf(pid);

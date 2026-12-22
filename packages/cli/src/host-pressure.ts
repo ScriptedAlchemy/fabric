@@ -100,10 +100,13 @@ async function readComputeMemory() {
   return computeMemoryMiB(stdout);
 }
 
+/** Kept in a provider's home. It is not in `savedState`, because a damaged one stops no start. */
+export const gpuPeakFile = "gpu-memory-peak.json";
+
 // Keep a bounded history of minute peaks. A smaller model or a partial reload
 // must not reset the high-water mark for the previous fifteen minutes.
 export function gpuReservation(home: string, read = readComputeMemory, now = Date.now) {
-  const file = join(home, "gpu-memory-peak.json");
+  const file = join(home, gpuPeakFile);
   const peaks = new Map<number, number>();
   let current = 0, sampled: number | undefined, pending = false;
   try {
@@ -112,7 +115,7 @@ export function gpuReservation(home: string, read = readComputeMemory, now = Dat
       if (Number.isSafeInteger(minute) && Number.isSafeInteger(mib) && mib > 0) peaks.set(minute, mib);
     }
   } catch {
-    // A first launch has no history. Wait for a successful live probe before admitting jobs.
+    // A first launch has no history, and a damaged file counts as none. Wait for a successful live probe before admitting jobs.
   }
   let dirty = false;
   return {

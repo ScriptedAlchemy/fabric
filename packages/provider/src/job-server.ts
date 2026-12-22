@@ -20,10 +20,13 @@ import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as Cont
 import { RootArchiveError } from "@fabric/guest/root-image";
 import { directNetworkMountConflict, directNetworkResolverPath } from "@fabric/guest/native-job";
 import type { GuestRootImage, GuestRoots } from "./guest-roots.ts";
+import { imageFilePath } from "./image-layer-store.ts";
 import { ImageFetchError } from "./image-registry.ts";
 import { releaseWorkDisk, WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { GuestMemory } from "@fabric/guest/native-job";
 import type { WorkDisk } from "@fabric/guest/work-disk";
+import { pausableClock } from "@fabric/guest/pausable-clock";
+import type { PausableClock } from "@fabric/guest/pausable-clock";
 import { hostMemoryLimitMiB } from "./memory-budget.ts";
 import { defaultMemoryFloorMiB, readHostAvailableMemoryMiB } from "./host-memory.ts";
 import { field } from "@fabric/contract/wire";
@@ -141,6 +144,8 @@ export interface Slot {
   use?: { since: number; at: number; peaks: { at: number; mib: number }[] };
   /** When the provider ended this guest because the host ran short. */
   endedAt?: number;
+  /** The job's deadline runs on it. */
+  clock: PausableClock;
   controller: AbortController;
   member: ProviderId;
   scope: JobScope;
@@ -596,14 +601,15 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     const controller = new AbortController();
     const timeoutMs = Math.min(config.maxSeconds * 1000, requestedTimeout ?? Infinity);
     let deadlinePassed = false;
-    const timer = setTimeout(() => {
+    const clock = pausableClock();
+    const clearDeadline = clock.timeout(() => {
       deadlinePassed = true;
       controller.abort(new DOMException(`Job exceeded ${timeoutMs / 1000} s`, "TimeoutError"));
     }, timeoutMs);
     // No await separates the resource checks from this reservation. A second
     // admission sees RAM held until execute finishes, including cancellation.
-    active.set(id, { cpus, admittedAt: performance.now(), memoryMiB, borrowed, controller, scope, member });
-    return { cpus, controller, timeoutMs, deadlinePassed: () => deadlinePassed, release: () => { clearTimeout(timer); active.delete(id); } };
+    active.set(id, { cpus, admittedAt: performance.now(), memoryMiB, borrowed, clock, controller, scope, member });
+    return { cpus, controller, timeoutMs, deadlinePassed: () => deadlinePassed, release: () => { clearDeadline(); active.delete(id); } };
   }
 
   function cancelOnDisconnect(response: ServerResponse, controller: AbortController) {
@@ -763,6 +769,9 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
                 if (span && event.stream === "stdout") return span.output(data);
                 return send({ type: "output", stream: event.stream, data });
               }
+              // The host holds the guest for want of disk space, which is not the job's time.
+              if (event.type === "paused") active.get(id)?.clock.pause();
+              if (event.type === "resumed") active.get(id)?.clock.resume();
               if (event.type === "started") launchFailed = event.pid === undefined;
               if (event.type !== "booted") return;
               send({ type: "booted", backend: backends.find(backend => backend.kind === event.backend) ?? defaultBackend });
@@ -803,6 +812,12 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const { pathname } = new URL(String(request.url), "http://provider");
     if (files && await files.route(request, response, pathname)) return;
+    if (roots && request.method === "GET" && pathname.startsWith(imageFilePath)) {
+      // The same grant that lets a member send this provider a job, from the member it was issued to.
+      const peer = requestPeer(request), member = await membership.authorize(peer, bearer(request), "guest-jobs");
+      if (member !== peer) throw failure(403, "Forbidden", "The grant belongs to another member");
+      return roots.serveLayer(request, response, pathname, member);
+    }
     if (await membership.route(request, response, pathname)) return;
     const upload = /^\/v1\/guest-roots\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
     const uploadId = upload && upload[1] === self ? parseJobId(upload[2]) : undefined;
