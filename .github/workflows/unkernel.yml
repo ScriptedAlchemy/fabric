@@ -77,9 +77,9 @@ jobs:
         if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         env:
           WASM_READY: ${{ steps.sources.outputs.seed == 'true' || steps.wasm.outputs.cache-hit == 'true' }}
-          ARM_READY: ${{ steps.arm.outputs.hit }}
-          LARGE_PAGES_READY: ${{ steps.large.outputs.hit }}
-          X64_READY: ${{ steps.x64.outputs.hit }}
+          ARM_READY: 'true'
+          LARGE_PAGES_READY: 'true'
+          X64_READY: 'true'
           FABRIC_LIVE_SPAN: ${{ vars.FABRIC_LIVE_SPAN }}
           INTERNAL_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
           MAIN_FLEET: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}

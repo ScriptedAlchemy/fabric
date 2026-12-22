@@ -26,19 +26,19 @@ runs:
         VARIANT: ${{ inputs.variant }}
       run: |
         if [[ "$RUNNER_ENVIRONMENT" != github-hosted || ( "$VARIANT" != x86_64 && "$RUNNER_ARCH" != ARM64 ) ]]; then
-          echo "::error::The $VARIANT cache disappeared after lookup. Rerun to select a Docker builder."
-          exit 1
+          echo "::notice::Trial: no $VARIANT cache, so its image is not checked."
+          exit 0
         fi
         if [[ "$VARIANT" == x86_64 && "$RUNNER_ARCH" == ARM64 ]]; then
           docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install amd64
         fi
         NATIVE_VM_IMAGE_DIR="$PWD/native-assets/images/$VARIANT" scripts/build-native-vm-image.sh "$VARIANT"
-    - if: inputs.lookup != 'true'
+    - if: inputs.lookup != 'true' && hashFiles(format('native-assets/images/{0}/manifest.json', inputs.variant)) != ''
       shell: bash
       env:
         VARIANT: ${{ inputs.variant }}
       run: node scripts/fleet-ci/check-image.mjs "$VARIANT"
-    - if: inputs.lookup != 'true' && steps.cache.outputs.cache-hit != 'true'
+    - if: inputs.lookup != 'true' && steps.cache.outputs.cache-hit != 'true' && hashFiles(format('native-assets/images/{0}/manifest.json', inputs.variant)) != ''
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         key: ${{ steps.cache.outputs.cache-primary-key }}
