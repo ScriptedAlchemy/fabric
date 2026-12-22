@@ -6,48 +6,63 @@ import (
 	"testing"
 )
 
+const (
+	mib    = 1 << 20
+	gib    = 1 << 30
+	minute = 6 // turns
+)
+
+// guest is a stand-in for the kernel: it holds file cache, loses what the agent evicts, and reads evicted
+// pages back at once while work uses them. The agent sees it only through memory.stat.
+type guest struct {
+	agent           cacheReturn
+	cached, inUse   uint64
+	readBack, worst uint64
+}
+
+func (g *guest) run(turns int) {
+	for range turns {
+		stat := fmt.Sprintf("anon 7\nfile %d\ninactive_file %d\nactive_file %d\nworkingset_refault_anon 9\nworkingset_refault_file %d\n",
+			g.cached+gib, g.cached-g.cached/4, g.cached/4, g.readBack/uint64(os.Getpagesize()))
+		evicted := g.agent.next(cacheUse(stat))
+		g.worst = max(g.worst, evicted)
+		g.cached -= evicted
+		if g.cached < g.inUse {
+			g.readBack += g.inUse - g.cached
+			g.cached = g.inUse
+		}
+	}
+}
+
 func TestAnIdleGuestGivesItsFileCacheBack(t *testing.T) {
-	var cache cacheReturn
-	file := uint64(16 << 30)
-	for turn := range 90 {
-		took := cache.next(file, 0)
-		if took > cacheMaximum || took > file/cacheShare {
-			t.Fatalf("turn %d takes %d of %d", turn, took, file)
-		}
-		file -= took
-		if turn == 29 && file > 3<<30 {
-			t.Fatalf("%d MiB are left after five minutes", file>>20)
-		}
+	g := guest{cached: 16 * gib}
+	g.run(5 * minute)
+	if g.cached > 3*gib {
+		t.Errorf("%d MiB are left after five minutes", g.cached/mib)
 	}
-	if file > 128<<20 {
-		t.Fatalf("%d MiB are left after fifteen minutes", file>>20)
+	g.run(10 * minute)
+	if g.cached > 128*mib {
+		t.Errorf("%d MiB are left after fifteen minutes", g.cached/mib)
 	}
 }
 
-func TestCacheInUseStays(t *testing.T) {
-	var cache cacheReturn
-	const file = 4 << 30
-	took := cache.next(file, 0)
-	if took != file/cacheShare {
-		t.Fatalf("the first turn takes %d", took)
-	}
-	refaults := took / 4
-	for turn := range cachePause {
-		if took := cache.next(file, refaults); took != 0 {
-			t.Fatalf("turn %d after pages came back takes %d", turn, took)
-		}
-	}
-	if cache.next(file, refaults) == 0 {
-		t.Fatal("the guest never tries again")
-	}
-	if cache.next(file, refaults+took/16) == 0 {
-		t.Fatal("a few stray reads stop it")
+func TestAHugeCacheLeavesInBoundedSteps(t *testing.T) {
+	g := guest{cached: 96 * gib}
+	g.run(15 * minute)
+	if g.worst > gib {
+		t.Errorf("one turn evicts %d MiB", g.worst/mib)
 	}
 }
 
-func TestCacheUseCountsFilePagesAndRefaults(t *testing.T) {
-	file, refaults := cacheUse("file 900\nfile_mapped 5\ninactive_file 300\nactive_file 200\nworkingset_refault_anon 9\nworkingset_refault_file 3\n")
-	if file != 500 || refaults != 3*uint64(os.Getpagesize()) {
-		t.Fatal(fmt.Sprint(file, refaults))
+func TestWorkThatUsesItsCacheReadsLittleOfItAgain(t *testing.T) {
+	g := guest{cached: 4 * gib, inUse: 4 * gib}
+	g.run(60 * minute)
+	if rate := g.readBack / 3600; rate > 5*mib {
+		t.Errorf("the work reads %d KiB back every second", rate>>10)
+	}
+	g.inUse = 0
+	g.run(15 * minute)
+	if g.cached > 128*mib {
+		t.Errorf("%d MiB are left fifteen minutes after the work ended", g.cached/mib)
 	}
 }
