@@ -540,6 +540,25 @@ func TestAMemberThatWaitsForItsDiskTakesNoRunner(t *testing.T) {
 	}
 }
 
+func TestJobsOfMainGoFirst(t *testing.T) {
+	f := opened(t, 20, 60000)
+	f.fake.measure("span-1", 0, 60000)
+	f.step(0, jobAvailable(1, 2))
+	for _, id := range []int64{3, 4} {
+		msg := jobAvailable(id)
+		msg.JobAvailableMessages[0].EventName = "push"
+		f.step(0, msg)
+	}
+	f.step(0, jobAvailable(5))
+	var ids []int64
+	for _, o := range f.offers {
+		ids = append(ids, o.ID)
+	}
+	if want := []int64{3, 4, 1, 2, 5}; !slices.Equal(ids, want) {
+		t.Fatalf("jobs wait in the order %v, want %v", ids, want)
+	}
+}
+
 func TestAnOldSpanStillUsesTheMachinesItShares(t *testing.T) {
 	f := opened(t, 8, 60000)
 	c := f.next.Config
