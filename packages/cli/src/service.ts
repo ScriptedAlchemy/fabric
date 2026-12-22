@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createPrivateKey, X509Certificate } from "node:crypto";
 import { existsSync } from "node:fs";
-import { access, chmod, link, lstat, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, link, lstat, mkdir, mkdtemp, open, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs, promisify } from "node:util";
@@ -359,6 +359,23 @@ async function writeText(path: string, data: string, mode: number) {
   await chmod(path, mode);
 }
 
+/**
+ * Guests are children of the service. By default systemd stops a whole service when the kernel kills one of its processes
+ * for memory, which would end every other guest. This is a drop-in because builds refuse a unit file that differs from the
+ * one they would write, and an update or a rollback leaves both versions working with the same files.
+ */
+const oomPolicy = "[Service]\nOOMPolicy=continue\n";
+const oomPolicyPath = (layout: LinuxLayout) => join(`${layout.unitPath}.d`, "10-fabric-oom.conf");
+
+/** Whether the drop-in changed. It reaches a running service at the manager's next daemon-reload, without a restart. */
+async function writeOomPolicy(layout: ServiceLayout) {
+  if (layout.platform !== "linux") return false;
+  const path = oomPolicyPath(layout);
+  if (await readFile(path, "utf8").catch(() => undefined) === oomPolicy) return false;
+  await writeText(path, oomPolicy, 0o644);
+  return true;
+}
+
 async function createServiceFiles(files: readonly { path: string; data: string; mode: number }[]) {
   const created = [];
   await using temps = new AsyncDisposableStack();
@@ -627,6 +644,7 @@ export async function installService(args: readonly string[], deps: ServiceDeps 
   const [saved, definition] = serviceFileContents(layout, record);
   if (!previous?.complete) await createServiceFiles(previous ? [definition] : [saved, definition]);
   else await saveService(layout, record);
+  await writeOomPolicy(layout);
   return activateService(layout, record, run, deps, Boolean(previous?.complete)).catch(error => {
     if (previous?.complete) throw error;
     throw new Error(`${error instanceof Error ? error.message : error}\nThe service files were saved. ${serviceRecovery(layout)}`, { cause: error });
@@ -657,7 +675,11 @@ export async function adoptManagedInstall(install: Pick<ManagedInstall, "install
   if (!files?.complete) return undefined;
   const { buildDir: _build, nativeImageDir: _image, execPath: _node, cli: _cli, ...kept } = files.record;
   const record: ServiceRecord = { ...kept, ...managedProgram(install) };
-  if (isDeepStrictEqual(record, files.record)) return { record };
+  const protectedNow = await writeOomPolicy(layout);
+  if (isDeepStrictEqual(record, files.record)) {
+    if (protectedNow) await must(runnerOf(deps), "systemctl", ["--user", "daemon-reload"]);
+    return { record };
+  }
   await saveService(layout, record, runnerOf(deps));
   return { record, replaced: files.record };
 }
@@ -692,6 +714,7 @@ export async function handOver(home: string, retireMs = defaultRetireMs): Promis
 export async function restartService(deps: ServiceDeps = {}, retireMs = defaultRetireMs) {
   const layout = await installedLayout(deps);
   const run = runnerOf(deps);
+  if (await writeOomPolicy(layout)) await must(run, "systemctl", ["--user", "daemon-reload"]);
   const next = await handOver((await readServiceRecord(layout.recordPath)).home, retireMs);
   if (next) return `${next.version} runs as ${next.pid} and takes new work. The previous build keeps its jobs for up to ${retireMs / 60_000} minutes.`;
   if (layout.platform === "linux") {
@@ -732,6 +755,9 @@ export async function uninstallService(deps: ServiceDeps = {}): Promise<string> 
   if (layout.platform === "linux") {
     await must(run, "systemctl", ["--user", "disable", "--now", "fabric.service"]);
     await rm(layout.unitPath, { force: true });
+    await rm(oomPolicyPath(layout), { force: true });
+    // Someone else's drop-ins stay.
+    await rmdir(`${layout.unitPath}.d`).catch(() => {});
   } else {
     await must(run, "launchctl", ["bootout", `gui/${layout.uid}`, layout.plistPath]);
     await rm(layout.plistPath, { force: true });
