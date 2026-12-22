@@ -28,14 +28,18 @@ export function hostCpuSampler(read = counters, now = () => performance.now()) {
 
 const idleWindow = 10;
 
-/** Whole cores that stayed idle through the last ten one-second readings, or none until there are ten. */
-export function idleCores(cores: number) {
+/**
+ * Whole cores of this provider that stayed idle through the last ten one-second readings, or none until there are ten.
+ * A CPU quota can give it fewer cores than the host has. The readings cover the whole host and cannot tell whose
+ * work it runs, so every busy core counts against the provider's own.
+ */
+export function idleCores(cores: number, hostCores = cpus().length) {
   const readings: number[] = [];
   return {
     record(percent: number | undefined) {
       if (percent === undefined) readings.length = 0;
       else if (readings.push(percent) > idleWindow) readings.shift();
     },
-    idle: () => readings.length < idleWindow ? 0 : Math.floor(cores * (100 - Math.max(...readings)) / 100),
+    idle: () => readings.length < idleWindow ? 0 : Math.max(0, Math.floor(cores - hostCores * Math.max(...readings) / 100)),
   };
 }
