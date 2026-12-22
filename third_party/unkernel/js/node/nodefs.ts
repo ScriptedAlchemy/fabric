@@ -49,7 +49,7 @@ const O_NONBLOCK = constants.O_NONBLOCK ?? 0;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const WINDOWS = path.sep === "\\";
 
-type BigStats = Awaited<ReturnType<typeof fsp.lstat>> & { ino: bigint; dev: bigint; mtimeNs: bigint; atimeNs: bigint; ctimeNs: bigint; size: bigint; nlink: bigint; mode: bigint };
+type BigStats = Awaited<ReturnType<typeof fsp.lstat>> & { ino: bigint; dev: bigint; mtimeNs: bigint; atimeNs: bigint; ctimeNs: bigint; birthtimeNs: bigint; size: bigint; nlink: bigint; mode: bigint };
 
 /**
  * The permission bits the guest sees for a host file of this type and
@@ -77,6 +77,7 @@ function attrOf(st: BigStats): FsAttr {
 		atimeMs: Number(st.atimeNs) / 1e6,
 		mtimeMs: Number(st.mtimeNs) / 1e6,
 		ctimeMs: Number(st.ctimeNs) / 1e6,
+		birthtimeNs: st.birthtimeNs,
 		ino: st.ino,
 		dev: st.dev,
 	};

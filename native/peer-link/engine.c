@@ -770,7 +770,7 @@ static void *disk_work(void *opaque)
         record_admission(e, check, admitted);
         if (admitted && work.handle) work.handle->last_used = check.time;
         pthread_mutex_unlock(&e->lock);
-        struct path_result path = { .opened = -1 };
+        struct path_result path = { .opened = -1, .owners = work.mount ? work.mount->owners : 0 };
         int error = 0;
         if (work.mount) {
             char *body = (void *)(result + 1);

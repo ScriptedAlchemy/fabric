@@ -56,6 +56,7 @@ function sharedAgent(architecture: string) {
 }
 
 export const supportsAvailableResources = true;
+export const supportsCoherentMemory = true;
 
 /**
  * Start one guest per enrolled provider and connect them as one span. Needs a running provider on this machine,

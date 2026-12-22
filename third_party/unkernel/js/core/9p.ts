@@ -55,7 +55,7 @@
 //   unlinked or replaced by the guest while open answers ESTALE.
 
 import type { MaybePromise } from "./block.ts";
-import { ERRNO, FS_DEFAULT_OWNER, FsError, type Fs, type FsAttr, type FsDirEntry, type FsFile, type FsFileType, type FsGetLockResult, type FsSetAttr } from "./fs.ts";
+import { ERRNO, FS_DEFAULT_OWNER, FsError, type Fs, type FsAttr, type FsDirEntry, type FsFile, type FsFileType, type FsGetLockResult, type FsOwner, type FsSetAttr } from "./fs.ts";
 import type { MountStats } from "./mounts.ts";
 import { saveVsockConnection, type Vsock, type VsockConnection, type VsockConnSnapshot, type VsockListener } from "./vsock.ts";
 import { errorText } from "./output.ts";
@@ -117,6 +117,8 @@ export interface P9FidSnapshot {
 	fid: number;
 	path: string;
 	type: FsFileType;
+	/** The uid the guest attached with. */
+	uid?: number;
 	/** An open regular file: how it was opened, and its qid.path then. */
 	open?: { read: boolean; write: boolean; append: boolean; ino: string };
 	/** The guest unlinked or replaced it while open: ESTALE after a restore. */
@@ -689,6 +691,8 @@ class Connection {
 interface Fid {
 	path: string;
 	type: FsFileType;
+	/** The uid the guest attached with. A walk keeps it. */
+	uid?: number;
 	/** The open file (Tlopen/Tlcreate of a regular file). */
 	file?: FsFile;
 	/** How `file` was opened, and its qid.path then (a restore opens it again so, and checks it is the same file). */
@@ -715,6 +719,11 @@ interface Fid {
 	/** Writes, truncation, fsync and clunk through this fid run in order. */
 	chain: Promise<unknown>;
 }
+
+/** P9_NONUNAME: an attach that names no numeric uid. */
+const NONUNAME = 0xffffffff;
+
+const ownerOf = (dir: Fid, gid: number): FsOwner => ({ ...(dir.uid !== undefined && { uid: dir.uid }), ...(gid !== NONUNAME && { gid }) });
 
 /** What names a directory apart from its path: the backend's (dev, ino); "" without one (0 counts as none) or for anything else. */
 function dirId(a: FsAttr | undefined): string {
@@ -826,7 +835,7 @@ class Session {
 	/** The fids, as a snapshot keeps them (at the snapshot point: nothing in flight). */
 	save(): P9FidSnapshot[] {
 		return [...this.#fids].map(([fid, f]): P9FidSnapshot => ({
-			fid, path: f.path, type: f.type,
+			fid, path: f.path, type: f.type, ...(f.uid !== undefined && { uid: f.uid }),
 			...(f.file && f.open && !f.orphan ? { open: { read: f.open.read, write: f.open.write, append: f.open.append, ino: String(f.open.ino) } } : {}),
 			...((f.file && (f.orphan || !f.open)) || f.stale ? { orphan: true as const } : {}),
 			...(f.pathGone ? { gone: true as const } : {}),
@@ -859,7 +868,7 @@ class Session {
 		};
 		await Promise.all(saved.map(async (s) => {
 			const f: Fid = {
-				path: s.path, type: s.type, chain: Promise.resolve(), ids: [],
+				path: s.path, type: s.type, chain: Promise.resolve(), ids: [], ...(s.uid !== undefined && { uid: s.uid }),
 				...(s.dir ? { dir: s.dir.map((e) => ({ name: e.name, type: e.type, ino: unbig(e.ino), dev: unbig(e.dev) })) } : {}),
 			};
 			this.#fids.set(s.fid, f);
@@ -1140,9 +1149,10 @@ class Session {
 			const fid = r.u32();
 			r.u32(), r.str();
 			if (r.str() !== this.exp.name) throw new FsError("ENOENT", "an attach to another file system on this connection");
+			const uid = r.u32();
 			const a = await fs.getattr("/");
 			if (a.type !== "dir") throw new FsError("ENOTDIR", "the file system's root is not a directory");
-			if (!state.dead) this.#fids.set(fid, { path: "/", type: "dir", chain: Promise.resolve(), ids: [dirId(a)] });
+			if (!state.dead) this.#fids.set(fid, { path: "/", type: "dir", chain: Promise.resolve(), ids: [dirId(a)], ...(uid !== NONUNAME && { uid }) });
 			return new Writer(HDR + 13).qid(qidOf("/", a));
 		}
 		case Twalk: {
@@ -1210,7 +1220,7 @@ class Session {
 				// A fid replaced here (newfid in use, or walked in place) closes its open file.
 				const old = this.#fids.get(newfid);
 				if (old) this.#dropFile(old);
-				this.#fids.set(newfid, { path, type: ftype, chain: old?.chain ?? Promise.resolve(), ids });
+				this.#fids.set(newfid, { path, type: ftype, chain: old?.chain ?? Promise.resolve(), ids, ...(f.uid !== undefined && { uid: f.uid }) });
 			}
 			const w = new Writer(HDR + 2 + 13 * qids.length).u16(qids.length);
 			for (const q of qids) w.qid(q);
@@ -1280,12 +1290,13 @@ class Session {
 			const f = this.#dir(r.u32());
 			const name = r.name();
 			const flags = r.u32(), mode = r.u32();
+			const owner = ownerOf(f, r.u32());
 			checkName(name);
 			const path = join(f.path, name);
 			let file: FsFile;
 			const how = { read: (flags & O_ACCMODE) !== 1, write: (flags & O_ACCMODE) !== 0, append: (flags & O_APPEND) !== 0 };
 			try {
-				file = await this.#open(f, state, this.#need("create")(path, mode & 0o7777, { append: how.append }), false);
+				file = await this.#open(f, state, this.#need("create")(path, mode & 0o7777, { append: how.append, ...owner }), false);
 			} catch (e) {
 				// The guest sends Tlcreate for a name it believes missing; if it exists now (the host made
 				// it meanwhile), open(O_CREAT) without O_EXCL opens it, as on a local file system.
@@ -1308,8 +1319,13 @@ class Session {
 			const name = r.name();
 			checkName(name);
 			const path = join(f.path, name);
-			if (type === Tmkdir) await this.#need("mkdir")(path, r.u32() & 0o7777);
-			else await this.#need("symlink", "EOPNOTSUPP")(path, r.name());
+			if (type === Tmkdir) {
+				const mode = r.u32() & 0o7777;
+				await this.#need("mkdir")(path, mode, ownerOf(f, r.u32()));
+			} else {
+				const target = r.name();
+				await this.#need("symlink", "EOPNOTSUPP")(path, target, ownerOf(f, r.u32()));
+			}
 			return new Writer(HDR + 13).qid(qidOf(path, await fs.getattr(path)));
 		}
 		case Tlink: {

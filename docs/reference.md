@@ -107,7 +107,7 @@ To run code from another machine's release, add `fabricRemotes({ cache, pins })`
 
 ### Build from source
 
-A checkout needs Node.js 24.20 or newer and Docker that can run ARM64 containers. Earlier Node 24 releases lack WebAssembly JSPI, which the Wasm guest needs, and `fabric doctor` says so. The first kernel build takes longest, because it builds LLVM's `wasm-ld` in a Docker volume. On Apple Silicon the build also needs macOS 13 or later, the Xcode Command Line Tools and Go 1.27.4 or later for the [native helper](setup.md#enable-native-project-images).
+A checkout needs Node.js 24.20 or newer and Docker that can run ARM64 containers. Earlier Node 24 releases lack WebAssembly JSPI, which the Wasm guest needs, and `fabric doctor` says so. The first kernel build takes longest, because it builds LLVM's `wasm-ld` in a Docker volume. On Apple Silicon the build also needs macOS 13 or later, the Xcode Command Line Tools and Go 1.27.5 or later for the [native helper](setup.md#enable-native-project-images).
 
 ```sh
 npm ci --ignore-scripts
@@ -633,7 +633,7 @@ The Node remote selects the memory64 kernel above 4 GiB and banked Wasm memory a
 | Share one page between two Linux guests | The Docker command in the walkthrough | [Shared memory walkthrough](operators/shared-memory.md#share-a-page-between-two-linux-guests) |
 | Publish a startup module or a snapshot as a separate expose | | [Python and Node services](../demos/services/README.md) · [Omarchy guest](../demos/omarchy/README.md) |
 
-The host shared-memory demo requires Python 3 and a Node build with `--experimental-ffi`, tested with Node 26. Both demos run on one machine. Fabric shares no memory between machines.
+The host shared-memory demo requires Python 3 and a Node build with `--experimental-ffi`, tested with Node 26. Both demos run on one machine.
 
 ## Packages and build
 
@@ -690,8 +690,8 @@ After a current build, `node scripts/test.mjs` accepts the same selectors withou
 
 ## Why each guest runs on one machine
 
-Fabric can place a job or a new process on another host. Each guest
-keeps its own kernel and memory. In a [matched five-library build](../demos/cluster/results/native-wire-40-core-general.json),
+Fleet and Span can place a job or a new process on another host. Each of
+their guests keeps its own kernel and memory. In a [matched five-library build](../demos/cluster/results/native-wire-40-core-general.json),
 one Wasm guest took 9.569 seconds on one machine and a median of 27.752
 seconds when it shared pages across two. The cost of moving pages
 outweighed the extra CPUs in that workload.
@@ -699,3 +699,8 @@ outweighed the extra CPUs in that workload.
 See [Span placement](span.md#where-a-process-runs) for the current policy.
 The [experiment archive](https://github.com/ScriptedAlchemy/fabric/blob/1fb98237c7a5ff7601516481b2457f6775720924/demos/cluster/BENCHMARKS.md#historical-last-shared-guest-trials)
 includes the earlier shared-guest, paging and scheduling measurements.
+
+The experimental [coherent KVM worker](../native/coherent/README.md) boots one
+Linux kernel across two preprovisioned ARM64 hosts. Only
+`fabric.session({ memory: "coherent" })` opens it. Span remains the way to
+spread work across the fleet.

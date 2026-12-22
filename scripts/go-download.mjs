@@ -6,18 +6,18 @@ import { setTimeout } from "node:timers/promises";
 //   node scripts/go-download.mjs DIRECTORY...
 // Go never retries a download. GOPROXY's `direct` fallback covers only a missing module, not a stalled connection.
 
-const download = cwd => {
-  const { error, status, signal } = spawnSync(process.env.GO ?? "go", ["mod", "download"],
-    { cwd, stdio: "inherit", env: { ...process.env, GOFLAGS: "", GOWORK: "off" } });
+const download = (cwd, { go = process.env.GO ?? "go", env }) => {
+  const { error, status, signal } = spawnSync(go, ["mod", "download"],
+    { cwd, stdio: "inherit", env: { ...process.env, GOFLAGS: "", GOWORK: "off", ...env } });
   if (error) throw error;
   return status === 0 ? undefined : `go mod download ${signal ? `died on ${signal}` : `exited with ${status}`}`;
 };
 
 /** `run` returns why it failed, or nothing. Modules that arrived stay in Go's cache, so each attempt fetches only the rest. */
-export async function downloadGoModules(directories, { attempts = 5, run = download, pause = setTimeout } = {}) {
+export async function downloadGoModules(directories, { attempts = 5, run = download, pause = setTimeout, ...options } = {}) {
   for (const directory of directories) {
     for (let attempt = 1; ; attempt++) {
-      const failure = run(resolve(directory));
+      const failure = run(resolve(directory), options);
       if (!failure) break;
       if (attempt === attempts) throw new Error(`${directory}: ${failure} in ${attempts} attempts.`);
       const seconds = 2 ** attempt;

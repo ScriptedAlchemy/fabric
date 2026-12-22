@@ -18,6 +18,7 @@ import { maxGrantTtlMs, membershipBodyLimit, membershipWire } from "@fabric/cont
 import type { ExportName, ExportSnapshotId, JobId, MountGrant, ProviderId } from "@fabric/contract";
 import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { createExportFileTables } from "./file-locks.ts";
+import type { FileOwners } from "./file-owners.ts";
 import { createFilesystemOperations, filesystemAccessError, filesystemFailure } from "./filesystem-provider.ts";
 import type { FilesystemAccess } from "./filesystem-provider.ts";
 import { MembershipError } from "./membership-store.ts";
@@ -51,6 +52,8 @@ export interface FilePublication {
   readonly allow: ExportAudience;
   readonly ttlMs: number;
   readonly snapshot?: true;
+  /** Show the owners guests give the files, for storage only guests use. Other exports show one owner and ignore chown. */
+  readonly guestOwners?: true;
 }
 
 export interface PublishedExport {
@@ -90,7 +93,7 @@ function modeOf(value: unknown): "ro" | "rw" {
 }
 
 export function parseFilePublication(value: unknown): FilePublication {
-  const document = record(value, ["name", "directory", "mode", "allow", "ttlMs"], ["snapshot"]);
+  const document = record(value, ["name", "directory", "mode", "allow", "ttlMs"], ["snapshot", "guestOwners"]);
   const name = parseExportName(document.name);
   if (!name.ok) throw new TypeError(name.error.message);
   if (typeof document.directory !== "string" || !document.directory.startsWith("/")) throw new TypeError("Export a directory by its absolute path");
@@ -98,6 +101,9 @@ export function parseFilePublication(value: unknown): FilePublication {
   const snapshot = Object.hasOwn(document, "snapshot");
   if (snapshot && document.snapshot !== true) throw new TypeError("Expected snapshot to be true");
   if (snapshot && mode !== "ro") throw new TypeError("Snapshot exports are read-only");
+  const guestOwners = Object.hasOwn(document, "guestOwners");
+  if (guestOwners && document.guestOwners !== true) throw new TypeError("Expected guestOwners to be true");
+  if (guestOwners && mode !== "rw") throw new TypeError("Exports with guest owners are read-write");
   let allow: ExportAudience;
   if (document.allow === "enrolled") allow = { kind: "enrolled" };
   else if (Array.isArray(document.allow) && document.allow.length > 0) {
@@ -113,7 +119,7 @@ export function parseFilePublication(value: unknown): FilePublication {
     throw new TypeError("ttlMs must be a positive duration of at most 24 hours");
   }
   return { name: name.value, directory: document.directory, mode, allow, ttlMs: document.ttlMs,
-    ...(snapshot && { snapshot: true }) };
+    ...(snapshot && { snapshot: true }), ...(guestOwners && { guestOwners: true }) };
 }
 
 function parseGrantRequest(value: unknown) {
@@ -189,6 +195,7 @@ export async function createFileExports(options: {
     readonly url: string;
     readonly hold: ServerResponse | undefined;
     readonly publicationId: string | undefined;
+    readonly owners: FileOwners | undefined;
     execute: Awaited<ReturnType<typeof createFilesystemOperations>>["execute"];
     closeScope: Awaited<ReturnType<typeof createFilesystemOperations>>["closeScope"];
     openRoot: Awaited<ReturnType<typeof createFilesystemOperations>>["openRoot"];
@@ -335,7 +342,7 @@ export async function createFileExports(options: {
       const { descriptor, path } = await entry.openRoot();
       try {
         check();
-        native.bindMount(stream, descriptor.fd, path, access.mode === "rw", lease.deadline);
+        native.bindMount(stream, descriptor.fd, path, access.mode === "rw", lease.deadline, entry.owners?.table ?? 0n);
         mounted = true;
         binding.endNative = () => native.retireMount(stream);
       } catch (error) {
@@ -607,7 +614,7 @@ export async function createFileExports(options: {
       const pending = Promise.resolve().then(async () => {
         if (closing) throw new MembershipError(503, "The file exports are shutting down");
         const url = new URL(`/v1/files/${publication.name}/`, options.origin()).href;
-        const { snapshot: seal, ...requested } = publication;
+        const { snapshot: seal, guestOwners, ...requested } = publication;
         const id = seal ? parseExportSnapshot(randomUUID()) : undefined;
         if (id && !id.ok) throw new Error(id.error.message);
         const source = await realpath(requested.directory);
@@ -621,23 +628,28 @@ export async function createFileExports(options: {
         const signal = AbortSignal.any([shutdown.signal, stopped.signal, ...(options.signal ? [options.signal] : [])]);
         const copy = await (id ? snapshots.copy(source, signal) : Promise.resolve(undefined)).finally(() => hold?.off("close", end));
         const description = { ...requested, exporter: options.exporter, url, ...(id && { snapshot: id.value }) };
+        const owners = guestOwners && tables.openOwners();
         try {
-          const server = await createFilesystemOperations(copy?.directory ?? source, tables);
+          const server = await createFilesystemOperations(copy?.directory ?? source, tables, owners);
           if (signal.aborted || hold?.destroyed) {
             await server.close();
             throw new MembershipError(503, "The export publication ended");
           }
           const entry: LiveExport = {
             ...description, execute: server.execute, closeScope: server.closeScope, openRoot: server.openRoot,
-            hold, publicationId,
+            hold, publicationId, owners,
             async close() {
               try { await server.close(); }
-              finally { await copy?.close(); }
+              finally {
+                owners?.close();
+                await copy?.close();
+              }
             },
           };
           published.set(requested.name, entry);
           return description;
         } catch (error) {
+          owners?.close();
           await copy?.close();
           throw error;
         }
