@@ -144,17 +144,27 @@ echo "job ok as $(id -un)"; sleep `+seconds, "job")
 		return len(held) == 2 && held[0].status != nil && held[0].status.Draining && held[1].ready()
 	})
 	wait(d, "the first Span ended with its jobs", func(held []heldSpan) bool { return len(held) == 1 && held[0].name != first.name })
-	wait(d, "the waiting job runs in the next Span", func(held []heldSpan) bool { return running(held[0]) == 1 })
+	step(d, 4, 5)
+	wait(d, "each member of the next Span runs a job", func(held []heldSpan) bool { return running(held[0]) == 2 })
 
 	if kill := os.Getenv("FABRIC_LIVE_SPAN_KILL"); kill != "" {
-		lost := github.registered[len(github.registered)-1]
 		if out, err := exec.Command("sh", "-c", kill).CombinedOutput(); err != nil {
 			t.Fatalf("kill a member: %v %s", err, out)
 		}
 		say("killed the provider of %s", c.Members[1])
 		held := wait(d, "a Span runs without the lost member", func(held []heldSpan) bool {
-			return len(held) > 0 && len(d.freshLoads(held[len(held)-1])) == 1 && len(held[len(held)-1].status.Loads) == 1
+			return len(held) == 1 && len(d.freshLoads(held[0])) == 1
 		})
-		say("the job on it: registered %t, job still counted %t, Spans %d", github.runners[lost] != 0, github.busy[lost], len(held))
+		left := running(held[0])
+		counted := 0
+		for name := range github.busy {
+			if github.runners[name] != 0 {
+				counted++
+			}
+		}
+		say("%d job still runs, and GitHub still counts %d", left, counted)
+		if counted != 2 {
+			t.Fatalf("GitHub counts %d jobs, want the running and the lost one with their registrations", counted)
+		}
 	}
 }
