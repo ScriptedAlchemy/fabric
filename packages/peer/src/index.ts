@@ -178,6 +178,7 @@ export class PeerSessions {
   readonly #lifetime = new AbortController();
   readonly #keepaliveMs: number | undefined;
   #pendingAdmissions = 0;
+  #retired = false;
 
   constructor(options: { key: IdentityKey; localLinks: readonly LinkInterface[]; handle: PeerHandler;
     admit: (peer: ProviderId, signal: AbortSignal) => Promise<boolean>;
@@ -261,7 +262,7 @@ export class PeerSessions {
       try {
         const signal = AbortSignal.any([lifetime, AbortSignal.timeout(candidate.kind === "tcp" && candidate.main ? 4000 : 1000)]);
         const { socket, remote, lane } = await upgrade(this.#key, peer, candidate, this.#incarnation, signal,
-          this.#provider === peer.id ? undefined : this.#provider, native);
+          this.#retired || this.#provider === peer.id ? undefined : this.#provider, native);
         return this.#attach(peer.id, remote, socket, true, lane, fallback);
       } catch (error) {
         if (error instanceof JoinInboundSession) {
@@ -282,14 +283,14 @@ export class PeerSessions {
     signal.throwIfAborted();
     this.#lifetime.signal.throwIfAborted();
     const accepted = this.#inboundProviders.get(peer.id);
-    if (accepted && !accepted.frames.signal.aborted) {
+    if (accepted && !accepted.frames.signal.aborted && !accepted.frames.retiring) {
       if (accepted.native) await cancellable(accepted.native.ready, signal);
       signal.throwIfAborted();
       accepted.frames.signal.throwIfAborted();
       return accepted;
     }
     let current = this.#active.get(peer.id);
-    if (!current) {
+    if (!current || current.session?.frames.retiring) {
       const inbound = Promise.withResolvers<PeerSession>();
       const opening = this.#connect(peer, inbound.promise);
       current = { opening, inbound };
@@ -406,6 +407,18 @@ export class PeerSessions {
       if (this.#inbound.get(key)?.frames.signal.aborted === false) transport.removeListener("error", gone);
     }
   }
+
+  /**
+   * Tells every peer that another process of this provider takes its new work. A session this process still opens for its
+   * remaining jobs is one-way, so a peer never picks it to reach the provider.
+   */
+  retire() {
+    this.#retired = true;
+    for (const session of this.#sessions) session.frames.announceRetirement();
+  }
+
+  /** The replacement failed, so this process is the provider's again. */
+  resume() { this.#retired = false; }
 
   close() {
     this.#lifetime.abort(new Error("Peer session manager closed"));

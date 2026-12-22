@@ -3,9 +3,11 @@ import { once } from "node:events";
 import { constants, lstatSync, unlinkSync } from "node:fs";
 import { open } from "node:fs/promises";
 import type { RequestOptions } from "node:http";
+import * as net from "node:net";
 import { connect } from "node:net";
 import type { Server } from "node:net";
 import { dirname, join } from "node:path";
+import { getSystemErrorName } from "node:util";
 import { httpRequest } from "@fabric/contract/membership-tls";
 import { errorMessage, field } from "@fabric/contract/wire";
 
@@ -23,13 +25,13 @@ function socketError(path: string, address: string, error: unknown) {
   return Object.assign(new Error(message, { cause: error }), { code: field(error, "code") });
 }
 
-async function openAddress(home: string) {
-  const path = join(home, socketName);
+async function openAddress(home: string, name = socketName) {
+  const path = join(home, name);
   try {
     const directory = process.platform === "linux" ? await open(home, constants.O_RDONLY | constants.O_DIRECTORY) : undefined;
     return {
       path,
-      address: directory ? `/proc/self/fd/${directory.fd}/${socketName}` : path,
+      address: directory ? `/proc/self/fd/${directory.fd}/${name}` : path,
       async [Symbol.asyncDispose]() { await directory?.close(); },
     };
   } catch (error) {
@@ -43,9 +45,9 @@ function requestOnFreshConnection(address: string, options: ControlRequest) {
   return httpRequest({ ...options, socketPath: address, agent: false });
 }
 
-export async function requestControl(home: string, options: ControlRequest) {
+export async function requestControl(home: string, options: ControlRequest, name = socketName) {
   options.signal?.throwIfAborted();
-  await using socket = await openAddress(home);
+  await using socket = await openAddress(home, name);
   try {
     return await requestOnFreshConnection(socket.address, options);
   } catch (error) {
@@ -112,31 +114,103 @@ async function staleSocket(address: string) {
   return entry;
 }
 
-export async function listenControl(server: Server, home: string) {
+/** Takes the control address, clearing a socket that a dead provider left there. The caller holds the startup lock. */
+async function claimAddress<T>(address: string, open: () => T | Promise<T>): Promise<T> {
+  try {
+    socketEntry(address);
+    return await open();
+  } catch (error) {
+    if (field(error, "code") !== "EADDRINUSE") throw error;
+    const stale = await staleSocket(address);
+    if (stale) {
+      const current = socketEntry(address);
+      if (current) {
+        if (current.dev !== stale.dev || current.ino !== stale.ino || current.ctimeNs !== stale.ctimeNs) {
+          throw new Error("The control socket changed during startup");
+        }
+        unlinkSync(address);
+      }
+    }
+    socketEntry(address);
+    return await open();
+  }
+}
+
+/** A socket that is bound and accepts nothing here. Processes it is sent to listen on it with `server.listen(handle)`. */
+export interface SharedSocket {
+  getsockname?(out: { port?: number }): number;
+  close(): void;
+}
+
+/** Binds without accepting, as `node:cluster` does for its workers. A null port binds the Unix socket at `address`. */
+export function bindShared(address: string, port: number | null): SharedSocket {
+  const create = Reflect.get(net, "_createServerHandle") as (address: string, port: number, family: number) => SharedSocket | number;
+  const handle = port === null ? create(address, -1, -1) : create(address, port, 4);
+  // libuv reports a taken TCP port when the bound address is first read.
+  const failed = typeof handle === "number" ? handle : port === null ? 0 : handle.getsockname!({});
+  if (failed) {
+    if (typeof handle !== "number") handle.close();
+    const code = getSystemErrorName(failed);
+    throw Object.assign(new Error(`bind ${code} ${address}${port === null ? "" : `:${port}`}`), { code });
+  }
+  return handle as SharedSocket;
+}
+
+/**
+ * Binds the control socket for the builds of one service. Until `started`, another provider starting in this home is
+ * refused by the startup lock, because a bound socket refuses connections until its first build listens.
+ */
+export async function bindControl(home: string) {
   const socket = await openAddress(home);
-  const listen = async () => {
-    socketEntry(socket.address);
+  try {
+    const startup = await lockStartup(socket.address);
+    let released: PromiseLike<void> | undefined;
+    const started = () => released ??= startup[Symbol.asyncDispose]();
+    try {
+      const handle = await claimAddress(socket.address, () => bindShared(socket.address, null));
+      return {
+        handle,
+        started,
+        async [Symbol.asyncDispose]() {
+          await started();
+          handle.close();
+          await socket[Symbol.asyncDispose]();
+        },
+      };
+    } catch (error) {
+      await started();
+      throw error;
+    }
+  } catch (error) {
+    await socket[Symbol.asyncDispose]();
+    throw socketError(socket.path, socket.address, error);
+  }
+}
+
+/** Where a retired build still answers for the exports it published. */
+export const retiredSocket = (pid: number) => `old-${pid}.sock`;
+
+export async function listenRetired(server: Server, home: string) {
+  const socket = await openAddress(home, retiredSocket(process.pid));
+  try {
     server.listen(socket.address);
     await once(server, "listening");
-  };
+    return socket;
+  } catch (error) {
+    await socket[Symbol.asyncDispose]();
+    throw socketError(socket.path, socket.address, error);
+  }
+}
+
+export async function listenControl(server: Server, home: string) {
+  const socket = await openAddress(home);
   try {
     // A socket can refuse connections between bind and listen, even when its provider is alive.
     await using startup = await lockStartup(socket.address);
-    try { await listen(); }
-    catch (error) {
-      if (field(error, "code") !== "EADDRINUSE") throw error;
-      const stale = await staleSocket(socket.address);
-      if (stale) {
-        const current = socketEntry(socket.address);
-        if (current) {
-          if (current.dev !== stale.dev || current.ino !== stale.ino || current.ctimeNs !== stale.ctimeNs) {
-            throw new Error("The control socket changed during startup");
-          }
-          unlinkSync(socket.address);
-        }
-      }
-      await listen();
-    }
+    await claimAddress(socket.address, async () => {
+      server.listen(socket.address);
+      await once(server, "listening");
+    });
     return {
       async [Symbol.asyncDispose]() {
         try { await server[Symbol.asyncDispose](); }

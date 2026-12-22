@@ -50,30 +50,48 @@ interface RootEntry {
 }
 interface UploadReservation { bytes: number; files: UploadFile[] }
 
-/** One enrolled provider owns this directory under its exclusively bound FABRIC_HOME. */
+function otherProcessRuns(pid: number) {
+  if (!pid || pid === process.pid) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return field(error, "code") === "EPERM"; }
+}
+
+/** One enrolled provider owns this directory under its exclusively bound FABRIC_HOME, with the older builds it replaces. */
 export async function openGuestRoots(directory: string, native: Omit<Parameters<typeof buildFleetRoot>[4], "signal">,
-  { cap = stagingCap, floor = diskFloorBytes, rdma, log, workDisks, freeBytes }: {
+  { cap = stagingCap, floor = diskFloorBytes, rdma, log, workDisks, freeBytes, inUseElsewhere = () => false }: {
     cap?: number; floor?: number; rdma?: RdmaReceiver; log?: (message: string) => void;
     /** The filesystem's free bytes. */
     freeBytes?: () => number;
     /** Where the root builder's VM gets its work disk. */
     workDisks?: Pick<WorkDisks, "allocate">;
+    /** Whether an older build of this provider still has a job on the image. */
+    inUseElsewhere?: (digest: Sha256) => boolean;
   } = {}) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   directory = await realpath(directory);
   await requireDisk(directory, "Root images");
   const filesystem = (await stat(directory, { bigint: true })).dev;
-  const staging = join(directory, ".upload");
-  await rm(staging, { recursive: true, force: true });
-  const images = new Map<Sha256, RootEntry>();
+  // An older build of this provider may still be receiving an upload in its own directory.
+  const staging = join(directory, `.upload-${process.pid}`);
   for (const name of await readdir(directory)) {
-    const digest = parseSha256(name);
-    if (!digest.ok) continue;
-    const path = join(directory, name);
-    const info = await lstat(path, { bigint: true });
-    if (info.isFile() && info.dev === filesystem) images.set(digest.value, { path, ino: info.ino, bytes: Number(info.size), users: 0 });
+    const owner = /^\.upload(?:-(\d+))?$/.exec(name);
+    if (owner && !otherProcessRuns(Number(owner[1] ?? 0))) await rm(join(directory, name), { recursive: true, force: true });
   }
-  let stored = [...images.values()].reduce((sum, image) => sum + image.bytes, 0);
+  const images = new Map<Sha256, RootEntry>();
+  let stored = 0;
+  /** Adds the images on disk that this process does not know, such as those an older build published. */
+  async function refresh() {
+    for (const name of await readdir(directory)) {
+      const digest = parseSha256(name);
+      if (!digest.ok || images.has(digest.value)) continue;
+      const path = join(directory, name);
+      const info = await lstat(path, { bigint: true }).catch(() => undefined);
+      if (!info?.isFile() || info.dev !== filesystem || images.has(digest.value)) continue;
+      images.set(digest.value, { path, ino: info.ino, bytes: Number(info.size), users: 0 });
+      stored += Number(info.size);
+    }
+  }
+  await refresh();
   let uploadReservation: UploadReservation | undefined;
   let preparing: Promise<void> | undefined;
   let pinnedMiB = 0;
@@ -133,8 +151,8 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     }
   }
 
-  function idle(entry: RootEntry) {
-    return !entry.users && (!entry.built || entry.used || entry.built.reservedUntil <= performance.now());
+  function idle(digest: Sha256, entry: RootEntry) {
+    return !entry.users && !inUseElsewhere(digest) && (!entry.built || entry.used || entry.built.reservedUntil <= performance.now());
   }
 
   async function reclaim(enough: () => boolean, signal: AbortSignal) {
@@ -142,7 +160,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     try {
       for (const digest of images.keys()) {
         const image = currentImage(digest);
-        if (!image || !idle(image.entry)) continue;
+        if (!image || !idle(digest, image.entry)) continue;
         if (enough()) break;
         signal.throwIfAborted();
         const { entry, allocated } = image;
@@ -165,7 +183,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     let logical = 0, allocated = 0;
     for (const digest of images.keys()) {
       const image = currentImage(digest);
-      if (!image || !idle(image.entry)) continue;
+      if (!image || !idle(digest, image.entry)) continue;
       logical += image.entry.bytes;
       allocated += image.allocated;
     }
@@ -269,6 +287,8 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       return { cached: [...images.keys()], stagingBytes: preparing ? 0 : available, ...(rdmaOffer && { rdma: rdmaOffer }) };
     },
     pinnedMiB: () => pinnedMiB,
+    refresh,
+    inUse: () => [...images].filter(([, entry]) => entry.users).map(([digest]) => digest),
     filesystem,
     /** What this store has promised on `on` and not yet allocated. Nothing, when its images live on another filesystem. */
     pendingBytes: (on = filesystem) => on === filesystem ? unallocatedBytes() : 0,

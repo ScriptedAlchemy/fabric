@@ -1,21 +1,17 @@
 import { join } from "node:path";
-import { readFile, realpath, rm as remove } from "node:fs/promises";
+import { readFile, realpath, rm } from "node:fs/promises";
 import { fabricHome, privateWrite as write } from "@fabric/provider/provider-identity";
 import { savedState } from "@fabric/provider/saved-state";
 import { providerUpdateTerminal } from "@fabric/contract/update";
 
 export const control = {};
-export { fabricHome, readFile, realpath };
+export { fabricHome, readFile, realpath, rm };
 export async function privateWrite(file, data) {
   const state = file.endsWith(savedState.update.file) ? savedState.update.parse(Buffer.from(data)) : undefined;
   await control.beforeWrite?.(file, state);
   await write(file, data);
   await control.afterWrite?.(file, state);
   if (state && providerUpdateTerminal.has(state.phase)) setImmediate(control.done.resolve, state);
-}
-export async function rm(file, options) {
-  await control.beforeRemove?.(file);
-  await remove(file, options);
 }
 
 export const managedInstall = async () => ({ prefix: fabricHome(), launcher: join(fabricHome(), "bin/fabric") });

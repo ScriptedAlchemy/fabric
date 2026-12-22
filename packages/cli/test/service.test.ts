@@ -10,7 +10,7 @@ import { mainModule as bin } from "../src/build-dir.ts";
 import {
   groupsMissingFrom, groupsThatMatter,
   installService, launchdPlist, parseServiceInstall, providerArgs, readServiceRecord, serviceLayout,
-  serviceLogText, serviceStatus, systemdUnit, uninstallService,
+  restartService, serviceLogText, serviceStatus, systemdUnit, uninstallService,
   serviceFile, servicePath, startProblem,
 } from "../src/service.ts";
 import type { CommandResult, CommandRunner, ServiceRecord } from "../src/service.ts";
@@ -188,6 +188,29 @@ test("install enables a systemd user service without calling the host service ma
   });
   assert.equal(quiet.includes("loginctl enable-linger"), false);
   assert.deepEqual(again.calls.filter(call => call.file === "systemctl").map(call => call.args[1]), ["daemon-reload", "enable", "restart", "show"]);
+});
+
+test("one guest killed for memory cannot stop the others, on new and already installed systemd services", async () => {
+  const paths = linux("oom");
+  const deps = { paths, fabricHome: join(paths.homeDirectory, "home"), cwd: "/work", execPath: "/usr/bin/node", missingGroups: async () => [], startProblem: ready };
+  const directory = `${paths.unitPath}.d`, policy = join(directory, "10-fabric-oom.conf");
+  await installService(["up", "--fabric-name", "lab"], { ...deps, run: callsOf().run });
+  assert.equal(readFileSync(policy, "utf8"), "[Service]\nOOMPolicy=continue\n");
+  const unit = readFileSync(paths.unitPath, "utf8");
+  assert.equal(unit, systemdUnit(await readServiceRecord(paths.recordPath), paths.recordPath));
+  assert.doesNotMatch(unit, /OOMPolicy/, "an earlier build refuses a unit file it would not write itself");
+
+  // A service from an earlier build has no drop-in, and its owner may have others.
+  rmSync(policy);
+  writeFileSync(join(directory, "owner.conf"), "[Service]\n");
+  const restarted = callsOf();
+  await restartService({ ...deps, run: restarted.run });
+  assert.match(readFileSync(policy, "utf8"), /OOMPolicy=continue/);
+  assert.equal(restarted.calls[0]?.args.at(-1), "daemon-reload");
+  assert.equal(readFileSync(paths.unitPath, "utf8"), unit);
+  await uninstallService({ ...deps, run: callsOf().run });
+  assert.equal(existsSync(policy), false);
+  assert.equal(existsSync(join(directory, "owner.conf")), true);
 });
 
 test("install loads a launchd agent without calling the host service manager", async () => {
