@@ -17,17 +17,18 @@ The [workflow](../../.github/workflows/unkernel.yml) sends every job to a Fabric
 | Fleet tests, including Span and Bazel | `fabric-live-arm64` |
 | ARM64 smoke | `fabric-live-arm64` |
 | Linux helpers | `fabric-live-arm64` |
-| Cache lookup (`route`), and restoring the kernel and images | `fabric-live-arm64` |
+| Wasm kernel, and the `arm64` and `arm64-64k` guest images | `fabric-live-arm64` |
+| `x86_64` guest image | `fabric-live-x64` |
+| Signed preview on `main` | `fabric-live-x64` |
 | macOS helper | `fabric-macos-arm64`, or `fabric-macos-arm64-main` for `main` |
 
-Two kinds of work still use GitHub's runners:
+A guest image without a cached result is built in its job. A job has no Docker, so [`buildah`](../../native/vm-image/container-build.sh) builds the same recipes there. `buildah` calls `newuidmap` first, which a job may not use, and logs that it falls back to a single mapping. That is expected.
 
-- **A kernel or image without a cached result.** The build needs Docker, which a runner in a Fabric guest does not have. The `route` job looks for each result first. Cold ARM64 and Wasm builds use hosted ARM64. If x86 is also cold, that job installs pinned binfmt support for the x86 build. A lone x86 miss uses hosted x64.
-- **The `preview` job on `main`.** It needs `jq` and `gh`, which the runner image does not have.
+The Wasm kernel cannot be built in a job yet. The `kernel` job uses the pair in `.github/kernel` while its sources match, or a cached pair. A pull request that changes the sources must also bring the new pair, built on a machine with Docker.
 
 A pull request from a fork starts no job, because its code must not run on these machines.
 
-Each [native image](../../.github/actions/pr-image/action.yml) has its own exact cache key, source and payload verification, and artifact. A cache eviction between lookup and restore fails the job with a rerun instruction. The kernel job computes the Wasm cache key from its own checkout. Each native image step runs even if an earlier build fails. Both smoke jobs run whenever the Wasm pair was uploaded successfully. A failed build still fails the gate.
+Each [native image](../../.github/actions/pr-image/action.yml) has its own exact cache key, source and payload verification, and artifact. The kernel job computes the Wasm cache key from its own checkout. Each image has a job of its own. Both smoke jobs run whenever the Wasm pair was uploaded successfully. A failed build still fails the gate.
 
 The [Wasm kernel key](../../scripts/fleet-ci/kernel-inputs.mjs) covers the vendored source, build scripts, and the locked `unkernel` package that supplies the guest files. Updating an unrelated npm dependency leaves that key unchanged. When the key matches the [checked-in kernels](../../.github/kernel/inputs), CI unpacks both files and verifies their checksums. Otherwise it looks for an exact cache hit before it builds them.
 

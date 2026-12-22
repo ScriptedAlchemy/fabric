@@ -30,13 +30,9 @@ COPY --from=kernel / /kernel/
 COPY . /src/
 ARG GO_IMAGE
 ARG NATIVE_VM_VARIANT
-# Linux opens /dev/console before starting init. Go opens /dev/null for any
-# missing standard descriptors if the virtio console is still registering.
 # manifest refuses a kernel part built from other sources or for another variant.
 RUN mkdir -p /out && cd / && \
     mkdir -p rootfs/bin rootfs/dev rootfs/etc rootfs/proc rootfs/root rootfs/run rootfs/sys rootfs/tmp && \
-    mknod -m 0600 rootfs/dev/console c 5 1 && \
-    mknod -m 0666 rootfs/dev/null c 1 3 && \
     cp /kernel/busybox rootfs/bin/busybox && chmod 0755 rootfs/bin/busybox && \
     for applet in $(rootfs/bin/busybox --list); do [ "$applet" = busybox ] || ln -s busybox "rootfs/bin/$applet"; done && \
     printf 'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/bin/false\n' > rootfs/etc/passwd && \
