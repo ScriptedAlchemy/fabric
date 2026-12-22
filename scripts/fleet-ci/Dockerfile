@@ -56,10 +56,9 @@ COPY --from=actions --chown=1001:1001 /home/runner/externals /home/runner/extern
 COPY --from=unkernel --chown=1001:1001 /cache /opt/fabric-ci/unkernel
 # Each job runs in its own guest, so what it writes here reaches no other job.
 COPY --from=downloads --chown=1001:1001 /downloads /opt/fabric-ci/downloads
-COPY --chmod=0755 start.sh listen.sh job-started.sh /opt/fabric-ci/
+COPY --chmod=0755 listen.sh job-started.sh /opt/fabric-ci/
 COPY --chmod=0644 hook.mjs /opt/fabric-ci/
-ARG RUNNER_POLICY=fabric
-RUN test -n "$RUNNER_POLICY" && printf '%s\n' "$RUNNER_POLICY" > /opt/fabric-ci/policy
+RUN echo fabric > /opt/fabric-ci/policy
 # Outside ~/.cache, which the guest covers with the work disk.
 ENV UNKERNEL_CACHE_DIR=/opt/fabric-ci/unkernel GOMODCACHE=/opt/fabric-ci/downloads/go PLAYWRIGHT_BROWSERS_PATH=/opt/fabric-ci/downloads/playwright \
     npm_config_cache=/opt/fabric-ci/downloads/npm npm_config_prefer_offline=true
