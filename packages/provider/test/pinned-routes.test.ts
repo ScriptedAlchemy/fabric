@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { createServer as createHttpsServer } from "node:https";
 import { mkdtemp, rm } from "node:fs/promises";
 import { connect, createServer } from "node:net";
+import { createServer as createTlsServer } from "node:tls";
 import type { AddressInfo, Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import type { TestContext } from "node:test";
 import { providerIdentity } from "../src/provider-identity.ts";
-import { pinnedRequest } from "@fabric/contract/membership-tls";
+import { openPinnedConnection, pinnedRequest } from "@fabric/contract/membership-tls";
 
 const localLinks = [{ address: "127.0.0.1", prefix: 8, mbps: null }];
 const link = (url: string) => ({ url, prefix: 8, mbps: null });
@@ -92,4 +93,19 @@ test("a request fails once every route has, and a cancelled one closes them", as
   stop.abort(new Error("caller left"));
   await rejected;
   await Promise.all(silent.map(route => route.gone));
+});
+
+test("a provider that switches protocols unasked fails the request, on a connection of its own and on a kept one", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-pinned-routes-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { key, cert, id } = await providerIdentity(join(directory, "identity"));
+  let closed = 0;
+  const url = await listen(t, createTlsServer({ key, cert, minVersion: "TLSv1.3" }, socket => {
+    socket.on("error", () => {}).once("close", () => { closed++; });
+    socket.once("data", () => { socket.write("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: x\r\n\r\nhello"); });
+  }));
+  await assert.rejects(pinnedRequest({ id, url, links: [] }, "/", { localLinks, signal: t.signal }), /switched protocols/);
+  const connection = await openPinnedConnection({ id, url, links: [] }, t.signal, { key, cert }, localLinks);
+  await assert.rejects(connection.request("/", {}), /switched protocols/);
+  while (closed < 2) await delay(5, undefined, { signal: t.signal });
 });

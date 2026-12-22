@@ -21,8 +21,7 @@ concurrency:
   # Merges arrive faster than a run on main finishes, so a new one waits for it instead of cancelling it.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Jobs run on Fabric's machines, so a fork's pull request starts none. The preview still uses
-# GitHub's.
+# Every job runs on Fabric's machines, so a fork's pull request starts none.
 jobs:
   checks:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}
@@ -55,38 +54,13 @@ jobs:
           GOTOOLCHAIN: go1.27.5
         run: go test -mod=readonly -race ./...
 
-  fleet:
-    if: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}
-    runs-on: fabric-live-arm64
-    timeout-minutes: 35
-    steps:
-      - name: Verify the disposable Linux runner
-        run: |
-          test -x /opt/fabric-ci/listen.sh
-          test "$(id -u)" != 0
-          test "$(ulimit -n)" -ge 65536
-          test "$(cat /etc/machine-id)" = "$(tr -d '-' < /proc/sys/kernel/random/boot_id)"
-          grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
-          test "$(findmnt -n -o FSTYPE -T "$GITHUB_WORKSPACE")" = ext4
-          test ! -e /var/run/docker.sock
-          test ! -e "$HOME/.credentials"
-          test ! -e "$HOME/.credentials_rsaparams"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - run: npm ci --no-audit --no-fund
-      - run: node scripts/go-download.mjs native/bazel native/vm-image/agent
-      - run: npm test
-      - name: Check the Linux Span and Bazel agents
-        run: |
-          go -C native/span test -race ./...
-          go -C native/bazel test -race ./...
-
   kernel:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}
-    runs-on: fabric-live-arm64
+    # It only restores files, and both smoke jobs wait for it. ARM64 has the longer queue.
+    runs-on: fabric-live-x64
     timeout-minutes: 35
     outputs:
+      digest: ${{ steps.sources.outputs.digest }}
       wasm: ${{ steps.upload.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -110,18 +84,8 @@ jobs:
           path: |
             build/unkernel.wasm
             build/unkernel-memory64.wasm
-      - if: steps.sources.outputs.seed != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
-        run: |
-          npm ci --no-audit --no-fund
-          JOBS="$(nproc)" scripts/build-kernel.sh
-      - if: steps.sources.outputs.seed != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          key: ${{ steps.kernel-cache.outputs.cache-primary-key }}
-          path: |
-            build/unkernel.wasm
-            build/unkernel-memory64.wasm
       - id: upload
+        if: steps.sources.outputs.seed == 'true' || steps.kernel-cache.outputs.cache-hit == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: subtree-kernel
@@ -131,9 +95,37 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  smoke:
+  kernel-build:
     needs: kernel
-    if: ${{ !cancelled() && needs.kernel.outputs.wasm == 'success' }}
+    # Only for sources without a stored pair. The same eight cores take three times as long on x64.
+    if: needs.kernel.outputs.wasm == 'skipped'
+    runs-on: fabric-live-arm64
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: |
+          npm ci --no-audit --no-fund
+          JOBS="$(nproc)" scripts/build-kernel.sh
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          key: kernel-pair-arm64-${{ needs.kernel.outputs.digest }}
+          path: |
+            build/unkernel.wasm
+            build/unkernel-memory64.wasm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: subtree-kernel
+          path: |
+            build/unkernel.wasm
+            build/unkernel-memory64.wasm
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke:
+    needs: [kernel, kernel-build]
+    if: ${{ !cancelled() && (needs.kernel.outputs.wasm == 'success' || needs.kernel-build.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -141,6 +133,17 @@ jobs:
     runs-on: ${{ matrix.arch == 'x64' && 'fabric-live-x64' || 'fabric-live-arm64' }}
     timeout-minutes: 35
     steps:
+      - name: Verify the disposable Linux runner
+        run: |
+          test -x /opt/fabric-ci/listen.sh
+          test "$(id -u)" != 0
+          test "$(ulimit -n)" -ge 65536
+          test "$(cat /etc/machine-id)" = "$(tr -d '-' < /proc/sys/kernel/random/boot_id)"
+          grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
+          test "$(findmnt -n -o FSTYPE -T "$GITHUB_WORKSPACE")" = ext4
+          test ! -e /var/run/docker.sock
+          test ! -e "$HOME/.credentials"
+          test ! -e "$HOME/.credentials_rsaparams"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -153,6 +156,12 @@ jobs:
         run: npm exec -- playwright install --only-shell chromium
       - run: node scripts/go-download.mjs native/bazel native/vm-image/agent
       - run: npm run build
+      # Before the suite, so that a failure there does not hide one here.
+      - name: Test the Span and Bazel agents with the race detector
+        if: matrix.arch == 'arm'
+        run: |
+          go -C native/span test -race ./...
+          go -C native/bazel test -race ./...
       - run: npm test
       - if: matrix.arch == 'x64'
         env:
@@ -207,8 +216,7 @@ jobs:
       matrix:
         include:
           - variant: arm64
-            runner: fabric-live-arm64
-          - variant: arm64-64k
+            also: arm64-64k
             runner: fabric-live-arm64
           - variant: x86_64
             runner: fabric-live-x64
@@ -221,6 +229,10 @@ jobs:
       - uses: ./.github/actions/pr-image
         with:
           variant: ${{ matrix.variant }}
+      - if: matrix.also
+        uses: ./.github/actions/pr-image
+        with:
+          variant: ${{ matrix.also }}
       # A pull request keeps its images in the cache.
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -231,11 +243,12 @@ jobs:
           retention-days: 1
 
   preview:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_preview)
-    needs: [kernel, mac-helper, linux-helpers, image]
+    # A skipped kernel-build must not skip the preview.
+    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_preview) }}
+    needs: [kernel, kernel-build, mac-helper, linux-helpers, image]
     env:
       FABRIC_NATIVE_ASSETS: native-assets
-    runs-on: ubuntu-26.04
+    runs-on: fabric-live-x64
     timeout-minutes: 20
     permissions:
       # Write publishes the signed checksums on the preview's GitHub release.
@@ -245,10 +258,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '26'
-          package-manager-cache: false
       - run: npm ci --no-audit --no-fund
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -264,7 +273,15 @@ jobs:
           merge-multiple: true
       - run: npm run test:preview
       - run: node scripts/pack.mjs preview --preview
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # The installer action needs envsubst, which the runner image does not have.
+      - name: Fetch cosign v3.1.5
+        run: |
+          mkdir -p "$RUNNER_TEMP/cosign"
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output "$RUNNER_TEMP/cosign/cosign" \
+            https://github.com/sigstore/cosign/releases/download/v3.1.5/cosign-linux-amd64
+          echo "912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6  $RUNNER_TEMP/cosign/cosign" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/cosign/cosign"
+          echo "$RUNNER_TEMP/cosign" >> "$GITHUB_PATH"
       - name: Sign preview checksums with GitHub Actions OIDC
         working-directory: preview
         run: |

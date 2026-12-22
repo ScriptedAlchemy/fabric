@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIPv4 } from "node:net";
 import type { Server } from "node:net";
-import { availableParallelism, networkInterfaces, userInfo } from "node:os";
+import { availableParallelism, homedir, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -26,12 +26,12 @@ import { hostIdentity } from "@fabric/provider/host-identity";
 import type { GuestExecutionContext, GuestExecutionJob, GuestExecutionResult } from "@fabric/provider/job-server";
 import { maxProviderLinks, membershipBodyLimit, membershipName, membershipOrigin, membershipProviderId, membershipWire, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { Enrollment, GrantScope, ProviderAddress, RoceProbe } from "@fabric/contract/membership";
-import { MembershipHttpError, PinnedRequestDispatched, readMembershipBody } from "@fabric/contract/membership-tls";
+import { MembershipHttpError, pinnedRequest, PinnedRequestDispatched, readMembershipBody } from "@fabric/contract/membership-tls";
 import { declaredLinks, hostLinks, interfaceSpeedMbps, selectTransports, sharesIpv4Subnet, transportProbeBudgetMs } from "@fabric/contract/transports";
 import type { LinkInterface, MeasuredTransport } from "@fabric/contract/transports";
 import { announceProvider } from "@fabric/client/discovery-announcement";
 import { redeemInvite, membershipClient } from "@fabric/client/discovery-enrollment";
-import { ProviderRegistry, providerIdentity as providerNameAndId } from "@fabric/client/discovery-registry";
+import { providerIdentity as providerNameAndId } from "@fabric/client/discovery-registry";
 import { openPeerMount } from "@fabric/client/peer-mount";
 import { createFilesystemPayloadAccumulator, filesystemFromOperations } from "@fabric/client/filesystem-client";
 import { PeerSessions } from "@fabric/peer";
@@ -46,6 +46,7 @@ import { addHeld, nativeVmUnsupported, nothingHeld, wasmUnsupported } from "@fab
 import { defaultMemoryFloorMiB, hostMemorySampler } from "@fabric/provider/host-memory";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
+import { imagePeers } from "@fabric/provider/image-layer-store";
 import { detectRdma, listenRdmaProbes, probeTransports } from "@fabric/guest/rdma";
 import { limitGuestConnections } from "@fabric/guest/connection-gate";
 import { DiskBackingError } from "@fabric/guest/disk-backing";
@@ -255,6 +256,13 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin, spa
   }
 }
 
+/** Where all of this user's providers on this machine share the images they fetch. */
+function machineImages() {
+  if (process.env.FABRIC_MACHINE_IMAGES) return resolve(process.env.FABRIC_MACHINE_IMAGES);
+  const cache = process.env.XDG_CACHE_HOME || (process.platform === "darwin" ? join(homedir(), "Library", "Caches") : join(homedir(), ".cache"));
+  return join(cache, "fabric", "images");
+}
+
 type FileExports = Awaited<ReturnType<typeof createFileExports>>;
 
 /** Withdraws an export that a replaced build of this provider published and still serves. */
@@ -374,6 +382,20 @@ async function launch({ command, args, home }: Launch) {
   async function liveMembers(signal?: AbortSignal): Promise<ReadonlySet<ProviderId>> {
     return new Set((await providers(signal)).map(provider => provider.id));
   }
+  /** The providers on this one's network, asked with the guest-jobs grant a job for them would need. */
+  async function neighbours(signal: AbortSignal) {
+    const grants = new Map<ProviderId, string>();
+    return imagePeers({ id, links: localLinks }, await providers(signal), async (target, path, signal) => {
+      let grant = grants.get(target.id);
+      if (grant === undefined) {
+        if (authority) grant = authority.issue(authority.self.credential, target.id, "guest-jobs");
+        else if (client) grant = await client.grant(target.id, "guest-jobs", signal);
+        else throw new MembershipError(503, "The provider is joining");
+        grants.set(target.id, grant);
+      }
+      return pinnedRequest(target, path, { signal, localLinks, headers: { authorization: `Bearer ${grant}` } }, identity);
+    });
+  }
   let fileOwner: FileExports | undefined;
   let artifacts: Awaited<ReturnType<typeof publishPeerReleases>> | undefined;
   let peers: PeerSessions | undefined;
@@ -442,6 +464,7 @@ async function launch({ command, args, home }: Launch) {
         if (server?.listening) await server[Symbol.asyncDispose]();
         else server?.closeAllConnections();
         await fileOwner?.close();
+        roots?.close();
         await roots?.settled();
         await (authority ?? localScopes)?.settled();
       } finally {
@@ -529,7 +552,7 @@ async function launch({ command, args, home }: Launch) {
     // A native VM guest may take the whole guest-RAM budget. Without one, every guest is a Wasm guest.
     const maxMemoryMiB = native.available ? memoryBudgetMiB : Math.min(memoryBudgetMiB, wasmGuestMaximumMiB);
     if (native.available && workDisks?.supported && Math.min(maxJobCpus, cpus) >= guestRootBuilder.cpus && maxMemoryMiB >= guestRootBuilder.memoryMiB) {
-      roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { log: message => process.stderr.write(`${message}\n`), workDisks: workDisks.disks,
+      roots = await openGuestRoots(join(home, "fleet-roots"), nativeOptions, { shared: machineImages(), imagePeers: neighbours, log: message => process.stderr.write(`${message}\n`), workDisks: workDisks.disks,
         inUseElsewhere: digest => service?.retired().some(build => build.roots.includes(digest)) ?? false,
         ...(rdma && { rdma: { helper: rdma.helper, nativeDigest: native.imageDigest } }) }).catch(error => {
         if (!(error instanceof DiskBackingError)) throw error;
@@ -825,11 +848,6 @@ async function launch({ command, args, home }: Launch) {
     process.removeListener("SIGTERM", shutdown);
     await close();
   }
-}
-
-/** The rows fabric ls prints. */
-export function providerRows(registry: ProviderRegistry) {
-  return registry.list().map(providerRow);
 }
 
 function providerRow(view: ProviderView) {

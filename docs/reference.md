@@ -13,7 +13,7 @@ A preset says where one guest runs. `fabric run --preset PRESET` picks it.
 | `local` | This machine | The native VM when this machine has a usable hypervisor, helper and image, otherwise the Wasm guest | `fabric run` |
 | `fleet` | One ready enrolled provider with room. That can be the provider on this machine. | The native VM when that provider's probe passes, otherwise Wasm. Jobs below 128 MiB use Wasm. | `fabric batch`, `fabric run --preset fleet` |
 | `workspace` | The provider that owns the worktree of the current directory | A native process as that provider's OS user | `fabric shell` |
-| `portable` | This machine or this browser tab | The Wasm guest, always | `fabric run --preset portable`, `fabric open` |
+| `portable` | This machine | The Wasm guest, always | `fabric run --preset portable` |
 
 `fabric on TERMS` and `fabric run --requires` select a fleet provider by architecture, backend and host OS. Set the same terms in `fabric.ts` with a static `project` declaration and pass `--placement project`.
 
@@ -21,7 +21,7 @@ A preset says where one guest runs. `fabric run --preset PRESET` picks it.
 export const project = { placement: { requires: ["arm", "host=linux"] } };
 ```
 
-[Choose a machine](placement.md#requirement-terms) lists the terms. [Project settings](project-commands.md#choose-providers-for-a-repository) lists the other `placement` values, including `"auto"`, and the `cache` setting.
+[Choose a machine](placement.md#requirement-terms) lists the terms. [Project settings](project-commands.md#choose-providers-for-a-repository) lists the other `placement` values, and the `cache` setting.
 
 Walkthroughs: [local and portable guests](operators/local-guests.md) · [images and roots](operators/images-and-roots.md) · [fleet run and batch](operators/fleet-jobs.md) · [workspace shell](operators/workspace-shell.md)
 
@@ -52,9 +52,18 @@ The first local run builds a read-only disk image under `FABRIC_HOME/roots`. Lat
 
 `--image` and `--root` need a native VM on Linux KVM or Apple Virtualization. Use `--root` when Docker is unavailable. Locally, replacing a prepared archive builds a new image and removes the old cache entry. A pending boot or transfer keeps its image through a private hard link until it finishes. Review idle images with `fabric clean --budget-mib 0 --dry-run` and omit `--dry-run` to remove the eligible entries. [How the root image is built](#native-linux-images-and-jobs)
 
-To build a `--root` tar from a JS setup script instead of a Dockerfile, see [build a root image with a script](image-build.md).
-
 Add `--preset fleet` to run on an enrolled native provider. A bare mount source such as `fixtures:/work` mounts a Fabric export in a native or Wasm fleet guest. With `--image`, the submitting machine exports the image through Docker for the one platform its ready native providers run, such as `linux/arm64`, and places the job only on providers of that platform. When they run several, it refuses before exporting anything and asks for `--platform linux/ARCH`. The export is kept in `FABRIC_HOME/image-archives` by image ID and platform, so a later run of the same image exports and reads nothing, and a new image ID for the same reference replaces it. A local run always uses this host's platform. A `--root` archive names its own platform: Fabric reads the first executable ELF file in it, places the job only on providers of that instruction set, and refuses a `--platform` or a local run for another one. An archive without an ELF executable still needs `--platform` on a mixed fleet. With `--root`, the submitting machine keeps the archive's SHA-256 in `FABRIC_HOME/root-digests` by path, file identity, link count, size, modification time and change time, so a later run of the unchanged archive reads none of it. A replaced or rewritten archive is read again. Placement prefers an eligible provider that has the archive's SHA-256. Later runs of the same content on that provider send zero root bytes, even from another path. Admission defaults to 15 minutes with a root or image and 60 seconds otherwise. For a longer first upload or build, use `--deadline 30m`. The command's `--timeout` begins at guest admission.
+
+A fleet run or span whose image is named by digest, such as `--image alpine@sha256:DIGEST`, uploads nothing and needs no Docker. The submitting machine reads the image's manifest and configuration for its defaults and keeps them in `FABRIC_HOME/image-documents`. Each provider that runs the job downloads the layers from the registry, checks every one against the digest, and builds the root image. The digest of a multi-platform image works on every architecture.
+
+- The guest finds the digest in `FABRIC_IMAGE`, and the receipt in `root.image.identity`.
+- Providers of one user on one machine keep one copy of the built image in `~/.cache/fabric/images`, or `~/Library/Caches/fabric/images` on a Mac. Set `FABRIC_MACHINE_IMAGES` in the provider's environment to use another directory. It must be on the filesystem of `FABRIC_HOME`, otherwise the provider keeps its own copy and says so in its log.
+- Providers on one local network copy images from each other. A provider first asks all of them for the image. If none has it, one provider downloads it for the whole network: the one with the fastest declared link, and among equals the lowest ID. One that is off, refuses or takes too long is passed over, and the registry comes last. The neighbours together get ten seconds without a new byte of the image. A provider that waits for another's download sees how much has arrived there, so a large layer can take longer. A tailnet does not count as a local network. Every file is checked against the image's digest, whoever sent it, and a provider passes on only files that the named image has.
+- Compressed layers stay in the `layers` directory beside the shared images, 16 GiB at most, for other providers and for later images that share them. They are the first thing a provider removes when it needs space.
+- An image goes when a provider needs its space and no job on the machine uses it. Those unused for longest go first.
+- A provider downloads at most three files at a time from one registry and six in all, for itself and others together, of which others get at most two and three, over HTTPS and from public addresses only. A registry on a private network, a tailnet or the machine itself is refused. So is one whose login tokens come from another domain, such as `lscr.io`, which uses `ghcr.io`. Name the image at that domain instead if it is there. An image may name at most 1,500,000 files. For a private image, name a tag: Docker on the submitting machine then exports it with your login.
+- An image whose user names a group needs `--user` with a numeric group. File capabilities and other extended attributes are not kept.
+- Local runs still use Docker.
 
 For fleet runs, `--deadline` includes the local `--root` archive check. If Fabric reports that the deadline elapsed reading the local archive, no guest was submitted. Check that the submitting machine can read the file and that its volume is responding.
 
@@ -161,10 +170,9 @@ The [counter service demo](operators/application-services.md) also binds service
 
 ## Benchmarks
 
-Two workloads on December 13, 2026 show when another machine helped.
+One workload on December 13, 2026 shows when another machine helped.
 
 - **[Automatic Span placement](../demos/cluster/BENCHMARKS.md#automatic-span-placement-on-one-to-three-machines)** split 80 workers evenly between a GX10 and a GN100. Each worker hashed 1 GiB. Median command time after guest readiness fell from 92.43 s on the GX10 to 46.71 s across the two machines. Adding a Mac Studio raised the median to 54.57 s. Each guest added five vCPUs and 1 GiB of RAM. The six rounds per configuration used `FABRIC_SPAN_COST=cpu:5s` under varying host load. They were measured at `eeec94b5`, before Span read each guest's load, and have not been repeated.
-- **[Paired Groups runs](../demos/cluster/BENCHMARKS.md#paired-groups-workload-on-two-gb10-hosts)** moved two of eight jobs, the build and Node tests, to the GN100. The GX10 guest running three successive compression passes finished last in every measured run. Across five pairs, median time from CLI startup through output verification was 27.16 s on one host and 27.34 s on two. The ranges overlapped.
 
 ### One machine versus two
 
@@ -182,8 +190,6 @@ and host load, so compare within a row. Each mode links to its raw measurements.
 | [Fleet · Wasm](../demos/cluster/results/fleet-2026-12-06T09-57-31.455Z-8568396d-2fed-40ea-bc5d-f6eff76012de.json) | 24 small hash jobs, one guest per host at a time | 8.59 s | 4.52 s | 1.90× | 3 |
 | [Batch · native VM](../demos/cluster/results/batch-native-vm-arm-2026-12-06.json) | 24 larger hash jobs | 15.81 s | 8.61 s | 1.84× | 2 |
 | [Batch · Wasm](../demos/cluster/results/batch-native-vm-arm-2026-12-06.json) | 24 larger hash jobs | 48.59 s | 25.58 s | 1.90× | 2 |
-| [Groups · native VM](../demos/cluster/results/groups-split-2026-12-12.json) | Mixed workload with split compression | 33.73 s | 22.80 s | 1.48× | 5 |
-| [Groups · native VM](../demos/cluster/results/groups-mix-real-two-host-2026-12-12.json) | Mixed workload with private scratch | 30.47 s | 29.41 s | 1.04× | 5 retained |
 | [Span · native VM](https://github.com/ScriptedAlchemy/fabric/blob/1fb98237c7a5ff7601516481b2457f6775720924/demos/cluster/results/span-matched-controls-two-host-2026-12-12.json) | One command, 80 SHA-256 workers × 1 GiB | 35.43 s | 26.99 s | 1.31× | 3 |
 
 <details>
@@ -196,13 +202,6 @@ Each host admitted up to eight guests at once. Both hosts completed jobs in all 
 The other Fleet and Batch rows used two GX10s on December 6, 2026. Fleet timed the whole queue of jobs sized 1, 8 or 24 MiB,
 including placement, boot and teardown. Batch timed the CLI for jobs sized 64, 128 or 256 MiB with one guest at a time
 per host. Both use the same scheduler. [Admission settings and host load](../demos/cluster/BENCHMARKS.md#concurrent-admission)
-
-The Groups rows ran on a GX10 and an Acer GN100 on December 12 and timed CLI launch through output verification.
-The split workload used warm roots and learned placement on both sides. The origin's one-minute load
-average rose from 7.87 to a peak of 18.2 on 20 cores. The benchmark did not record peer load per run.
-
-The private-scratch result was inconclusive. The five retained pairs out of ten had overlapping ranges. One machine took 30.20 to 30.69 s
-and two took 27.98 to 30.51 s.
 
 The Span medians come from `alphaOriginCampaign.summary.all` in the December 12 record.
 The driver started the timer after checking guest boot IDs on an open span. Adding a second GX10
@@ -236,15 +235,11 @@ fabric bench span --workload hash --backend native-vm --job-mib 64 \
 ```
 
 For Fleet, use a fleet with exactly two ready providers on different machines. The provider with the most advertised cores runs the
-baseline, with ties broken by name. Check `jobsByHost` for each arm in the saved record. For Groups, build
-[the image with the probe](../native/span/mix-work/README.md#compare-independent-fleet-guests)
-and set `IMAGE` to `fabric-groups:real`. Use fresh output directories.
+baseline, with ties broken by name. Check `jobsByHost` for each arm in the saved record. Use fresh output directories.
 
 ```sh
 fabric bench fleet --backend native-vm --rounds 3 --out ./fleet-native
 fabric bench fleet --backend wasm --rounds 3 --out ./fleet-wasm
-node scripts/measure-groups.mjs --compare --image "$IMAGE" --rounds 5 \
-  --provider "$ORIGIN" --provider "$PEER" --out ./groups
 ```
 
 Choose the workload by the question you want to answer.
@@ -252,11 +247,6 @@ Choose the workload by the question you want to answer.
 | Question | Run | Check |
 | --- | --- | --- |
 | Can more providers finish a batch sooner? | [Fleet benchmark](../demos/fleet/README.md) | Compare the same jobs on one provider and on the fleet. |
-| Do the Rspack build and Chromium document processing overlap T3 Code tests? | [Developer contention run](../scripts/developer-mix/README.md) | Check `ok`, each job's exit, and `testOverlapMs` in `result.json`. |
-| Did a scroll or click change the page? | [Solo Chromium interactions](../scripts/developer-mix/README.md#solo-chromium-interactions) | Inspect each scheduled action in `outputs/interact/log`, including missed inputs. |
-
-The mixed run measures document processing. The solo interaction check measures input response.
-See [how to interpret the developer workload](../demos/cluster/BENCHMARKS.md#interpret-the-developer-workload) before comparing runs.
 
 `fabric bench MODE --rounds N --out DIR` measures one mode and writes a record. The [diagnostics walkthrough](operators/diagnostics-and-benchmarks.md#measure-a-mode) lists what each mode compares and where it runs.
 
@@ -397,7 +387,7 @@ Load the Node manifest and run `uname -sm`. It prints `Booted Linux aarch64 from
 node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
 ```
 
-- For Chromium, `npm run serve:federation` serves the build with a test page at `http://127.0.0.1:4173/`. Enter `http://127.0.0.1:4173/web/mf-manifest.json` in **HTTP manifest** and click **Boot HTTP remote**. A browser remote needs cross-origin isolation for shared Wasm memory, and that server and `fabric open` set the headers. [Run Linux in a browser tab](operators/browser.md)
+- For Chromium, `npm run serve:federation` serves the build with a test page at `http://127.0.0.1:4173/`. Enter `http://127.0.0.1:4173/web/mf-manifest.json` in **HTTP manifest** and click **Boot HTTP remote**. A browser remote needs cross-origin isolation for shared Wasm memory, and that server sets the headers.
 - `npm test` checks the Node and browser remotes.
 - More Node entry points are in the [Node and Module Federation walkthrough](operators/node-and-federation.md).
 
@@ -428,123 +418,6 @@ An invite works once. After the first join saves membership, the service starts 
 `fabric service install` checks first that the provider could start: that this checkout or package has a build, and that the build reads every saved file in `FABRIC_HOME`. When it could not, the command names the file or the missing build and leaves the running service alone. Without that check a provider that exits at start is restarted every five seconds.
 
 A service inherits its groups from `systemd --user`, which started at your first login. If you were added to `kvm` after that, the service cannot open `/dev/kvm` and guests fall back to Wasm. `fabric service install` and `fabric service status` say so, unless `/dev/kvm` grants your user access another way, as an ACL does. Restart the user manager with `sudo systemctl restart user@$UID.service`, or reboot.
-
-</details>
-
-### Run independent commands across hosts
-
-Use `fabric groups` when a build and its tests can run in separate checkouts.
-
-- Each group gets a native guest with a private writable root, temporary files and local sockets.
-- Fabric publishes the output directory only after every command succeeds and every declared output under `/out` passes its digest check.
-- Keep processes that need live shared state in one group. For a shell whose children share files across guests, use [Span](tour.md#one-command-across-guests).
-
-```sh
-fabric groups plan.json --image REF --workspace "$HOME/src/project" --out "$HOME/results" --deadline 30m --json
-```
-
-The [Groups walkthrough](operators/groups.md#run-two-packages-on-two-machines) has a plan that tests two T3 Code packages in private copies on two machines and publishes both logs.
-
-<details>
-<summary>Plan fields, providers and output checks</summary>
-
-Group IDs must be unique ignoring case. Omit `provider` to let the fleet choose
-a compatible provider. Set a top-level `"providers": ["alpha", "beta"]` in the
-plan to limit scheduling and access to unpinned output exports to those providers.
-Pins must resolve within the list. The deadline bounds admission. The report lists each
-guest's provider, outcome, and timings in plan order.
-
-Declare every file under `/out`. Fabric computes each file's SHA-256 and checks
-any digest you supply. Linux clients need GNU `mv` with `--no-copy` or
-`/usr/bin/python3` with libc support for `renameat2`.
-See [how the fleet prepares images](../demos/fleet/README.md#when-a-job-waits-for-an-image)
-if a group waits even though the provider has spare cores.
-The [mixed workload comparison](../native/span/mix-work/README.md#compare-independent-fleet-guests)
-includes a build, browser, install, and test example.
-
-In [five warm comparisons](../demos/cluster/results/groups-mix-real-two-host-2026-12-12.json),
-the median time through output verification was 30.47 seconds on one host and
-29.41 seconds on two. The ranges overlapped. The peer ran the build and tests,
-but the three sequential pigz compressions on the origin finished last in every
-retained run. A [separate 40-task compression check](../demos/cluster/results/groups-capacity-2026-12-12.json)
-averaged 32.53 guest CPUs over one complete two-host command. Each process
-stayed in one guest. This single check measures capacity only.
-
-</details>
-
-### Give each group a private checkout
-
-Use `--workspace DIR` for commands that expect to write beside their inputs. Every group starts in a private copy of the same directory. A group's `changes` field selects edits to publish. In this `edit.json`, one group appends to `message.txt` and the other reads it:
-
-```json
-{"groups": [
-  {"id": "edit", "cpus": 1, "memoryMiB": 512, "command": ["sh", "-ec", "echo edited >>message.txt"], "changes": ["message.txt"], "outputs": []},
-  {"id": "check", "cpus": 1, "memoryMiB": 512, "command": ["sh", "-ec", "cat message.txt >/out/original"], "outputs": [{"path": "original"}]}
-]}
-```
-
-```sh
-fabric groups edit.json --workspace ./checkout --image debian:bookworm-slim --out ./results-edit --deadline 12m --json
-cat results-edit/check/original
-cat results-edit/edit/.fabric-changes.json
-cat results-edit/edit/.fabric-changes.bin
-```
-
-- Keep the source unchanged during capture.
-- `check` reads the starting `message.txt`, not the other group's edit.
-- Fabric publishes each group's selected changes under its ID, as `.fabric-changes.json` with `before` and `after` entries and `.fabric-changes.bin` with the new contents. It never writes them back into the checkout.
-
-<details>
-<summary>Snapshot rules, incremental capture and the change files</summary>
-
-The directory walk cannot take an atomic
-snapshot of concurrent edits. Use a directory suitable for sharing in full
-with every selected provider, including hidden files. Keep the output directory
-and `FABRIC_HOME` outside it. The image must leave `/workspace` unused.
-The snapshot keeps file contents, read, write and execute permissions, the
-sticky bit and symlink targets. It drops setuid and setgid bits.
-It gives ownership to the image user, flattens hard links to separate files
-and normalizes timestamps. Special files such as sockets cannot be inputs.
-Create sockets inside the guest and keep them outside selected outputs.
-
-Fabric packages the checkout with the image and starts each command in
-`/workspace`. Each guest reads a cached disk and writes to its own
-[work disk](#work-disks). Size that disk for files created or copied up.
-A source change can require rebuilding and transferring the combined root.
-Unchanged runs still read the source to identify it. Use `/out` for ordinary
-artifacts and leave short-lived build files in the private checkout.
-
-For repeat builds, add `--incremental` to `--workspace DIR` on a local
-filesystem with reliable inode numbers and high-resolution change times.
-Keep the source still. The first capture saves a local index. Later runs
-check the tree twice and reuse file hashes when device, inode, mode, size,
-mtime and ctime match. The provider may receive the original cached contents
-as well as the edits. Only use this mode when both are suitable for sharing.
-
-Fabric sends up to 128 changed regular files with each job, at most 48 KiB
-per file and 256 KiB of encoded edits in total. The agent writes them into
-its private overlay before it captures the starting state for `changes`.
-Larger changes, new or removed paths, permission changes, symlink changes
-and evicted bases trigger a full capture. In this mode `workspaceSha256`
-identifies the effective tree and owner, while the root digest identifies
-the cached base. `workspaceEditCount` counts the files sent with each job.
-
-The optional `changes` list selects disjoint relative files or subtrees.
-Use literal paths. Each existing parent must be a directory. If a command
-replaces a parent with a file or symlink, collection fails. Select the parent
-itself to publish that replacement. Fabric compares those entries before and after a successful
-command. Two groups may edit the same path. Fabric never merges those edits.
-Omit `changes` to discard all private edits.
-
-* `.fabric-changes.json` lists `path`, `before` and `after` in UTF-8 byte order.
-  A missing entry is `null`. A rename appears as a removal and an addition
-  when both paths are selected. Symlink targets are data. Permissions are
-  numeric Unix mode bits. The manifest limit is 16 MiB.
-* `.fabric-changes.bin` concatenates whole new or modified file contents in
-  manifest order. Read `after.size` bytes for each regular file whose SHA-256
-  differs from its previous content. Unchanged files, permission-only edits,
-  links and removals consume no bytes. Both filenames are reserved when
-  `changes` is set.
 
 </details>
 
@@ -595,6 +468,8 @@ A native VM's private work disk holds its root overlay's writable layer. That la
 The default is a provisional 8192 MiB per disk. Set `--work-disk-mib` on `fabric up`, `fabric join`, or `fabric service install`. `workDiskMiB` sets the size for one `runNativeJob()` call. `FABRIC_WORK_DISK_MIB` sets the default for both. The size is independent of `--memory-mib`. Writes beyond the guest filesystem's capacity fail with `ENOSPC`.
 
 On Linux the host creates a private file under `FABRIC_HOME/work-disks`, allocates its blocks with `fallocate`, and formats it with `mkfs.ext4`. It checks the allocated blocks and free inodes after formatting. A direct `runNativeJob()` call uses `work-disks` under the native helper cache unless it receives `workDiskDir`. A caller supplying `workDisk` must provide a private, writable, fully allocated regular file and the filesystem information. `runNativeJob()` verifies the file before taking ownership. QEMU receives the verified open file. The guest checks its size and, when the host formatted it, the filesystem UUID. KVM disables discard and write-zeroes on this device because those operations can release blocks from the host file. The guest limits requests to this disk to 1 MiB and QEMU does not merge them. Larger writes make a Linux host whose free memory is fragmented reclaim and swap memory. Once QEMU holds the disk, Fabric unlinks its pathname. The kernel frees the blocks when the final descriptor closes.
+
+A guest that serves many jobs can use a growing disk on Linux: `workDisks.allocate(mib, signal, { grows: true })`. Its size is a limit, not a reservation. The file takes host space as the guest writes, and the guest agent returns deleted space every minute. It needs 16 GiB free above the disk floor and pending root uploads to start, and `growthRefusal()` says when the guest should take no more jobs. Nothing reserves those 16 GiB, so two guests can start on the same room and an ordinary disk can take it. If the host falls below 5 GiB free, not counting space promised to an upload, Fabric pauses all growing guests and resumes them at 7.5 GiB. Everything in them stops meanwhile, and their filesystems see no failed write. The job's time limits stop too. Below 10 GiB free the provider removes idle cached root images first. After five minutes Fabric ends the guest that grew most since the host last had 10 GiB free, and gives the others five more minutes. Each `openWorkDisks()` store looks after its own guests. A provider opens one, so only an old build and its replacement can each end a guest. No provider asks for such a disk yet.
 
 Work disks on Linux require ext4 or XFS on verified block backing. Fabric follows directory links at setup and refuses an allocation if the resolved directory changes. It refuses loop devices and overlays for work disks. The allocation and format tools operate on the same open file. If the named file changes, Fabric refuses the disk and leaves the replacement alone. A provider that cannot make work disks still advertises its native VM and refuses native jobs with the reason. A local `fabric run` reports the storage error and names `--preset portable`.
 
@@ -680,7 +555,7 @@ npm test -- --project federation test/rstest/federation/release-gate.test.mjs
 <details>
 <summary>What each test command covers</summary>
 
-`npm run test:demos` runs hello, fleet, workspace, share, browser, consumer and application. `npm run test:application` runs the application lifecycle and transport checks plus its real Federation demo without a kernel build. The guest services smoke uses separate guest runtime archives.
+`npm run test:demos` runs hello, fleet, workspace, share, consumer and application. `npm run test:application` runs the application lifecycle and transport checks plus its real Federation demo without a kernel build. The guest services smoke uses separate guest runtime archives.
 
 `npm test` runs the Node suite with Node's test runner and the Federation and Chromium projects with Rstest. When the Wasm kernel is present, Rstest builds and serves the remotes in a temporary directory. A checkout without a kernel still runs the Node tests and prints the reason it skips remote execution.
 

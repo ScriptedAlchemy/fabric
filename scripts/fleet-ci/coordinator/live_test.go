@@ -150,7 +150,7 @@ func (f *fakeSpans) measure(name string, idle float64, availableMiB int) {
 	}
 	s.status.Loads = map[string]MemberLoad{}
 	for _, member := range s.Members {
-		s.status.Loads[member] = MemberLoad{Name: member, CPUs: 20, Idle: idle, MemoryMiB: 65536, AvailableMiB: availableMiB, At: f.now()}
+		s.status.Loads[member] = MemberLoad{Name: member, CPUs: max(20, int(idle)), Idle: idle, MemoryMiB: 65536, AvailableMiB: availableMiB, At: f.now()}
 	}
 }
 
@@ -281,11 +281,18 @@ func TestMeasuredRoomDecidesHowManyRunnersStart(t *testing.T) {
 	if len(f.fake.started) != 10 {
 		t.Fatalf("started %d runners without room", len(f.fake.started))
 	}
-	f.fake.measure("span-1", 39, 60000)
+	f.fake.measure("span-1", 40, 60000)
+	f.step(liveTick, nil)
+	if len(f.fake.started) != 10 {
+		t.Fatalf("started %d runners while idle ones still had a claim to every core", len(f.fake.started))
+	}
+	for _, r := range f.fake.started[:2] {
+		f.fake.span("span-1").status.Jobs[r.ID] = SpanJob{Member: r.Member, Done: true}
+	}
 	f.step(liveTick, nil)
 	f.step(liveTick, nil)
 	if len(f.fake.started) != 12 {
-		t.Fatalf("started %d runners with idle members, want every job running", len(f.fake.started))
+		t.Fatalf("started %d runners after two ended, want every job running", len(f.fake.started))
 	}
 }
 
@@ -532,6 +539,58 @@ func TestASpanOpensOnTheMachinesWithRoom(t *testing.T) {
 	}
 }
 
+func TestAnOldSpanMakesRoomForANewRecipe(t *testing.T) {
+	f := opened(t, 20, 60000)
+	c := f.next.Config
+	c.Image = "second"
+	f.restart(c, f.dir)
+	f.step(reopenAfter, nil)
+	if len(f.fake.held) != 2 {
+		t.Fatalf("%d Spans after the recipe changed", len(f.fake.held))
+	}
+	// The new Span finds no room, and a restarted dispatcher still knows since when.
+	f.step(yieldAfter-liveTick, nil)
+	if len(f.fake.drained) != 0 {
+		t.Fatalf("drained %v too early", f.fake.drained)
+	}
+	f.restart(c, f.dir)
+	f.step(liveTick, jobAvailable(1))
+	if !slices.Equal(f.fake.drained, []string{"span-1"}) || len(f.fake.started) != 0 {
+		t.Fatalf("drained %v, started %v", f.fake.drained, f.fake.started)
+	}
+	f.fake.end("span-1")
+	f.fake.measure("span-2", 20, 60000)
+	f.step(liveTick, nil)
+	if !f.up() || len(f.fake.started) != 1 {
+		t.Fatalf("after the hand-over: up %t, started %v", f.up(), f.fake.started)
+	}
+}
+
+func TestAnOldSpanYieldsWhenItsReplacementCannotEvenOpen(t *testing.T) {
+	f := opened(t, 20, 60000)
+	c := f.next.Config
+	c.Image, c.MemoryMiB = "second", 32768
+	f.free = map[string]int{"one": 0, "two": 0}
+	f.restart(c, f.dir)
+	f.step(reopenAfter, nil)
+	f.step(yieldAfter-liveTick, nil)
+	if len(f.fake.held) != 1 || len(f.fake.drained) != 0 {
+		t.Fatalf("%d Spans, drained %v too early", len(f.fake.held), f.fake.drained)
+	}
+	f.step(liveTick, jobAvailable(1))
+	if !slices.Equal(f.fake.drained, []string{"span-1"}) || len(f.fake.started) != 0 {
+		t.Fatalf("drained %v, started %v", f.fake.drained, f.fake.started)
+	}
+	f.fake.end("span-1")
+	f.free = map[string]int{"one": 40000, "two": 40000}
+	f.step(liveTick, nil)
+	f.fake.measure("span-1", 20, 60000)
+	f.step(liveTick, nil)
+	if !f.up() || len(f.fake.started) != 1 {
+		t.Fatalf("up %t, started %v", f.up(), f.fake.started)
+	}
+}
+
 func TestASpanTakesNoJobItsProvidersMightEnd(t *testing.T) {
 	f := opened(t, 20, 60000)
 	f.step(replaceAfter, nil)
@@ -554,15 +613,35 @@ func TestAMemberThatWaitsForItsDiskTakesNoRunner(t *testing.T) {
 			f.fake.span("span-1").status.Loads[name] = load
 		}
 	}
-	slow(3)
+	slow(6)
 	f.step(0, jobAvailable(1, 2))
 	if len(f.fake.started) != 0 {
-		t.Fatalf("started %d runners on members with 3 of 20 CPUs waiting for the disk", len(f.fake.started))
+		t.Fatalf("started %d runners on members with 6 of 40 CPUs waiting for the disk", len(f.fake.started))
 	}
-	slow(2)
+	slow(5)
 	f.step(0, nil)
 	if len(f.fake.started) != 2 {
 		t.Fatalf("started %d runners once the disk kept up, want 2", len(f.fake.started))
+	}
+}
+
+func TestAShortJobGivesItsCoresBack(t *testing.T) {
+	f := opened(t, 20, 60000)
+	f.step(liveTick, jobAvailable(1, 2, 3, 4, 5, 6))
+	if len(f.fake.started) != 4 {
+		t.Fatalf("started %d runners on two members of 20 cores, want 4", len(f.fake.started))
+	}
+	started := func(runner, name string) *scaleset.RunnerScaleSetMessage {
+		return &scaleset.RunnerScaleSetMessage{JobStartedMessages: []*scaleset.JobStarted{{RunnerName: runner,
+			JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 100, JobDisplayName: name}}}}
+	}
+	f.step(liveTick, started(f.fake.started[0].ID, "smoke (arm)"))
+	if len(f.fake.started) != 4 {
+		t.Fatalf("started %d runners beside four long jobs", len(f.fake.started))
+	}
+	f.step(liveTick, started(f.fake.started[1].ID, "image (arm64, fabric-live-arm64)"))
+	if len(f.fake.started) != 5 {
+		t.Fatalf("started %d runners once one job turned out to be short, want 5", len(f.fake.started))
 	}
 }
 

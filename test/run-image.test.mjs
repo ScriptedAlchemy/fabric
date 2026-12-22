@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -81,8 +81,8 @@ switch (args[0]) {
 }
 `, { mode: 0o700 });
   const commands = async () => existsSync(log) ? (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line)) : [];
-  const run = (args, { state, fleet, interrupt, env, action = "run" } = {}) => {
-    const child = spawn(process.execPath, [bin, action, ...args], { cwd: directory, signal: t.signal,
+  const run = (args, { state, fleet, interrupt, env } = {}) => {
+    const child = spawn(process.execPath, [bin, "run", ...args], { cwd: directory, signal: t.signal,
       env: { ...process.env, FABRIC_HOME: fleet ?? home, PATH: `${directory}:${process.env.PATH}`, TMPDIR: temp, FABRIC_TEST_DOCKER: state ?? "", ...env },
       stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";
@@ -284,65 +284,4 @@ test("fleet exports an image ID once for its providers' platform and prepares a 
     if (command[0] === "create") assert.equal(command[command.indexOf("--platform") + 1], `linux/${host}`);
   }
   await clean();
-});
-
-test("groups reuse a native workspace root and publish separate verified edits without touching the source", {
-  skip: !probe.available ? "needs KVM" : unixSocketUnavailable || needsFederationBuild, timeout: 180_000,
-}, async t => {
-  const { directory, run } = await fixture(t);
-  await archives(directory);
-  await using cluster = await startLoopbackFleet(t.signal);
-  await cluster.join("fleet-2");
-  const source = join(directory, "source");
-  await mkdir(source);
-  await writeFile(join(source, "base"), "original");
-  await mkdir(join(source, "shared"));
-  await chmod(join(source, "shared"), 0o1777);
-  await writeFile(join(source, "same"), "same");
-  await symlink("base", join(source, "link"));
-  const groups = ["alpha", "beta"].map((id, i) => ({
-    id, provider: "fleet-" + (i + 1), cpus: 1, memoryMiB: 512, changes: ["base", "same", "link", "new", "shared"], outputs: [],
-    command: ["sh", "-ec", 'test "$(/bin/busybox awk \'$3 == "tmpfs" { print $2 }\' /proc/mounts)" = /dev/shm; ' +
-      "/bin/busybox grep -q ' / overlay .*upperdir=/run/fabric/work/upper' /proc/mounts; /bin/busybox grep -q ' / overlay .*redirect_dir=on' /proc/mounts; " +
-      'test "$PWD" = /workspace; test "$(cat link)" = "$1"; /bin/busybox chmod 0777 shared; rm base; printf same >same; printf %s "$2" >new; rm link; /bin/busybox ln -s new link', "sh", "original", id],
-  }));
-  const execute = async (out, expected, incremental = true) => {
-    for (const group of groups) group.command[4] = expected;
-    await writeFile(join(directory, "plan.json"), JSON.stringify({ groups }));
-    const result = await run(["plan.json", "--image", image, "--workspace", source, ...(incremental ? ["--incremental"] : []), "--out", out, "--deadline", "90s", "--json"],
-      { action: "groups", fleet: cluster.home });
-    assert.equal(result.status, 0, result.stderr + result.stdout);
-    const report = JSON.parse(result.stdout);
-    assert.equal(report.published, true);
-    assert.equal(new Set(report.groups.map(g => g.provider.id)).size, 2);
-    assert.equal(new Set(report.groups.map(g => g.outcome.receipt.root.sha256)).size, 1);
-    for (const { id, changeCount } of report.groups) {
-      assert.equal(changeCount, 4);
-      const files = join(directory, out, id);
-      const changes = JSON.parse(await readFile(join(files, ".fabric-changes.json"), "utf8"));
-      assert.deepEqual(changes.map(c => c.path), ["base", "link", "new", "shared"]);
-      assert.equal(changes[3].before.mode, 0o1777);
-      assert.equal(changes[3].after.mode, 0o777);
-      assert.equal(changes[0].after, null);
-      assert.deepEqual(changes[1].after, { kind: "symlink", target: "new" });
-      assert.equal(await readFile(join(files, ".fabric-changes.bin"), "utf8"), id);
-    }
-    assert.equal(await readFile(join(source, "link"), "utf8"), expected);
-    assert.equal(existsSync(join(source, "new")), false);
-    return report;
-  };
-  const first = await execute("cold", "original");
-  const second = await execute("warm", "original");
-  assert.equal(first.workspaceSha256, second.workspaceSha256);
-  assert.deepEqual(second.groups.map(g => g.outcome.receipt.root.cache), ["hit", "hit"]);
-  await writeFile(join(source, "base"), "modified");
-  const edited = await execute("edited", "modified");
-  assert.notEqual(edited.workspaceSha256, first.workspaceSha256);
-  assert.equal(edited.workspaceEditCount, 1);
-  for (const group of edited.groups) {
-    assert.equal(group.outcome.receipt.root.sha256, first.groups[0].outcome.receipt.root.sha256);
-    assert.equal(group.outcome.receipt.root.cache, "hit");
-  }
-  const rebuilt = await execute("rebuilt", "modified", false);
-  assert.notEqual(rebuilt.groups[0].outcome.receipt.root.sha256, first.groups[0].outcome.receipt.root.sha256);
 });

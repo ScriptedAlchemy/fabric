@@ -4,7 +4,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { cachedImages, removeCachedImage } from "@fabric/guest/root-image";
 import type { CachedImage } from "@fabric/guest/root-image";
-import { fabricHome, recordedHomes } from "@fabric/provider/provider-identity";
+import { fabricHome, machineDirectory, recordedHomes } from "@fabric/provider/provider-identity";
 import { providerAnswers } from "./control-socket.ts";
 import { diskUsage, ifReadable, skippedPath } from "./disk-usage.ts";
 import { environmentName, readRecord } from "./environment-store.ts";
@@ -205,6 +205,7 @@ export async function storageOverview(home = fabricHome()) {
   const resolvedHome = cache.home;
   const seen = new Set<string>();
   const unreadable = new Set(cache.unreadablePaths);
+  const incompleteAt = (path: string) => [...unreadable].some(item => item === path || item.startsWith(path + "/"));
   const stores = await cleanStores(resolvedHome, true, unreadable);
   const usage = [];
   let environments: StorageEnvironment[] = [];
@@ -213,7 +214,7 @@ export async function storageOverview(home = fabricHome()) {
     return [];
   });
   // Attribute hard links to the cache before counting other categories.
-  const imageCaches = ["roots", "image-archives", "group-archives"];
+  const imageCaches = ["roots", "image-archives"];
   const priority = (name: string) => Number(!imageCaches.includes(name));
   for (const name of names.sort((a, b) => priority(a) - priority(b) || a.localeCompare(b))) {
     const located = join(resolvedHome, name);
@@ -223,20 +224,20 @@ export async function storageOverview(home = fabricHome()) {
       const inventory = await environmentInventory(path, seen, unreadable);
       if (!inventory) {
         const bytes = await diskUsage(path, seen, unreadable);
-        const incomplete = [...unreadable].some(item => item === path || item.startsWith(path + "/"));
+        const incomplete = incompleteAt(path);
         if (!bytes && !incomplete) continue;
         usage.push({ name, path, bytes, owner: "protected", incomplete, reclaimable: 0, protectedBytes: bytes });
         continue;
       }
       environments = inventory.rows;
       const bytes = inventory.bytes;
-      const incomplete = [...unreadable].some(item => item === path || item.startsWith(path + "/"));
+      const incomplete = incompleteAt(path);
       if (!bytes && !incomplete) continue;
       usage.push({ name, path, bytes, owner: "environments and snapshots", incomplete, reclaimable: 0, protectedBytes: bytes });
       continue;
     }
     const bytes = await diskUsage(path, seen, unreadable);
-    const incomplete = [...unreadable].some(item => item === path || item.startsWith(path + "/"));
+    const incomplete = incompleteAt(path);
     if (!bytes && !incomplete) continue;
     const owner = imageCaches.includes(name) ? "image cache" :
       name === "work-disks" ? "guest work disks" :
@@ -245,6 +246,7 @@ export async function storageOverview(home = fabricHome()) {
       name === "staging" ? "staging" :
       name === "builds" ? "running builds" :
       name === "root-digests" ? "archive digests" :
+      name === "image-documents" ? "image manifests" :
       /^jobs\.sqlite(?:-wal|-shm)?$/.test(name) ? "history" : "protected";
     // Everything outside verified idle entries stays protected, even when
     // the cache directories contain unknown files or unfinished builds.
@@ -253,6 +255,13 @@ export async function storageOverview(home = fabricHome()) {
     const reclaimable = bytesOf(cache.actions.filter(entry => entry.kind === name)) + unused;
     usage.push({ name, path, bytes, owner, incomplete,
       reclaimable, protectedBytes: Math.max(0, bytes - idle - unused) });
+  }
+  const machine = machineDirectory();
+  const machineBytes = await diskUsage(machine, seen, unreadable);
+  if (machineBytes) {
+    usage.push({ name: "machine", path: machine, bytes: machineBytes, owner: "shared by this machine's providers", protectedBytes: 0,
+      incomplete: incompleteAt(machine),
+      reclaimable: bytesOf(stores.filter(item => item.store.startsWith("machine/"))) });
   }
   usage.sort((a, b) => a.name.localeCompare(b.name));
   const homes = await otherHomes(resolvedHome, unreadable);
@@ -264,7 +273,7 @@ export async function storageOverview(home = fabricHome()) {
     unreadablePaths, incomplete: unreadablePaths.length > 0 };
 }
 
-function size(bytes: number) {
+export function size(bytes: number) {
   const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
   let index = 0;
   while (bytes >= 1024 && index < units.length - 1) {
@@ -274,7 +283,7 @@ function size(bytes: number) {
   return `${Number(bytes.toFixed(1))} ${units[index]}`;
 }
 
-function display(path: string) {
+export function display(path: string) {
   return JSON.stringify(path).slice(1, -1);
 }
 

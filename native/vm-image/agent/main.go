@@ -61,6 +61,7 @@ type workSpec struct {
 	MadeBy        string `json:"madeBy"`
 	Uuid          string `json:"uuid"`
 	BytesPerInode uint64 `json:"bytesPerInode"`
+	Grows         bool   `json:"grows"`
 }
 
 func (spec workSpec) guestFormats() (bool, error) {
@@ -431,7 +432,12 @@ func prepareWork(spec workSpec) error {
 	if err := os.MkdirAll(workMount, 0755); err != nil {
 		return err
 	}
-	if err := syscall.Mount(device, workMount, "ext4", 0, "nodiscard"); err != nil {
+	options := "nodiscard"
+	if spec.Grows {
+		// Writing the empty inode tables would take 3% of the disk's size on the host.
+		options += ",noinit_itable"
+	}
+	if err := syscall.Mount(device, workMount, "ext4", 0, options); err != nil {
 		return fmt.Errorf("mount ext4 %s: %w", spec.Serial, err)
 	}
 	var usable syscall.Statfs_t
@@ -441,6 +447,13 @@ func prepareWork(spec workSpec) error {
 	const leastFreeShare = 4
 	if usable.Ffree < spec.Bytes/spec.BytesPerInode/leastFreeShare || usable.Bavail*uint64(usable.Bsize) < spec.Bytes/2 {
 		return fmt.Errorf("disk %s offers %d usable bytes and %d inodes of its %d bytes", spec.Serial, usable.Bavail*uint64(usable.Bsize), usable.Ffree, spec.Bytes)
+	}
+	if spec.Grows {
+		work, err := os.Open(workMount)
+		if err != nil {
+			return err
+		}
+		go returnBlocks(work)
 	}
 	return nil
 }
@@ -1111,6 +1124,7 @@ func main() {
 		}
 	}()
 	setupSystem()
+	go returnCache()
 	controlFD, err := openPort(controlName, 0)
 	if err != nil {
 		logf("control channel: %v", err)

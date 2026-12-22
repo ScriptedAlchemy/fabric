@@ -9,8 +9,8 @@ import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
-import { guestPlatform, guestRootBuilder, parseJob, parseJobId } from "@fabric/contract";
-import type { DataTransfer, ExportName, GuestJob, GuestRoot, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
+import { guestPlatform, guestRootBuilder, isImageRoot, parseJob, parseJobId } from "@fabric/contract";
+import type { DataTransfer, ExportName, GuestImageFetch, GuestJob, GuestRoot, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
 import { membershipBodyLimit, membershipWire, nativeVmMinimumMiB, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { declaredLinks, transportCandidates } from "@fabric/contract/transports";
@@ -19,14 +19,14 @@ import type { IdentityKey } from "@fabric/contract/membership-tls";
 import type { membershipClient } from "./discovery-enrollment.ts";
 import { providerIdentity, requestTimedOut } from "./discovery-registry.ts";
 import type { ProviderRegistry } from "./discovery-registry.ts";
-import { stageGuestRoot } from "./guest-root-upload.ts";
+import { stageGuestImage, stageGuestRoot } from "./guest-root-upload.ts";
 import type { RdmaRootSource } from "./guest-root-upload.ts";
 import type { RootRdmaOffer } from "@fabric/contract";
 import { spanWirePath } from "@fabric/contract/span";
 import { PeerJobClient } from "./peer-jobs.ts";
 import { encodePeerJobStart, peerBulkBytes } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
-import { errorMessage } from "@fabric/contract/wire";
+import { errorMessage, field } from "@fabric/contract/wire";
 import { listFileExports, requestFileGrant } from "./file-grants.ts";
 
 interface Reservation {
@@ -67,6 +67,8 @@ interface ScheduleOptions {
   rootRdma?: (offer: RootRdmaOffer, root: GuestRoot, target: ProviderAddress, signal: AbortSignal) => Promise<readonly RdmaRootSource[]>;
   rootBuilder?: RootRdmaOffer["builder"];
   onRootTransfer?: (transfer: DataTransfer & { provider: string; bytes: number; transferMs: number; buildMs: number; kind: "archive" | "image" }) => void;
+  /** A provider fetched an image that a job names by digest, or found it on its machine. */
+  onImageFetch?: (fetched: GuestImageFetch & { provider: string }) => void;
   /** A provider starts staging a job's root before it admits the job. */
   onRootStaging?: (provider: string) => void;
   onEvent?: (index: number, event: JobEvent) => unknown;
@@ -197,7 +199,8 @@ function fit(job: GuestFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
   const waiting = (why: string) => ({ verdict: "waiting" as const, backend, why });
   if (job.root && roots && !holdsRoot(job, offer)) {
     const reuseImage = roots.rdma && imageOnly?.(roots.rdma, capabilities.id);
-    const bytes = job.root.imageBytes + (reuseImage ? 0 : job.root.archiveBytes);
+    // Only the provider that fetches an image learns its size.
+    const bytes = isImageRoot(job.root) ? 1 : job.root.imageBytes + (reuseImage ? 0 : job.root.archiveBytes);
     if (bytes > roots.stagingBytes) {
       return waiting(`Root staging needs ${bytes} bytes of disk space, with ${roots.stagingBytes} available for staging`);
     }
@@ -240,13 +243,24 @@ export function evaluateGuest(job: GuestFit, view: ReadyProviderView, countJobs:
   };
 }
 
+/**
+ * Providers that a larger one on the same machine stands in for. A small second enrollment holds a machine's room for
+ * a special purpose. It looks idle beside the busy main one, but a job there takes that room and uses the same hardware.
+ */
+function smallerOnTheirMachine(job: FleetFit, providers: readonly ReadyProviderView[]) {
+  const takes = providers.filter(view => fit(job, view, view.offer).verdict !== "incompatible");
+  return new Set(takes.filter(({ capabilities: small }) => small.host !== undefined && takes.some(({ capabilities: large }) =>
+    large.host === small.host && large.limits.maxGuestMemoryMiB > small.limits.maxGuestMemoryMiB)).map(view => view.capabilities.id));
+}
+
 /** Planning needs only the placement fields. Execution can pass the complete job. */
 export function placeFleetJob(job: GuestJob | (FleetFit & Pick<GuestJob, "where">), providers: readonly ReadyProviderView[],
   reserved: readonly Pick<Reservation, "provider" | "cpus" | "memoryMiB" | "preparingRoot">[] = [], excluded: ReadonlySet<ProviderId> = new Set(),
   imageOnly?: (offer: RootRdmaOffer, id: ProviderId) => boolean) {
+  const smaller = job.where.kind === "provider" ? undefined : smallerOnTheirMachine(job, providers);
   const ranked = providers.flatMap(view => {
     const { id } = view.capabilities;
-    if (excluded.has(id) || (job.where.kind === "provider" && job.where.id !== id) || job.where.kind === "here") return [];
+    if (excluded.has(id) || smaller?.has(id) || (job.where.kind === "provider" && job.where.id !== id) || job.where.kind === "here") return [];
     const reservations = reserved.filter(reservation => reservation.provider === id);
     if (job.root && !holdsRoot(job, view.offer) && reservations.some(reservation => reservation.preparingRoot)) return [];
     const offer = reservations.reduce((offer, job) => {
@@ -329,7 +343,7 @@ export class EnrolledProviderPool {
         }
         if ([...found.values()].every(exporters => exporters.length)) answered.resolve();
       } catch (error) {
-        if (!errorMessage(error).includes("HTTP 404")) silent.push({ name, error });
+        if (!errorMessage(error).includes("HTTP 404")) silent.push({ name: `${name} at ${target.url}`, error });
       }
     });
     await Promise.race([Promise.all(asked), Promise.all([answered.promise, delay(secondPublisherMs, undefined, { signal }).catch(() => {})])]);
@@ -358,7 +372,9 @@ export class EnrolledProviderPool {
       const target = local?.has(mount.export) ? this.self : exporter?.target;
       if (!target) return Effect.fail(unavailable(new Error(`unknown export ${mount.export}`)));
       return request(stop => requestFileGrant(target, this.#key, { export: mount.export, audience, job, mode: mount.mode,
-        ...(mount.snapshot && { snapshot: mount.snapshot }) }, stop));
+        ...(mount.snapshot && { snapshot: mount.snapshot }) }, stop).catch((error: Error) => {
+        throw Object.assign(error, { exporter: target.url });
+      }));
     }));
   }
 
@@ -407,7 +423,7 @@ export class EnrolledProviderPool {
     });
   }
 
-  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, span, maxSpanResources, onEvent, onStdin, onSettled, rootArchive, rootRdma, rootBuilder, onRootTransfer, onRootStaging, admission, localExports }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
+  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, span, maxSpanResources, onEvent, onStdin, onSettled, rootArchive, rootRdma, rootBuilder, onRootTransfer, onImageFetch, onRootStaging, admission, localExports }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 2_147_483_647) throw new RangeError("Invalid fleet queue deadline");
     if (admission && (jobs.length !== 1 || span)) throw new TypeError("A fleet admission turn needs one non-Span guest");
     const local = this.self && localExports && new Set(localExports);
@@ -424,7 +440,7 @@ export class EnrolledProviderPool {
       if (value.isolation !== "guest" || value.where.kind === "here" || (value.memoryMiB ?? 64) < 64) {
         throw new TypeError(`Job ${index + 1} needs fleet guest placement and at least 64 MiB of RAM`);
       }
-      if (value.root && !rootArchive) throw new TypeError(`Job ${index + 1} needs an archive source for its fleet root`);
+      if (value.root && !isImageRoot(value.root) && !rootArchive) throw new TypeError(`Job ${index + 1} needs an archive source for its fleet root`);
       if (onStdin && value.input !== undefined) throw new TypeError(`Job ${index + 1} has one-shot and streaming stdin`);
       const pinned = value.where.kind === "provider" ? value.where.id : undefined;
       const spanJob = span?.jobs.find(member => member.provider === pinned)?.job;
@@ -522,13 +538,17 @@ export class EnrolledProviderPool {
         if (remaining() <= 0) return park();
         if (Result.isFailure(granted)) {
           const error = granted.failure.cause;
-          const description = requested.length === 1 ? `a grant for ${named.export}` : "mount grants";
+          // The request goes to the export's publisher, not to the provider this attempt is for. Without one, the
+          // error names the providers that did not say what they publish.
+          const exporter = field(error, "exporter");
+          const description = (requested.length === 1 ? `a grant for ${named.export}` : "mount grants") + (exporter ? ` from ${exporter}` : "");
+          const unlisted = exporter ? "" : `: ${errorMessage(error)}`;
           if (requestTimedOut(error)) {
-            return retry("pre-dispatch", `Timed out requesting ${description}`);
+            return retry("pre-dispatch", `Timed out requesting ${description}${unlisted}`);
           }
           // The exporter may have received the grant request. No guest has been submitted yet.
           if (connectionReset(error)) {
-            return retry("pre-dispatch", `Connection reset while requesting ${description} (ECONNRESET)`);
+            return retry("pre-dispatch", `Connection reset while requesting ${description} (ECONNRESET)${unlisted}`);
           }
           return finish({ status: "refused", reason: { kind: "mount-denied", export: named.export, why: errorMessage(error) } });
         }
@@ -536,13 +556,14 @@ export class EnrolledProviderPool {
         grants = granted.success.value;
       }
       const root = work.job.root;
-      if (root && rootArchive) {
+      if (root) {
         const offer = view.offer.roots?.rdma;
         try { onRootStaging?.(provider.name); }
         catch { /* Observers do not control admission. */ }
         const staged = yield* Effect.result(beforeDeadline(request(async stop => {
+          if (isImageRoot(root)) return stageGuestImage(target, token, id.value, root, stop, localLinks);
           const rdma = offer && await rootRdma?.(offer, root, target, stop);
-          return stageGuestRoot(target, token, id.value, root, () => rootArchive(root), stop, rdma, localLinks);
+          return stageGuestRoot(target, token, id.value, root, () => rootArchive!(root), stop, rdma, localLinks);
         })));
         const refuseRoot = (why: string) => finish({ status: "refused",
           reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready", why }] } });
@@ -555,7 +576,11 @@ export class EnrolledProviderPool {
         if (prepared.status === "busy") return retry("root staging", prepared.reason);
         if (prepared.status !== "ready") return refuseRoot(prepared.reason);
         reservation.preparingRoot = false;
-        if (prepared.transfer) {
+        if ("fetched" in prepared && prepared.fetched) {
+          try { onImageFetch?.({ provider: provider.name, ...prepared.fetched }); }
+          catch { /* Observers do not control admission. */ }
+        }
+        if ("transfer" in prepared && prepared.transfer) {
           try { onRootTransfer?.({ provider: provider.name, ...prepared.transfer }); }
           catch { /* Observers do not control admission. */ }
         }
