@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,8 @@ import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-
 import { chooseRunners, kernelRunner } from "../scripts/fleet-ci/routing.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
-const fleet = workflow.match(/^  fleet:\n((?:    .*\n|\n)*)/m)?.[1] ?? "";
+const jobBlock = job => workflow.match(new RegExp(`^  ${job}:\\n((?:    .*\\n|\\n)*)`, "m"))?.[1] ?? "";
+const fleet = jobBlock("fleet");
 const repository = "owner/fabric";
 const base = { GITHUB_REPOSITORY: repository, GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/unkernel.yml@refs/heads/main` };
 const pullRequest = head => ({ pull_request: { head: { repo: { full_name: head } } } });
@@ -88,6 +89,85 @@ test("a dedicated listener admits only its baked manual workflow, repository, br
   runnerHook(t, "")("workflow_dispatch", event, env, refused);
 });
 
+test("the Mac runner hook admits only the route and helper jobs of a same-repository pull request", t => {
+  const run = runnerHook(t, "fabric-mac");
+  const helper = { GITHUB_JOB: "mac-helper" };
+  run("pull_request", pullRequest(repository), helper);
+  run("pull_request", pullRequest(repository), { GITHUB_JOB: "route" });
+  run("pull_request", pullRequest("fork/fabric"), helper, /never reach the fleet/);
+  run("pull_request", pullRequest(repository), { GITHUB_JOB: "checks" }, /only the route and mac-helper jobs/);
+  for (const name of ["push", "workflow_dispatch"]) run(name, {}, { ...helper, GITHUB_REF: "refs/heads/main" }, /only the route and mac-helper jobs/);
+  run("pull_request", pullRequest(repository), { ...helper, GITHUB_WORKFLOW_REF: repository + "/.github/workflows/other.yml@refs/heads/main" },
+    /not this repository's unkernel.yml/);
+});
+
+test("only a same-repository pull request asks for the Mac runner", () => {
+  const internal = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository";
+  for (const [job, fallback] of [["route", "ubuntu-26.04"], ["mac-helper", "macos-26"]]) {
+    assert.ok(jobBlock(job).includes(`    runs-on: \${{ ${internal} && vars.FABRIC_MAC_RUNNER || '${fallback}' }}\n`), job);
+  }
+  assert.ok(workflow.includes(`\n  mac-reuse:\n    if: \${{ !(${internal} && vars.FABRIC_MAC_RUNNER) }}\n    runs-on: ubuntu-26.04\n`));
+  assert.equal(workflow.match(/FABRIC_MAC_RUNNER/g).length, 3);
+});
+
+// GitHub adds success() to a condition that names no status function, which skips a job after any failed or skipped need.
+function jobRuns(job, { needs = {}, ...context }) {
+  const condition = jobBlock(job).match(/^    if: (?:>-\n)?((?:.*\n)(?:      .*\n)*)/m)[1].replace(/\$\{\{|\}\}/g, "").trim();
+  const expression = condition.replace(/\.([a-z]+(?:-[a-z]+)+)/g, '["$1"]');
+  const run = new Function("needs", "github", "vars", "inputs", "cancelled", `return Boolean(${expression});`)(
+    needs, context.github, context.vars ?? {}, {}, () => false);
+  return run && (condition.includes("cancelled()") || Object.values(needs).every(need => need.result === "success"));
+}
+
+test("a failed launcher lookup still builds a fresh launcher and publishes the preview", () => {
+  const main = { github: { ref: "refs/heads/main", event_name: "push" } };
+  const built = { result: "success", outputs: {} };
+  const preview = (reuse, helper, rest = {}) => jobRuns("preview", { ...main,
+    needs: { kernel: built, "linux-helpers": built, image: built, "mac-reuse": reuse, "mac-helper": helper, ...rest } });
+  for (const reuse of [{ result: "failure", outputs: { hit: "false" } }, { result: "cancelled", outputs: {} },
+    { result: "success", outputs: { hit: "false" } }, { result: "skipped", outputs: {} }]) {
+    assert.equal(jobRuns("mac-helper", { ...main, needs: { "mac-reuse": reuse } }), true, reuse.result);
+    assert.equal(preview(reuse, built), true, reuse.result);
+    for (const result of ["failure", "skipped"]) assert.equal(preview(reuse, { result, outputs: {} }), false, reuse.result);
+  }
+  const hit = { result: "success", outputs: { hit: "true" } };
+  const skipped = { result: "skipped", outputs: {} };
+  assert.equal(jobRuns("mac-helper", { ...main, needs: { "mac-reuse": hit } }), false);
+  assert.equal(preview(hit, skipped), true);
+  for (const job of ["kernel", "linux-helpers", "image"]) {
+    assert.equal(preview(hit, skipped, { [job]: { result: "failure", outputs: {} } }), false, job);
+  }
+});
+
+test("a pull request the trusted Mac serves looks for no launcher to reuse and waits for no hosted job", () => {
+  const pull = head => ({ event_name: "pull_request", repository, event: pullRequest(head) });
+  const vars = { FABRIC_MAC_RUNNER: "fabric-macos-arm64" };
+  assert.equal(jobRuns("mac-reuse", { github: pull(repository), vars }), false);
+  assert.equal(jobRuns("mac-reuse", { github: pull(repository) }), true);
+  assert.equal(jobRuns("mac-reuse", { github: pull("fork/fabric"), vars }), true);
+  assert.equal(jobRuns("mac-reuse", { github: { event_name: "push", repository, event: {} }, vars }), true);
+});
+
+test("a Mac CI job cannot read its owner's files, signal other processes or write outside its directory", {
+  skip: process.platform !== "darwin" && "needs macOS",
+}, t => {
+  const root = mkdtempSync("/Users/Shared/fabric-mac-job-");
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "fabric-mac-home-")));
+  t.after(() => { for (const path of [root, home]) rmSync(path, { recursive: true, force: true }); });
+  writeFileSync(join(home, "secret"), "private");
+  const profile = fileURLToPath(new URL("../scripts/fleet-ci/mac-runner.sb", import.meta.url));
+  const run = script => spawnSync("sandbox-exec", ["-D", `HOME=${home}`, "-D", `ROOT=${root}`, "-f", profile, "/bin/sh", "-c", script],
+    { cwd: root, encoding: "utf8" });
+  const allowed = run("echo built > result && cat result");
+  assert.equal(allowed.stdout, "built\n", allowed.stderr);
+  for (const script of [`cat '${home}/secret'`, `ls '${home}'`, `echo x > '${home}/new'`, "ls /private/tmp", "ls /Volumes",
+    `kill -0 ${process.pid}`]) {
+    const refused = run(script);
+    assert.notEqual(refused.status, 0, script);
+    assert.equal(refused.stdout, "", script);
+  }
+});
+
 test("the fleet job applies the same admission before GitHub assigns it a runner", () => {
   assert.match(fleet, /needs\.route\.outputs\.fleet/);
   const condition = fleet.match(/^    if: >-\n((?:      .*\n)+)/m)?.[1].replace(/\s+/g, " ").trim();
@@ -95,7 +175,7 @@ test("the fleet job applies the same admission before GitHub assigns it a runner
     "((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')) }}");
 });
 
-test("Linux CI runs in a fresh guest and macOS stays on hosted runners", () => {
+test("Linux CI runs in a fresh guest and no Linux job waits for the macOS helper", () => {
   assert.match(fleet, /test -x \/opt\/fabric-ci\/listen\.sh/);
   const listener = readFileSync(new URL("../scripts/fleet-ci/listen.sh", import.meta.url), "utf8");
   const hook = readFileSync(new URL("../scripts/fleet-ci/job-started.sh", import.meta.url), "utf8");
@@ -109,9 +189,8 @@ test("Linux CI runs in a fresh guest and macOS stays on hosted runners", () => {
   assert.match(fleet, /persist-credentials: false/);
   assert.match(fleet, /run: npm test/);
   assert.doesNotMatch(fleet, /--workspace|fabric on|--live|sudo|ssh /);
-  assert.match(workflow, /^  route:\n    runs-on: ubuntu-[\d.]+$/m);
-  assert.equal(workflow.match(/^    needs: route$/gm)?.length, 4);
-  assert.match(workflow, /^  mac-helper:\n    needs: mac-reuse\n    if: needs\.mac-reuse\.outputs\.hit != 'true'\n    runs-on: macos-\d+$/m);
+  assert.deepEqual([...workflow.matchAll(/^    needs: .*mac-helper.*$/gm)].map(match => match[0].trim()),
+    ["needs: [kernel, mac-reuse, mac-helper, linux-helpers, image]"]);
 });
 
 test("self-hosted Linux checks report the architecture and verify runner isolation before checkout", () => {

@@ -792,14 +792,15 @@ test("fleet placement uses slots, cores, aggregate memory, per-guest limits and 
   assert.equal(placeFleetJob(guest("fixture", "small", { memoryMiB: 256 }), views), undefined);
   assert.equal(placeFleetJob(guest("fixture", "large"), views).view, large);
   assert.equal(placeFleetJob({ ...job, backend: "native-vm" }, views), undefined);
-  const pressured = make("pressured", 8, 8, 1024);
-  pressured.offer.freeGuestBudgetMiB = 8192;
+  // Live headroom holds four guests at their full declared memory, and the declared budget holds more.
+  const pressured = make("pressured", 8, 8, 4 * 1990);
+  pressured.offer.freeGuestBudgetMiB = 16384;
   const big = guest("fixture", undefined, { cpus: 1, memoryMiB: 1990 });
   const pending = Array.from({ length: 3 }, () => ({ provider: "pressured", cpus: 1, memoryMiB: 1990 }));
   assert.equal(placeFleetJob(big, [pressured], pending)?.view, pressured);
   assert.equal(placeFleetJob(big, [pressured], [...pending, pending[0]]), undefined);
-  const roomier = make("roomier", 8, 8, 1536);
-  roomier.offer.freeGuestBudgetMiB = 8192;
+  const roomier = make("roomier", 8, 8, 5 * 1990);
+  roomier.offer.freeGuestBudgetMiB = 16384;
   assert.equal(placeFleetJob(big, [pressured, roomier])?.view, roomier);
 });
 

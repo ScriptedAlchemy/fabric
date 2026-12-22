@@ -69,8 +69,7 @@ test("the canary builds, boots and verifies the same packages it publishes", () 
   assert.match(image, /NATIVE_VM_IMAGE_DIR="\$PWD\/native-assets\/images\/\$VARIANT" scripts\/build-native-vm-image\.sh "\$VARIANT"/);
   assert.match(image, /name: native-image-\$\{\{ matrix\.variant \}\}\n\s+path: native-assets\n/);
   assert.match(preview, /needs: \[kernel, mac-reuse, mac-helper, linux-helpers, image\]/);
-  for (const job of ["kernel", "linux-helpers", "image", "mac-reuse"]) assert.ok(preview.includes("needs." + job + ".result == 'success'"));
-  assert.match(preview, /needs\.mac-helper\.result == 'success' \|\|\s+\(needs\.mac-helper\.result == 'skipped' && needs\.mac-reuse\.outputs\.hit == 'true'\)/);
+  for (const job of ["kernel", "linux-helpers", "image"]) assert.ok(preview.includes("needs." + job + ".result == 'success'"));
   assert.match(preview, /FABRIC_NATIVE_ASSETS: native-assets[\s\S]*pattern: native-\*\n\s+path: native-assets\n\s+merge-multiple: true[\s\S]*npm run test:preview/);
   assert.match(preview, /npm install --global --ignore-scripts --prefix "\$PWD" --no-audit --no-fund "\$cli"\n\s+test -f \S*@fabric\/native-linux-x64\/native-vm\/x86_64\/bzImage/);
   assert.match(preview, /npm run build[\s\S]*npm run test:preview[\s\S]*pack\.mjs preview --preview[\s\S]*pkg-pr-new publish/);

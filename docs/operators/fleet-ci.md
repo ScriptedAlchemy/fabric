@@ -8,7 +8,7 @@ Keep the usual checkout and test steps. GitHub still owns logs, artifacts and ca
 
 ## Fabric pull requests
 
-The [workflow](../../.github/workflows/unkernel.yml) uses the GitHub scale set label for the selected architecture. The hosted Ubuntu `route` job allocates one available slot per Linux job in the order below. Portable jobs use either architecture. The kernel job reads a fresh capacity snapshot to route the two smoke jobs.
+The [workflow](../../.github/workflows/unkernel.yml) uses the GitHub scale set label for the selected architecture. A short job named `route` allocates one available slot per Linux job in the order below. It runs on the [trusted Mac](#build-the-macos-helper-on-a-trusted-mac) when one is online, so a full hosted queue does not hold up jobs that have a Fabric slot. Portable jobs use either architecture. The kernel job reads a fresh capacity snapshot to route the two smoke jobs.
 
 | Same-repository PR work | Fabric preference | Hosted fallback |
 | --- | --- | --- |
@@ -18,10 +18,12 @@ The [workflow](../../.github/workflows/unkernel.yml) uses the GitHub scale set l
 | Restore warm kernel and image caches | `fabric-jit-arm64`, then `fabric-jit-x64` | ARM64 |
 | ARM64 smoke | `fabric-jit-arm64` | ARM64 |
 | x64 smoke, Chromium and demos | `fabric-jit-x64` | x64 |
+| Runner selection | `fabric-macos-arm64` | x64 |
+| macOS helper | `fabric-macos-arm64` | `macos-26` |
 
 Cold ARM64 and Wasm builds use hosted ARM64. If x86 is also cold, that job installs pinned binfmt support for the x86 build. A lone x86 miss uses hosted x64. Each [native image](../../.github/actions/pr-image/action.yml) has its own exact cache key, source and payload verification, and artifact. A cache eviction between lookup and restore fails the guest job with a rerun instruction.
 
-Linux jobs do not wait for a macOS runner. Missing routing outputs select the hosted defaults. The kernel job computes the Wasm cache key from its own checkout. Each native image step runs even if an earlier build fails. Both smoke jobs run whenever the Wasm pair was uploaded successfully. A failed build still fails the gate.
+The Linux jobs run whether or not the macOS helper builds. Missing routing outputs select the hosted defaults. The kernel job computes the Wasm cache key from its own checkout. Each native image step runs even if an earlier build fails. Both smoke jobs run whenever the Wasm pair was uploaded successfully. A failed build still fails the gate.
 
 The [Wasm kernel key](../../scripts/fleet-ci/kernel-inputs.mjs) covers the vendored source, build scripts, and the locked `unkernel` package that supplies the guest files. Updating an unrelated npm dependency leaves that key unchanged. When the key matches the [checked-in kernels](../../.github/kernel/inputs), CI unpacks both files and verifies their checksums. Otherwise it looks for an exact cache hit before it builds them.
 
@@ -31,9 +33,9 @@ The coordinator publishes the two free counts and the time of the oldest positiv
 
 ## Reuse the Apple Silicon launcher
 
-The Ubuntu `mac-reuse` job looks for a [matching helper](../../scripts/fleet-ci/mac-helper.mjs) built by a successful push to this repository's `main` in the same workflow. The key covers the VZ sources, including Go dependencies and entitlements, the native build and digest scripts, and the workflow itself. Changes to Bazel or guest dependencies still refresh the license notices in `linux-helpers`.
+Hosted macOS builds are the slow ones to schedule, so an Ubuntu job named `mac-reuse` first looks for a [matching helper](../../scripts/fleet-ci/mac-helper.mjs) built by a successful push to this repository's `main` in the same workflow. A same-repository pull request skips the lookup while the [trusted Mac](#build-the-macos-helper-on-a-trusted-mac) is online and builds the helper there. The key covers the VZ sources, including Go dependencies and entitlements, the native build and digest scripts, and the workflow itself. Changes to Bazel or guest dependencies still refresh the license notices in `linux-helpers`.
 
-Only a fresh macOS build on a main push publishes a keyed artifact, retained for 30 days. A PR, manual run or reused copy cannot extend its lifetime. The first run without a matching artifact, an expired artifact, a lookup error or a failed archive, binary or source digest check requests a fresh hosted macOS build. The job log reports the original commit on a hit. The preview still requires a successfully uploaded helper, checks it against the checkout at packaging time and signs the new packages on hosted Ubuntu.
+Only a fresh macOS build on a main push publishes a keyed artifact, retained for 30 days. A PR, manual run or reused copy cannot extend its lifetime. The first run without a matching artifact, an expired artifact, a lookup error or a failed archive, binary or source digest check requests a fresh macOS build. So does a `mac-reuse` job that fails or times out. The job log reports the original commit on a hit. The preview still requires a successfully uploaded helper, checks it against the checkout at packaging time and signs the new packages on hosted Ubuntu.
 
 ## Prepare the submitter
 
@@ -74,6 +76,27 @@ Only a fresh macOS build on a main push publishes a keyed artifact, retained for
    ```
 
 The executable also accepts `serve` and `worker INSTANCE`. The coordinator calls `worker` via systemd for `arm64-1` through `arm64-4` and `x64-1` through `x64-2`. Use systemd to operate the coordinator so it inherits the trusted working directory and environment.
+
+## Build the macOS helper on a trusted Mac
+
+Fabric guests run Linux, and the Apple Virtualization helper needs Apple's compiler and `codesign`. A same-repository pull request therefore builds it directly on a trusted Apple silicon Mac, outside a Fabric guest. The same runner takes the `route` job. Main pushes, dispatches and forks use hosted macOS, so signed previews never contain a binary from this Mac.
+
+Install Xcode, and Node.js 26, the GitHub CLI and `zstd` with Homebrew. Sign in to `gh` as a repository administrator. From a trusted checkout, run:
+
+```sh
+node scripts/fleet-ci/mac-runner.mjs install
+```
+
+This verifies the pinned Actions runner, copies it with the service files to `~/.local/share/fabric-ci-mac`, and starts the `com.fabric.ci-mac` LaunchAgent. Run it again to update the service. The agent registers one single-use runner at a time and deletes its directory, `/Users/Shared/fabric-ci-mac/job`, after each job. While GitHub reports that runner online, the repository variable `FABRIC_MAC_RUNNER` holds its label. The agent deletes the variable when it stops or loses the runner, and new runs then use hosted runners. If the Mac loses power or its network, delete the variable yourself. Several pull requests can queue for the one runner.
+
+The [job hook](../../scripts/fleet-ci/hook.mjs) accepts only the `route` and `mac-helper` jobs of a same-repository pull request. A [sandbox profile](../../scripts/fleet-ci/mac-runner.sb) limits writes to the job directory. It blocks the owner's home directory, other volumes, the keychain, local services and signals to other processes. The job runs as the same macOS user and can reach the local network, so this boundary is weaker than a guest's. Give branch write access only to people you would let run code on that Mac.
+
+```sh
+tail -f ~/Library/Logs/fabric-ci-mac.log
+launchctl bootout gui/$(id -u)/com.fabric.ci-mac
+```
+
+The second command stops the service and returns new runs to hosted runners. Cancel and restart a run that is already waiting for the Mac.
 
 ## Check a rollout and recover jobs
 
