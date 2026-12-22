@@ -21,8 +21,7 @@ concurrency:
   # Merges arrive faster than a run on main finishes, so a new one waits for it instead of cancelling it.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Jobs run on Fabric's machines, so a fork's pull request starts none. The preview still uses
-# GitHub's.
+# Every job runs on Fabric's machines, so a fork's pull request starts none.
 jobs:
   checks:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}
@@ -235,7 +234,7 @@ jobs:
     needs: [kernel, mac-helper, linux-helpers, image]
     env:
       FABRIC_NATIVE_ASSETS: native-assets
-    runs-on: ubuntu-26.04
+    runs-on: fabric-live-x64
     timeout-minutes: 20
     permissions:
       # Write publishes the signed checksums on the preview's GitHub release.
@@ -245,10 +244,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '26'
-          package-manager-cache: false
       - run: npm ci --no-audit --no-fund
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
