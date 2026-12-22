@@ -191,9 +191,7 @@ test("parseOffer requires live headroom and the declared guest budget", () => {
     const measured = { ...offer, hostCpuPercent };
     assert.deepEqual(parseOffer(measured), { ok: true, value: measured });
   }
-  const available = { ...offer, hostAvailableMiB: 0 };
-  assert.deepEqual(parseOffer(available), { ok: true, value: available });
-  for (const hostAvailableMiB of [-1, "30", 0.5]) errorAt(parseOffer({ ...offer, hostAvailableMiB }), "$.hostAvailableMiB");
+  errorAt(parseOffer({ ...offer, hostAvailableMiB: 1024 }), "$.hostAvailableMiB");
   for (const hostCpuPercent of [-1, 101, "30", 0.5]) errorAt(parseOffer({ ...offer, hostCpuPercent }), "$.hostCpuPercent");
   const live = { ...offer, freeMemoryMiB: 256, freeGuestBudgetMiB: 4096 };
   assert.deepEqual(parseOffer(live), { ok: true, value: live });

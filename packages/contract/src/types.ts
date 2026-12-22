@@ -348,7 +348,8 @@ export interface Offer {
   readonly freeGuestBudgetMiB: number;
   /** Percentage of busy CPU time across the host between samples, when available. */
   readonly hostCpuPercent?: number;
-  /** Memory the whole host can still hand out, other work and running guests included, when it can be read. */
+  /** Memory the whole host can still hand out, other work and running guests included, when it can be read. It travels beside
+   * the offer in `hostMemoryHeader`. */
   readonly hostAvailableMiB?: number;
   readonly at: number;
   readonly roots?: GuestRootOffer;
