@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { tryRootBuildLock } from "@fabric/guest/root-build-lock";
 import { checkCommit, gitSources } from "@fabric/provider/git-sources";
 import { cleanStores } from "../src/host-store.ts";
+import { storageOverview } from "../src/storage.ts";
 import { nearCommits, packCommit, publicAddress } from "../src/git-source.ts";
 
 const signal = AbortSignal.timeout(120_000);
@@ -264,11 +265,12 @@ test("a private commit whose shared objects went is sent again", async t => {
 });
 
 test("fabric clean removes a repository after a week, and a dead provider's checkouts, but nothing in use", async t => {
-  const { sources, address, machine, first } = await fixture(t);
+  const { sources, address, machine, first, home } = await fixture(t);
+  await mkdir(join(home, "fabric"), { mode: 0o700 });
   const before = process.env.FABRIC_MACHINE_DIR;
   process.env.FABRIC_MACHINE_DIR = machine;
   t.after(() => { process.env.FABRIC_MACHINE_DIR = before; });
-  const clean = async dryRun => (await cleanStores(process.env.FABRIC_HOME, dryRun, new Set())).map(({ store, path, action }) => [store, path, action]);
+  const clean = async dryRun => (await cleanStores(join(home, "fabric"), dryRun, new Set())).map(({ store, path, action }) => [store, path, action]);
   const running = await sources.checkout({ git: address, commit: first }, "me", [], signal);
   const left = join(machine, "checkouts", `${deadPid}-aB3xyz`);
   await mkdir(left);
@@ -279,6 +281,9 @@ test("fabric clean removes a repository after a week, and a dead provider's chec
   const store = join(machine, "git", name), week = new Date(Date.now() - 8 * 86_400_000);
   await utimes(join(store, "commits", first), week, week);
   await utimes(store, week, week);
+  const { usage } = await storageOverview(join(home, "fabric"));
+  const row = usage.find(row => row.path === machine);
+  assert.ok(row.reclaimable > 0 && row.bytes > row.reclaimable, "the running job's checkout is not reclaimable");
   {
     using _reader = await tryRootBuildLock(store + ".lock", "read");
     assert.deepEqual(await clean(false), [["machine/git", store, "skipped"]]);

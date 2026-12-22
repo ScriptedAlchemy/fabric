@@ -1,6 +1,7 @@
 import { archiveDigestStore, workspaceIndexStore } from "./record-store.ts";
+import { buildStore } from "./build-store.ts";
 import { checkoutStore, repositoryStore } from "./machine-store.ts";
-import { stagingStore } from "./staging-store.ts";
+import { setupStore, stagingStore } from "./staging-store.ts";
 
 /** One thing a store keeps on this machine that nothing uses any more. */
 export interface StoredItem {
@@ -20,10 +21,13 @@ export interface StoredItem {
  */
 export type HostStore = (home: string, unreadable: Set<string>) => Promise<StoredItem[]>;
 
-/** Every store, by its directory under a Fabric home or, for `machine`, under the machine's own. A new store belongs here. */
+/**
+ * Every store, by its directory under a Fabric home, `setup` for what lies at the top of one, or its path from the
+ * machine's own directory as `machine/...`. A new store belongs here.
+ */
 const hostStores: Readonly<Record<string, HostStore>> = {
   staging: stagingStore, "root-digests": archiveDigestStore, "group-archives": workspaceIndexStore,
-  "machine/git": repositoryStore, "machine/checkouts": checkoutStore,
+  builds: buildStore, setup: setupStore, "machine/git": repositoryStore, "machine/checkouts": checkoutStore,
 };
 
 export type StoreAction = Pick<StoredItem, "path" | "bytes" | "used" | "reason"> & {
