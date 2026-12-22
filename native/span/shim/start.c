@@ -119,7 +119,8 @@ int main(void) {
         } else if (!strcmp(key, "rlimits") && !has_limits) {
             limit_count = parse_limits(&j, limits);
             has_limits = true;
-        } else if (!strcmp(key, "id") || !strcmp(key, "root") || !strcmp(key, "target") || !strcmp(key, "stdin") || !strcmp(key, "supervise")) {
+        } else if (!strcmp(key, "id") || !strcmp(key, "root") || !strcmp(key, "target") || !strcmp(key, "stdin") ||
+                   !strcmp(key, "supervise") || !strcmp(key, "sockets")) {
             shim_json_skip(&j);
         } else {
             shim_invalid();

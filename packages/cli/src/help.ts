@@ -248,7 +248,7 @@ and reports, which then include the JSON receipt line fabric: receipt {...}. fab
 and places eligible execs on another member when the origin is busy. Repeat --provider to choose members.
 --max-resources sizes each guest from its provider's live CPU and RAM offer and per-guest limits.
 Use it with --backend native-vm, --image or --root. It replaces --cpus and --memory-mib.
-Without --provider, --max-resources selects only machines with capacity for a native ARM64 Span guest.
+Without --provider, --max-resources selects only machines with capacity for a native Span guest. All members run one platform, linux/arm64 unless --platform or the fleet says otherwise.
 Every member receives the same mounts. /tmp, /var/tmp and the command user's home directory are shared by every
 member, start with what the root holds there and are removed when the span ends. A --mount at or under one of them
 is refused. Owners there are the export's, as on any Fabric export. /dev/shm is private to each member.
