@@ -83,7 +83,8 @@ jobs:
 
   kernel:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}
-    runs-on: fabric-live-arm64
+    # It only restores files, and both smoke jobs wait for it. ARM64 has the longer queue.
+    runs-on: fabric-live-x64
     timeout-minutes: 35
     outputs:
       wasm: ${{ steps.upload.outcome }}
@@ -206,8 +207,7 @@ jobs:
       matrix:
         include:
           - variant: arm64
-            runner: fabric-live-arm64
-          - variant: arm64-64k
+            also: arm64-64k
             runner: fabric-live-arm64
           - variant: x86_64
             runner: fabric-live-x64
@@ -220,6 +220,10 @@ jobs:
       - uses: ./.github/actions/pr-image
         with:
           variant: ${{ matrix.variant }}
+      - if: matrix.also
+        uses: ./.github/actions/pr-image
+        with:
+          variant: ${{ matrix.also }}
       # A pull request keeps its images in the cache.
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
