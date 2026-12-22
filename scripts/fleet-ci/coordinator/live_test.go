@@ -166,7 +166,8 @@ type liveFixture struct {
 	clock   time.Time
 	offered int
 	members []string
-	host    hostLoad // What every machine reports about itself.
+	host    hostLoad       // What every machine reports about itself.
+	free    map[string]int // Memory for another guest on the machines that report it.
 }
 
 func newLiveFixture(t *testing.T) *liveFixture {
@@ -185,7 +186,11 @@ func (f *liveFixture) restart(c spanConfig, dir string) {
 	d.hosts = func() hostSnapshot {
 		machines := map[string]hostLoad{"": f.host}
 		for _, name := range f.members {
-			machines[name] = f.host
+			host := f.host
+			if free, known := f.free[name]; known {
+				host.FreeMemoryMiB = &free
+			}
+			machines[name] = host
 		}
 		return hostSnapshot{f.clock, machines}
 	}
@@ -466,6 +471,31 @@ func TestHandOver(t *testing.T) {
 				t.Fatalf("after the old Span ended: %d Spans, up %t", len(f.fake.held), f.up())
 			}
 		})
+	}
+}
+
+func TestASpanOpensOnTheMachinesWithRoom(t *testing.T) {
+	f := newLiveFixture(t)
+	c := f.next.Config
+	c.MemoryMiB = 32768
+	f.restart(c, f.dir)
+	f.free = map[string]int{"one": 32767, "two": 32768}
+	f.step(0, nil)
+	if got := f.fake.held[0].Members; !slices.Equal(got, []string{"two"}) {
+		t.Fatalf("opened on %v", got)
+	}
+	f.fake.measure("span-1", 20, 60000)
+	f.step(liveTick, nil)
+	// Moving to another single machine gains nothing.
+	f.free = map[string]int{"one": 40000, "two": 0}
+	f.step(rejoinAfter, nil)
+	if len(f.fake.held) != 1 || !f.up() {
+		t.Fatalf("%d Spans, up %t", len(f.fake.held), f.up())
+	}
+	f.free["two"] = 40000
+	f.step(heartbeat, nil)
+	if len(f.fake.held) != 2 || !slices.Equal(f.fake.held[1].Members, []string{"one", "two"}) {
+		t.Fatalf("with room on both: %+v", f.fake.held)
 	}
 }
 
