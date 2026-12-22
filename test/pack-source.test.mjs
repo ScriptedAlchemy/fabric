@@ -260,7 +260,7 @@ test("platform packages require helpers and images built from the packed sources
   const recipe = join(sourceRoot, "native/vm-image");
   const recorded = {};
   for (const file of readdirSync(recipe, { recursive: true })) {
-    if (statSync(join(recipe, file)).isFile() && !file.startsWith("build")) recorded[file] = hash(readFileSync(join(recipe, file)));
+    if (statSync(join(recipe, file)).isFile() && !file.startsWith("build/")) recorded[file] = hash(readFileSync(join(recipe, file)));
   }
   const defaults = "\x00192.168.0.20\x00192.168.0.254\x00max_leases\x00235\x00";
   const shapes = { arm64: ["arm64", 4096, "Image"], "arm64-64k": ["arm64", 65536, "Image"], x86_64: ["amd64", 4096, "bzImage"] };
