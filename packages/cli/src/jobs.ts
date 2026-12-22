@@ -22,19 +22,22 @@ import { UsageError } from "./usage.ts";
 const logLimit = 1024 * 1024;
 const historyTimeoutMs = 5000;
 const sqliteBusy = 5;
+const settleRetryMs = 50;
 const week = 7 * 86400_000;
 
-/** fabric submit sets this in the child it forks. The child's first tracked job acknowledges it over IPC. */
+/** fabric submit sets this in the child it forks. The child reports its first tracked job over IPC. */
 export const submitTokenVariable = "FABRIC_SUBMIT_TOKEN";
-export interface SubmitRegistration { type: "fabric-submit-registered"; token: string; id: string }
+export type SubmitReport = { id: string } & (
+  | { type: "fabric-submit-registered" }
+  /** The job starts while the history is busy. Another report follows. */
+  | { type: "fabric-submit-delayed" }
+  | { type: "fabric-submit-unrecorded"; outcome: string });
 
-function acknowledgeSubmission(id: string) {
+function reportSubmission(report: SubmitReport) {
   const token = process.env[submitTokenVariable];
   if (token === undefined) return;
-  delete process.env[submitTokenVariable];
-  if (process.send && process.connected) {
-    process.send({ type: "fabric-submit-registered", token, id } satisfies SubmitRegistration, () => {});
-  }
+  if (report.type !== "fabric-submit-delayed") delete process.env[submitTokenVariable];
+  if (process.send && process.connected) process.send({ ...report, token }, () => {});
 }
 
 export interface JobSpec {
@@ -198,14 +201,16 @@ export async function history(home = fabricHome()) {
   const db = new DatabaseSync(join(home, "jobs.sqlite"), { timeout: historyTimeoutMs });
   /**
    * Use the history only if no other process holds it. A job must neither fail nor stall because the file is
-   * busy, so what could not be written waits for the timer.
+   * busy, so what could not be written waits for the timer. Returns whether the history was free.
    */
   function unlessBusy(use: () => void) {
     db.exec("PRAGMA busy_timeout = 0");
     try {
       use();
+      return true;
     } catch (error) {
       if (!isSqliteBusy(error)) throw error;
+      return false;
     } finally {
       db.exec(`PRAGMA busy_timeout = ${historyTimeoutMs}`);
     }
@@ -284,15 +289,21 @@ export async function history(home = fabricHome()) {
       function announce() {
         if (!recorded || announced) return;
         announced = true;
-        acknowledgeSubmission(job.id);
+        reportSubmission({ type: "fabric-submit-registered", id: job.id });
         record({ type: "registered", id: job.id });
       }
       /** The job runs without this record until the history is free, so every save tries it first. */
       function register() {
         if (recorded) return;
+        prepare();
+        insert();
+      }
+      function prepare() {
         table();
         prune(Date.now() - week, 99);
         if (spec.mode === "span") localMedianMs = localBaseline(list(), spec.workload);
+      }
+      function insert() {
         db.prepare("INSERT INTO jobs(id,owner,started,details) VALUES (?,?,?,?)")
           .run(job.id, process.pid, job.started, details());
         recorded = true;
@@ -311,11 +322,36 @@ export async function history(home = fabricHome()) {
         });
         announce();
       }
+      /** Store the ended job whole or not at all, so that no finished job is left looking active. */
+      function finish() {
+        if (!recorded) prepare();
+        if (job.distribution && localMedianMs !== undefined) job.distribution.localMedianMs = localMedianMs;
+        const before = { recorded, pending };
+        try {
+          db.exec("BEGIN IMMEDIATE");
+          if (!recorded) insert();
+          flush();
+          update();
+          db.exec("COMMIT");
+        } catch (error) {
+          if (db.isTransaction) db.exec("ROLLBACK");
+          ({ recorded, pending } = before);
+          throw error;
+        }
+      }
+      /** Wait up to a minute for a busy history, or five seconds after a cancellation. A signal ends the wait. */
+      async function settle() {
+        const cancelled = parent.aborted;
+        for (let left = (cancelled ? historyTimeoutMs : 60_000) / settleRetryMs; !unlessBusy(finish); left--) {
+          if (left <= 0 || parent.aborted !== cancelled) throw new Error("Other processes kept the job history busy.");
+          await delay(settleRetryMs);
+        }
+      }
       unlessBusy(register);
       const timer = setInterval(() => {
         try {
           save();
-          unlessBusy(() => {
+          if (recorded) unlessBusy(() => {
             if (cancellation().get(job.id)?.cancelled) stop.abort(new Error("Cancelled by fabric cancel."));
           });
         } catch (error) {
@@ -328,6 +364,7 @@ export async function history(home = fabricHome()) {
       timer.unref();
       try {
         announce();
+        if (!recorded) reportSubmission({ type: "fabric-submit-delayed", id: job.id });
         signal.throwIfAborted();
         const status = await execute({
           id: job.id, signal, job,
@@ -380,23 +417,17 @@ export async function history(home = fabricHome()) {
           job.problem = [job.problem, "Check for side effects before retrying."].filter(Boolean).join(" ");
         }
         job.finished = Date.now();
-        // The result is worth a longer wait than one busy timeout, which covers 5 seconds.
-        for (let left = 12; ; left--) {
-          try {
-            register();
-            flush();
-            if (job.distribution && localMedianMs !== undefined) job.distribution.localMedianMs = localMedianMs;
-            update();
-            break;
-          } catch (error) {
-            if (left > 1 && isSqliteBusy(error)) continue;
-            // The job ran, so its caller must not take a missing ID for a job that never started.
-            if (!announced) record({ type: "registered", id: job.id });
-            if (!isSqliteBusy(error)) throw error;
-            throw new Error(`Other processes kept the job history busy for a minute after job ${job.id} ended, so its record is incomplete or missing.`, { cause: error });
-          }
+        try { await settle(); }
+        catch (error) {
+          process.stderr.write(`fabric: job ${job.id} ended, but its history record is incomplete or missing. ${errorMessage(error)}\n`);
         }
         announce();
+        if (!recorded) {
+          // Without the ID, the caller could take this job for one that never started and run it again.
+          const outcome = [job.exitCode === undefined ? `ended ${job.state}` : `ran and exited ${job.exitCode}`, job.problem].filter(Boolean).join(". ");
+          reportSubmission({ type: "fabric-submit-unrecorded", id: job.id, outcome });
+          record({ type: "registered", id: job.id });
+        }
         if (recordFd !== undefined) record(settlement(job));
       }
     },

@@ -10,8 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { mainModule } from "../src/build-dir.ts";
-import { history, readHistory } from "../src/jobs.ts";
-import type { JobContext } from "../src/jobs.ts";
+import { history, readHistory, submitTokenVariable } from "../src/jobs.ts";
+import type { JobContext, SubmitReport } from "../src/jobs.ts";
 import { jobRecordReader } from "../src/job-record.ts";
 import { jobHighlights } from "../src/job-summary.ts";
 import { parseRunArgs } from "../src/run.ts";
@@ -433,27 +433,94 @@ test("a job starts while another process holds the history, and its caller gets 
   }
 });
 
-test("a job whose history stays busy runs, then names its ID and what is missing", async t => {
-  const home = await mkdtemp(join(tmpdir(), "fabric-stuck-history-"));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  using other = new DatabaseSync(join(home, "jobs.sqlite"));
-  // Without the busy wait, the retries at the end of the job take no time.
-  const exec = DatabaseSync.prototype.exec;
-  t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
-    return exec.call(this, sql.replace(/busy_timeout = \d+/, "busy_timeout = 0"));
+for (const held of ["before the first record", "after the first record"]) {
+  test(`a job whose history is held from ${held} keeps its exit code, and a signal ends the wait`, async t => {
+    const home = await mkdtemp(join(tmpdir(), "fabric-stuck-history-"));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    using other = new DatabaseSync(join(home, "jobs.sqlite"));
+    if (held.startsWith("before")) other.exec("BEGIN EXCLUSIVE");
+    using store = await history(home);
+    const parent = new AbortController();
+    const file = join(home, "records");
+    const fd = openSync(file, "w");
+    const stderr = t.mock.method(process.stderr, "write", () => true);
+    const { send, connected } = process;
+    const reports: SubmitReport[] = [];
+    Object.assign(process, { connected: true, send(report: SubmitReport) { reports.push(report); return true; } });
+    process.env[submitTokenVariable] = "token";
+    let context: JobContext | undefined;
+    try {
+      const status = await store.track(spec, parent.signal, async job => {
+        context = job;
+        if (held.startsWith("after")) other.exec("BEGIN EXCLUSIVE");
+        job.exited(3);
+        // The loop has to yield for this to run before the wait is over.
+        setTimeout(() => parent.abort(130), 100);
+        return 3;
+      }, fd);
+      assert.equal(status, 3);
+      assert.equal(parent.signal.aborted, true);
+    } finally {
+      closeSync(fd);
+      stderr.mock.restore();
+      Object.assign(process, { send, connected });
+      delete process.env[submitTokenVariable];
+    }
+    const { id } = context!;
+    assert.deepEqual(reports, held.startsWith("after") ? [{ type: "fabric-submit-registered", id, token: "token" }]
+      : [{ type: "fabric-submit-delayed", id, token: "token" }, { type: "fabric-submit-unrecorded", id, outcome: "ran and exited 3", token: "token" }]);
+    assert.match(String(stderr.mock.calls[0]?.arguments[0]), new RegExp(`${context!.id} ended, but its history record is incomplete or missing.*busy`));
+    assert.deepEqual([context!.job.state, context!.job.exitCode], ["failed", 3]);
+    const { registered, settled } = readJobRecords(readFileSync(file));
+    assert.equal(registered!.id, context!.id);
+    assert.deepEqual([settled!.id, settled!.state, settled!.exitCode], [context!.id, "failed", 3]);
+    if (held.startsWith("before")) assert.equal(store.earlier(), undefined);
   });
+}
+
+test("a job that ends before its first record is stored whole or not at all", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-late-record-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  using store = await history(home);
+  using other = new DatabaseSync(join(home, "jobs.sqlite"));
+  other.exec("CREATE TRIGGER refuse_end BEFORE UPDATE OF finished ON jobs BEGIN SELECT RAISE(ABORT, 'no end'); END");
+  other.exec("BEGIN IMMEDIATE");
+  const stderr = t.mock.method(process.stderr, "write", () => true);
+  try {
+    assert.equal(await store.track(spec, t.signal, async job => {
+      other.exec("ROLLBACK");
+      job.exited(0);
+      return 0;
+    }), 0);
+  } finally { stderr.mock.restore(); }
+  assert.match(String(stderr.mock.calls[0]?.arguments[0]), /no end/);
+  assert.deepEqual(store.list(), []);
+});
+
+test("an unrecorded job is not checked for a cancellation", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-new-home-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  using other = new DatabaseSync(join(home, "jobs.sqlite"));
   other.exec("BEGIN EXCLUSIVE");
   using store = await history(home);
-  const file = join(home, "records");
-  const fd = openSync(file, "w");
-  let context: JobContext | undefined;
-  try {
-    await assert.rejects(store.track(spec, t.signal, async job => { context = job; job.exited(0); return 0; }, fd),
-      /kept the job history busy .* incomplete or missing/);
-  } finally { closeSync(fd); }
-  assert.deepEqual([context!.job.state, context!.job.exitCode], ["succeeded", 0]);
-  assert.deepEqual(readJobRecords(readFileSync(file)), { registered: { type: "registered", id: context!.id }, settled: undefined });
-  assert.equal(store.earlier(), undefined);
+  // The holder lets go between the timer's save and its cancellation check, before any table exists.
+  const exec = DatabaseSync.prototype.exec;
+  t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+    try { exec.call(this, sql); }
+    catch (error) {
+      if (sql.startsWith("CREATE TABLE") && other.isTransaction) exec.call(other, "ROLLBACK");
+      throw error;
+    }
+  });
+  assert.equal(await store.track(spec, t.signal, async job => {
+    if (!other.isTransaction) exec.call(other, "BEGIN EXCLUSIVE");
+    t.mock.timers.tick(200);
+    assert.equal(other.isTransaction, false);
+    assert.equal(job.signal.aborted, false, String(job.signal.reason));
+    job.exited(0);
+    return 0;
+  }), 0);
 });
 
 test("a failed log flush fails the job even if the guest returns a confirmed zero", async t => {
