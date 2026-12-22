@@ -105,6 +105,9 @@ async function settle<A>(effect: Effect.Effect<A, Unavailable>, signal: AbortSig
 
 export type FleetFit = {
   [Key in "cpus" | "memoryMiB" | "architecture" | "backend" | "network" | "root"]?: GuestJob[Key] | undefined;
+} & {
+  /** The provider admits a Span member past its idle cores. Only its own answer tells whether the member fits. */
+  spanMember?: boolean;
 };
 
 type Placement = NonNullable<ReturnType<typeof placeFleetJob>>;
@@ -201,7 +204,7 @@ function fit(job: GuestFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
   }
   const short = [
     offer.freeSlots < 1 && "0 free slots",
-    cpus > offer.freeCores && `${Math.max(0, offer.freeCores)} free cores for ${cpus}`,
+    !job.spanMember && cpus > offer.freeCores && `${Math.max(0, offer.freeCores)} free cores for ${cpus}`,
     memoryMiB > offer.freeMemoryMiB &&
       `${Math.max(0, offer.freeMemoryMiB)} MiB of live headroom above its memory floor for about ${memoryMiB} MiB`,
   ].filter(reason => typeof reason === "string");
@@ -444,7 +447,7 @@ export class EnrolledProviderPool {
         return { provider: id, name, state: view.state, why: view.state !== "ready" ? view.why
           : work.job.where.kind === "provider" && work.job.where.id !== id ? "Job is pinned to another provider"
             : work.mountable && !work.mountable.has(id) ? "May not mount the job's exports"
-              : fit(work.job, view, view.offer, imageOnly).why ?? "Queue deadline elapsed before admission" };
+              : fit({ ...work.job, spanMember: !!span }, view, view.offer, imageOnly).why ?? "Queue deadline elapsed before admission" };
       });
       const diagnostics: FleetDiagnostic[] = [...reason];
       if (probeFailure || !reason.length) diagnostics.push({ name: "fabric", state: "unreachable", why: probeFailure ?? "No eligible providers discovered" });
@@ -638,7 +641,7 @@ export class EnrolledProviderPool {
               const coolingDown = new Set([...work.retryAt].filter(([, until]) => until > now).map(([id]) => id));
               const { job, mountable } = work;
               const eligible = mountable ? offers.filter(view => mountable.has(view.capabilities.id)) : offers;
-              const place = (blocked: ReadonlySet<ProviderId>) => placeFleetJob(job, eligible, reservations, blocked, imageOnly);
+              const place = (blocked: ReadonlySet<ProviderId>) => placeFleetJob({ ...job, spanMember: !!span }, eligible, reservations, blocked, imageOnly);
               const turn = admission && (() => {
                 const targets = new Map(eligible.flatMap(view => {
                   const id = view.capabilities.id;

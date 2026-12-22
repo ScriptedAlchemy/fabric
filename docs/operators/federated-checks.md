@@ -118,7 +118,7 @@ Machine A publishes the policy. Machine B loads it and submits the checks. Start
 
 ## Receive results
 
-Each `fabric.run` result has the exit code, captured output and a job ID. To start every selected check before waiting, use `fabric.submit`. It returns a submission at once, and its `id` is a promise that resolves to the job ID once the CLI records the job. `fabric.jobs()`, `fabric.inspect(id)` and `fabric.logs(id)` read the same history as the CLI. Store `origin.artifactManifest` with the results, so a later reader knows which policy chose them. [SDK reference](../sdk.md#submit-and-follow-a-job)
+Each `fabric.run` result has the exit code, captured output and a job ID. To start every selected check before waiting, use `fabric.submit`. It returns a submission at once, and its `id` is a promise that resolves to the job ID once the CLI records the job, or when the job ends without a record. `fabric.jobs()`, `fabric.inspect(id)` and `fabric.logs(id)` read the same history as the CLI. Store `origin.artifactManifest` with the results, so a later reader knows which policy chose them. [SDK reference](../sdk.md#submit-and-follow-a-job)
 
 ## Trust, caching and revocation
 

@@ -5,7 +5,7 @@ ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local PLAYWRIGHT_SKIP_BROWSER_DOWNL
 COPY --from=go /usr/local/go /usr/local/go
 
 # The signed snapshot indexes pin Chromium, GCC, zstd's build tools and all apt dependencies.
-# apt reads the snapshot the base image was built from, as native/vm-image/Dockerfile does.
+# apt reads the snapshot the base image was built from, as native/vm-image/kernel.Dockerfile does.
 RUN set -eu; \
     snapshot=20261218T000000Z; \
     base="$({ grep -o 'snapshot\.debian\.org/archive/debian\(-security\)\?/[0-9]*T[0-9]*Z' /etc/apt/sources.list.d/debian.sources || true; } | sed 's|.*/||' | sort -u | paste -sd ' ' -)"; \
