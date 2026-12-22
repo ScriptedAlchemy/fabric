@@ -1,11 +1,11 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { computeMemoryMiB, gpuReservation, hasGb10, hostPressure, readPressure } from "../src/host-pressure.ts";
+import { computeMemoryMiB, gpuPeakFile, gpuReservation, hasGb10, hostPressure, readPressure } from "../src/host-pressure.ts";
 
 async function directory(t) {
   const dir = await mkdtemp(join(tmpdir(), "fabric-pressure-"));
@@ -72,6 +72,18 @@ test("a failed GPU sample blocks new work and overlapping probes never race", as
   await gpu.refresh();
   assert.match(gpu.refusal(), /unavailable/);
   assert.equal(gpu.reservation().peak, 82000);
+});
+
+test("a damaged GPU history counts as none and is replaced", async t => {
+  for (const damaged of ["", "{", "null", "{}", "[1]", "[[1]]", '[["x", 5], [1.5, 2], [3, -4]]', "\0\0\0"]) {
+    const home = await directory(t), now = 100 * 60_000;
+    await writeFile(join(home, gpuPeakFile), damaged);
+    const gpu = gpuReservation(home, async () => 700, () => now);
+    assert.deepEqual(gpu.reservation(), { current: 0, peak: 0 }, damaged);
+    await gpu.refresh();
+    assert.equal(gpu.refusal(), undefined);
+    assert.deepEqual(JSON.parse(await readFile(join(home, gpuPeakFile), "utf8")), [[100, 700]]);
+  }
 });
 
 test("PSI, sustained swap-out and CPU saturation pause admission until ten healthy samples", () => {

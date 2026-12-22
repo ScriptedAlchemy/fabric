@@ -137,29 +137,26 @@ describe("the packed CLI ships JavaScript, and its bin runs from node_modules", 
 
     const showCache = 'printf "%s\\n%s\\n" "$npm_config_cache" "$TURBO_CACHE_DIR"';
     writeFileSync(join(taskSource, "fabric.ts"), `export const project = {
-      placement: "auto",
       cache: true,
       prepare: ${JSON.stringify(["sh", "-c", showCache])},
     } as const;`);
-    const autoHome = "auto-home";
+    const cacheHome = "cache-home";
     for (const action of ["run", "prepare"]) {
-      const args = [autoHome, action, "--project", taskSource, "--dry-run", "--json"];
-      const chosen = await callFrom(...args, "--placement", "project", "--", "sh");
+      const args = [cacheHome, action, "--project", taskSource, "--dry-run", "--json"];
+      const chosen = await callFrom(...args, "--", "sh");
       assert.equal(chosen.status, 0, chosen.stderr);
-      const fallback = JSON.parse(chosen.stdout);
-      assert.equal(fallback.mode, "local");
-      assert.match(fallback.reason, /No local provider.*Using placement from fabric\.ts/);
-      assert.deepEqual(fallback.files, [{ source: realpathSync(taskSource), at: "/workspace", mode: "rw" }]);
+      const local = JSON.parse(chosen.stdout);
+      assert.equal(local.mode, "local");
+      assert.deepEqual(local.files, [{ source: realpathSync(taskSource), at: "/workspace", mode: "rw" }]);
 
       const override = await callFrom(...args, "--on", "override", "--", "sh");
       assert.equal(override.status, 0, override.stderr);
       assert.equal(JSON.parse(override.stdout).placement, "override");
-      assert.equal((await callFrom(...args, "--placement", "project", "--network", "direct", "--", "sh")).status, 2);
     }
-    assert.equal(existsSync(join(directory, autoHome)), false);
+    assert.equal(existsSync(join(directory, cacheHome)), false);
     assert.deepEqual(readdirSync(taskSource), ["fabric.ts"]);
     for (const action of ["run", "prepare"]) {
-      const result = await callFrom(autoHome, action, "--project", taskSource, "--placement", "project", "--cpus", "1", "--memory-mib", "256",
+      const result = await callFrom(cacheHome, action, "--project", taskSource, "--cpus", "1", "--memory-mib", "256",
         "--env", "TURBO_CACHE_DIR=/tmp/custom-turbo", "--", "sh", ...(action === "run" ? ["-c", showCache] : []));
       assert.equal(result.status, 0, result.stderr + result.stdout);
       assert.equal(result.stdout, "/workspace/.fabric-cache/linux-arm64/npm\n/tmp/custom-turbo\n");

@@ -34,7 +34,7 @@ type EnvironmentTasks<Inputs> = {
   [Name in keyof Inputs]: Inputs[Name] extends [unknown, { workspace: string }] ? never : Name;
 }[keyof Inputs];
 
-type PlacementMethods = Pick<FabricClient, "run" | "submit" | "plan" | "task" | "session">;
+type PlacementMethods = Pick<FabricClient, "run" | "submit" | "plan" | "session">;
 type TaskResult = ReturnType<FabricClient["call"]>;
 type TaskInputs<T> = { [Name in keyof T]: [TaskArguments, TaskCallOptions?] };
 type LoadOptions<Provider extends string> = Omit<CapabilityLoadOptions, "from"> & { from?: Provider };

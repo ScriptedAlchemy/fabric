@@ -284,7 +284,7 @@ test("a fleet job on another provider mounts with a grant bound to that provider
   assert.equal(attempts, 3, JSON.stringify(recovered.refusals));
   // The pool retains only the latest pre-dispatch failure for this provider.
   assert.deepEqual(recovered.refusals.map(({ state, why }) => [state, why]), [
-    ["pre-dispatch", "Connection reset while requesting a grant for fixtures (ECONNRESET)"],
+    ["pre-dispatch", `Connection reset while requesting a grant for fixtures from ${seedAddress.url} (ECONNRESET)`],
   ]);
   assert.deepEqual(runs, ["cat", "cat", "cat", "cat"]);
   files.route = route;

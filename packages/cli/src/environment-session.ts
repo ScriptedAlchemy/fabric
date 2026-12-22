@@ -496,6 +496,11 @@ export async function requestEnvironment(path: string, identity: string, action:
   const response = new Promise<IncomingMessage>((resolve, reject) => {
     req.once("response", resolve);
     req.on("error", reject);
+    // Without a listener, Node drops the connection of an answer 101 and nothing below would ever end.
+    req.once("upgrade", (_response, socket) => {
+      socket.destroy();
+      reject(new Error("The environment switched protocols"));
+    });
   });
   let sent = false, refused = false;
   req.once("socket", socket => socket.once("connect", () => { sent = true; }));
