@@ -172,7 +172,6 @@ async function dispatch(command: Command, args: string[]): Promise<number> {
     case "wait": return job(async signal => (await import("./src/jobs.ts")).jobCommand(command, args, signal));
     case "run":
     case "prepare": return withJobSignals(async signal => (await import("./src/run.ts")).run(args, signal, help, command));
-    case "image": return job(async signal => (await import("./src/image-command.ts")).imageCommand(args, signal, help));
     case "batch": return job(async signal => (await import("./src/fleet.ts")).batchCommand(args, signal));
     case "fleet": return job(async signal => (await import("./src/fleet-update.ts")).fleetCommand(args, signal));
     case "update": return job(async signal => (await import("./src/update.ts")).updateCommand(args, signal));
