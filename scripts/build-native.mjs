@@ -45,7 +45,12 @@ function buildVz(path) {
       ...(process.env.npm_config_offline === "true" && { GOPROXY: "off" }) },
   });
   execFileSync("xcrun", ["swiftc", "-O", "-target", "arm64-apple-macos13.0", join(source, "unkernel-vz.swift"),
-    "-import-objc-header", join(scratch.path, "network.h"), archive, "-o", path], { stdio: "inherit" });
+    "-import-objc-header", join(scratch.path, "network.h"), archive,
+    // The debug map would name this machine's temporary directory.
+    "-Xlinker", "-S", "-o", path], { stdio: "inherit" });
+  // The release refuses such a path too, but only after a merge.
+  const linked = readFileSync(path);
+  for (const local of [scratch.path, root]) if (linked.includes(local)) throw new Error(`unkernel-vz names the build directory ${local}`);
   execFileSync("codesign", ["--force", "--sign", "-", "--entitlements", join(source, "unkernel-vz.entitlements"), path],
     { stdio: "inherit" });
   execFileSync("codesign", ["--verify", "--strict", path], { stdio: "inherit" });
