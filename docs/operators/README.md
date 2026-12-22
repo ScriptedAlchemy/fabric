@@ -12,7 +12,6 @@ Each guide covers one Fabric workflow. Field reports name the hosts and checkout
 | Run independent commands on machines with room | [Fleet jobs](fleet-jobs.md) | `fabric run --preset fleet`, `fabric batch` | Jobs share no processes |
 | Run host commands in each machine's worktree | [Workspace shell](workspace-shell.md) | `fabric shell` | The command needs the host's network or tools |
 | Give guests a live directory or a fixed snapshot of one | [Shares and snapshots](share-and-snapshots.md) | `fabric share` | |
-| Run Linux in a browser tab | [Browser](browser.md) | `fabric open` | You want a page, not a terminal |
 | Call Linux from a Node program | [Node and Module Federation](node-and-federation.md) | `loadNodeRemote()` | Your program decides what runs |
 | Load a repository's test policy on demand | [Federated checks](federated-checks.md) | `node demos/consumer/checks.mjs` | Several tools need to share the same rules for choosing jobs |
 | Keep service state across calls | [Application services](application-services.md) | `createApplicationFabric()` | A later call needs an earlier call's memory |
@@ -75,7 +74,6 @@ Fabric grants each kind of access separately. None of these guides runs `fabric`
 | Run host commands as a provider's OS user | That provider's operator | `fabric approve ID --workspace-commands` | One caller on one provider |
 | Mount a directory | The provider that owns it | `fabric share DIR --allow ID` | One export, one grant per job, read-only with `--mode ro` |
 | Run code from another machine's release | The consumer | [`fabricRemotes({ pins })`](../reference.md#the-library) | Pinned digests, with the full authority of the process |
-| Submit jobs from a browser page as this provider | The operator who runs the page | `fabric open` | Anyone on this machine who has the printed URL |
 
 - Send invite files privately, with mode `0600`.
 - Prefer `--allow ID` over `--allow-all-members`, and `--mode ro` unless a guest must write.
@@ -83,6 +81,6 @@ Fabric grants each kind of access separately. None of these guides runs `fabric`
 
 ## Clean up
 
-- Press Ctrl-C in each terminal that runs `fabric up`, `fabric join`, `fabric share` or `fabric open`.
+- Press Ctrl-C in each terminal that runs `fabric up`, `fabric join` or `fabric share`.
 - Providers reclaim idle cached images on their own, and `FABRIC_HOME/work-disks` empties itself as guests end. Keep `FABRIC_HOME` itself. It holds the machine's identity and enrollment.
 - Each command removes its own directory under `FABRIC_HOME/staging` when it ends. A killed command leaves its directory. Delete it once nothing from that command is still running.

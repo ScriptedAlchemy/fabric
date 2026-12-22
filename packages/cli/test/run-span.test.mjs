@@ -3,49 +3,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { digest, nativeBackend, offer, providerCapabilities } from "../../contract/test/fixtures.ts";
 import { distributedMembers, spanGuest, spanMissingCommand } from "../src/fleet.ts";
-import { parseRunArgs, vitestHistory } from "../src/run.ts";
+import { parseRunArgs } from "../src/run.ts";
 import { openFleetSpan } from "../src/span.ts";
 import { UsageError } from "../src/usage.ts";
-
-test("--span runs bare pnpm test across the fleet with the current project", () => {
-  const live = parseRunArgs(["--span", "--", "pnpm", "test"]);
-  assert.equal(live.project, ".");
-  assert.equal(live.preset, "fleet");
-  assert.equal(live.distributed, true);
-  assert.equal(live.span, true);
-  assert.equal(live.target, undefined);
-  assert.deepEqual(live.request.command, ["pnpm", "test"]);
-  assert.equal(parseRunArgs(["--span", "corepack", "pnpm", "test"]).project, ".");
-  assert.equal(parseRunArgs(["--span", "--project", "app", "--", "pnpm", "test"]).project, "app");
-
-  const prepared = parseRunArgs(["--span", "--no-project", "--root", "td.tar", "--cwd", "/td/dashboard", "--memory-mib", "16384", "--", "pnpm", "test"]);
-  assert.equal(prepared.project, undefined);
-  assert.equal(prepared.request.root, "td.tar");
-  assert.equal(prepared.request.cwd, "/td/dashboard");
-  assert.equal(prepared.request.size.memoryMiB, 16384);
-});
-
-test("--span refuses other commands, input, mounts, control overrides and other placements", () => {
-  for (const args of [
-    ["--span", "--", "pnpm", "test", "--watch"], ["--span", "--", "npm", "test"], ["--span", "--", "pnpm", "run", "test"],
-    ["--span", "--stdin", "--", "pnpm", "test"], ["--span", "--mount", "data:/data", "--", "pnpm", "test"],
-    ["--span", "--env", "VITEST_POOL=forks", "--", "pnpm", "test"], ["--span", "--env", "FABRIC_SPAN=local", "--", "pnpm", "test"],
-    ...["NODE_OPTIONS", "CI", "TMPDIR"].map(key => ["--span", "--env", key + "=x", "pnpm", "test"]),
-    ["--span", "--no-project", "--", "pnpm", "test"],
-    ["--span", "--distributed", "--", "pnpm", "test"], ["--span", "--on", "a", "--", "pnpm", "test"],
-  ]) assert.throws(() => parseRunArgs(args), UsageError, args.join(" "));
-  assert.deepEqual(parseRunArgs(["--span", "--env", "DATABASE_URL=x", "--", "pnpm", "test"]).request.env, { DATABASE_URL: "x" });
-});
 
 test("other run commands keep their placement", () => {
   assert.throws(() => parseRunArgs(["--", "pnpm", "test"]), UsageError);
   const distributed = parseRunArgs(["--distributed", "--project", ".", "--", "pnpm", "test", "--watch"]);
   assert.equal(distributed.distributed, true);
-  assert.equal(distributed.span, false);
-  assert.equal(parseRunArgs(["--no-project", "true"]).span, false);
 });
 
-test("--span keeps only ready native members with room, including a too-small Mac at 16384 MiB", () => {
+test("--distributed keeps only ready native members with room, including a too-small Mac at 16384 MiB", () => {
   const member = (name, memory, platform = "linux-arm64") => {
     const id = "SHA256:" + name[0].repeat(64);
     return { state: "ready", capabilities: { ...providerCapabilities, name, id, platform, backends: [...providerCapabilities.backends, nativeBackend],
@@ -58,20 +26,8 @@ test("--span keeps only ready native members with room, including a too-small Ma
   const wasm = member("wasm", 65536);
   wasm.capabilities.backends = providerCapabilities.backends;
   const size = { cpus: 4, memoryMiB: 16384 };
-  assert.deepEqual(distributedMembers([mac, gb10b, wasm, gb10a], size, "native-vm", undefined, "--span").map(view => view.capabilities.name), ["gb10-a", "gb10-b"]);
-  assert.throws(() => distributedMembers([mac, gb10a], size, "native-vm", undefined, "--span"), /1 of 2 qualify; mac cannot admit it now/);
-});
-
-test("--span discards stale timings after a failed matching workload", () => {
-  const timings = files => files.map(file => ({ file, ms: 10 }));
-  const job = (workload, state, finished, files) => ({ id: String(finished), workload, state, started: 0, finished, program: "pnpm",
-    placement: "a", reason: "", ...(files && { vitest: { timings: timings(files), passed: 1, skipped: 0, digest: "d" } }) });
-  const jobs = [job("w", "failed", 40, ["fail.test.ts"]), job("other", "succeeded", 30, ["other.test.ts"]),
-    job("w", "succeeded", 20, ["new.test.ts"]), job("w", "succeeded", 10, ["old.test.ts"])];
-  assert.deepEqual(vitestHistory(jobs, "w"), []);
-  assert.deepEqual(vitestHistory(jobs.slice(1), "w"), timings(["new.test.ts"]));
-  assert.deepEqual(vitestHistory([job("w", "succeeded", 50), ...jobs], "w"), []);
-  assert.deepEqual(vitestHistory(jobs, "none"), []);
+  assert.deepEqual(distributedMembers([mac, gb10b, wasm, gb10a], size, "native-vm").map(view => view.capabilities.name), ["gb10-a", "gb10-b"]);
+  assert.throws(() => distributedMembers([mac, gb10a], size, "native-vm"), /1 of 2 qualify; mac cannot admit it now/);
 });
 
 test("distributed roots skip busy, short and unstaged members before exporting the project", () => {
@@ -102,10 +58,10 @@ test("stock native Span needs no root store and image selection excludes incompa
   });
   const a = native("alpha"), b = native("beta");
   assert.deepEqual(distributedMembers([a, b], {}, "native-vm"), [a, b]);
-  assert.throws(() => distributedMembers([a], {}, "native-vm", undefined, "--span"), /--span needs two ready native providers/);
+  assert.throws(() => distributedMembers([a], {}, "native-vm"), /--distributed needs two ready providers/);
   const x86 = native("other", "amd64");
   for (const member of [a, b, x86]) member.offer.roots = { cached: [], stagingBytes: 6144 };
-  assert.deepEqual(distributedMembers([x86, b, a], {}, "native-vm", undefined, "--span", true), [a, b]);
+  assert.deepEqual(distributedMembers([x86, b, a], {}, "native-vm", undefined, true), [a, b]);
   assert.equal(spanGuest({ command: ["true"], root: "dev.tar", size: {} }, [a, b]).size.memoryMiB, undefined);
 });
 

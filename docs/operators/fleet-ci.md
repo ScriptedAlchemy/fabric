@@ -17,13 +17,14 @@ The [workflow](../../.github/workflows/unkernel.yml) sends every job to a Fabric
 | ARM64 smoke, and the Span and Bazel race tests | `fabric-live-arm64` |
 | Linux helpers | `fabric-live-arm64` |
 | The `arm64` and `arm64-64k` guest images, in one job | `fabric-live-arm64` |
-| Wasm kernel, and the `x86_64` guest image | `fabric-live-x64` |
+| Stored Wasm kernels, and the `x86_64` guest image | `fabric-live-x64` |
+| Wasm kernels built from source | `fabric-live-arm64` |
 | Signed preview on `main` | `fabric-live-x64` |
 | macOS helper | `fabric-macos-arm64`, or `fabric-macos-arm64-main` for `main` |
 
 A guest image without a cached result is built in its job. A job has no Docker, so [`buildah`](../../native/vm-image/container-build.sh) builds the same recipes there. `buildah` calls `newuidmap` first, which a job may not use, and logs that it falls back to a single mapping. That is expected.
 
-The Wasm kernel cannot be built in a job yet. The `kernel` job uses the pair in `.github/kernel` while its sources match, or a cached pair. A pull request that changes the sources must also bring the new pair, built on a machine with Docker.
+The `kernel` job only restores the Wasm kernels. When neither `.github/kernel` nor the cache holds the pair for their sources, the `kernel-build` job builds them the same way. That takes about 15 minutes on ARM64, most of it for LLVM's linker. On x64 it does not finish within a job's 35 minutes.
 
 A pull request from a fork starts no job, because its code must not run on these machines.
 

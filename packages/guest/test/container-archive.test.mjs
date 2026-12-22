@@ -150,7 +150,8 @@ async function archiveOwner(t, cacheDir, source, revision, mode) {
     import { prepareContainerArchive } from ${JSON.stringify(module.href)};
     import { readFile, writeFile } from "node:fs/promises";
     const [cacheDir, source, identity, mode] = process.argv.slice(1);
-    const hold = path => { process.send(path); return new Promise(() => process.on("message", () => {})); };
+    // The listener keeps the promise reachable. Otherwise garbage collection closes the staged file and ends this process.
+    const hold = path => { process.send(path); return new Promise(release => process.on("message", release)); };
     const lease = await prepareContainerArchive(identity, "linux/arm64", identity, async path => {
       await writeFile(path, await readFile(source));
       if (mode === "partial") await hold(path);
