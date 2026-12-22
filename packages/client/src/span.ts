@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { parseSpanControl, SpanFrameReader, spanDataBytes, spanFrameParts, spanWindowBytes } from "@fabric/contract/span";
+import { parseSpanControl, SpanFrameReader, spanDataBytes, spanFrameParts, spanWindowBytes, spanWire } from "@fabric/contract/span";
 import type { SpanFrame, SpanHello, SpanJob, SpanSpawn, SpanStatus } from "@fabric/contract/span";
 import { parseJobId } from "@fabric/contract";
 import type { GuestReceipt, ProviderId } from "@fabric/contract";
@@ -189,6 +189,8 @@ export interface SpanMember extends Omit<SpanHello, "t"> {
 export type SpanCommand = Pick<SpanSpawn, "path" | "argv" | "env" | "cwd">;
 
 export interface SpanRunIo {
+  /** An owned sidecar can run alongside the serial command queue. */
+  background?: boolean;
   onDispatch?: () => void;
   /**
    * Kills the command: SIGKILL to the root's process group in the origin, whose stubs then end the processes they
@@ -263,7 +265,7 @@ export function startSpan(options: SpanOptions): Span {
   let failure: Promise<SpanStatus> | undefined;
   let draining: Promise<void> | undefined;
   let closing = false;
-  let active: Root | undefined;
+  const active = new Map<string, Root>();
   let turn = Promise.resolve();
   /** Spawn frames received from the origin. The origin numbers its spawns by the order it sends them, and so does this. */
   let routed = 0;
@@ -568,7 +570,7 @@ export function startSpan(options: SpanOptions): Span {
       if (!rootOwner) throw new Error(`spawn names unknown command ${frame.root}`);
       // A background exec can arrive while a different command runs. Keep its real owner,
       // but never retain that command's callbacks or change its returned records after settlement.
-      const owner = active?.id === frame.root ? active : undefined;
+      const owner = frame.root === undefined ? undefined : active.get(frame.root);
       if (rootOwner.killed) {
         relay(origin, { t: "exit", id: frame.id, signal: 9, lost: true });
         return;
@@ -658,7 +660,7 @@ export function startSpan(options: SpanOptions): Span {
       const submittedAt = now();
       const binary = agent(member.provider);
       const result = await submit(member.provider, {
-        signal, agent: binary, span: { jobs: roster, agentBytes: binary.byteLength },
+        signal, agent: binary, span: { jobs: roster, agentBytes: binary.byteLength, ...(roster.length > 1 && { wire: spanWire }) },
         stagingRoot() { delete member.prepared; member.rootStagingMs ??= now() - submittedAt; },
         prepared() { member.prepared = true; },
         admitted() { member.admissionMs = now() - submittedAt; },
@@ -733,9 +735,9 @@ export function startSpan(options: SpanOptions): Span {
       output: { 1: Promise.resolve(), 2: Promise.resolve() }, records: [], exit: Promise.withResolvers<SpanStatus>(),
       running: new Set(), usedMembers: new Set(), stopped: Promise.withResolvers<void>(), quiet: Promise.withResolvers<void>() };
     pending.add(root);
-    const previous = turn;
-    const done = Promise.withResolvers<void>();
-    turn = done.promise;
+    const previous = io.background ? Promise.resolve() : turn;
+    const done = io.background ? undefined : Promise.withResolvers<void>();
+    if (done) turn = done.promise;
     let unlisten: (() => void) | undefined;
     const abort = () => kill(root, io.signal!.reason);
     try {
@@ -754,7 +756,7 @@ export function startSpan(options: SpanOptions): Span {
       await startup(waiting);
       if (phase !== "running") return { exit: await failure!, records: [] };
       io.onDispatch?.();
-      active = root;
+      active.set(root.id, root);
       const started = start(spawn, origin, root);
       io.signal?.addEventListener("abort", abort, { once: true });
       if (io.signal?.aborted) abort();
@@ -815,9 +817,9 @@ export function startSpan(options: SpanOptions): Span {
         pending.delete(root);
         // The result is what the command had when it settled. A process it left running reports only to the span.
         for (const id of root.running) delete processes.get(id)!.root;
-        if (active === root) active = undefined;
+        active.delete(root.id);
         // A command aborted while queued hands on its turn only when the command before it has ended.
-        void previous.then(done.resolve);
+        if (done) void previous.then(done.resolve);
         if (closing && !pending.size) drain();
       }
     }

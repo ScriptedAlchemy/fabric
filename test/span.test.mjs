@@ -22,7 +22,8 @@ const built = unixSocketUnavailable || needsFederationBuild;
 const kvm = process.platform === "linux" && process.arch === "arm64" && !await kvmUnavailable();
 const apple = process.platform === "darwin" && process.arch === "arm64";
 const providerFloor = process.env.FABRIC_HOST_MEMORY_FLOOR_MIB;
-const native = kvm || apple ? await checkNative() : undefined;
+// An x86-64 KVM host runs the native cases when it has a guest image.
+const native = kvm || apple || process.platform === "linux" && process.arch === "x64" ? await checkNative() : undefined;
 const runNative = kvm || native?.available;
 
 // The origin looks up and reads two names, a process on the other member writes them, and the origin reads them back at once.
@@ -49,7 +50,9 @@ exit 19`;
 for (const backend of ["wasm", "native-vm"]) {
   const skip = built || backend === "native-vm" && !runNative && (apple ? "needs Apple Virtualization" : "needs KVM");
   test(`fabric span uses real ${backend} guests, a shared export and a streamed root command`, { skip }, async t => {
-    if (backend === "native-vm") assert.ok(native?.available && native.hypervisor === (kvm ? "kvm" : "vz"), native?.reason);
+    if (backend === "native-vm") assert.ok(native?.available && native.hypervisor === (apple ? "vz" : "kvm"), native?.reason);
+    // Wasm guests run the ARM64 ABI on every host.
+    const guestArch = backend === "native-vm" && process.arch === "x64" ? "amd64" : "arm64";
     await using fleet = await startLoopbackFleet(t.signal, providerFloor ? ["--memory-floor-mib", providerFloor] : []);
     await fleet.join("fleet-2");
     const root = join(fleet.directory, "shared");
@@ -185,7 +188,7 @@ for (const backend of ["wasm", "native-vm"]) {
       if (backend === "native-vm") await t.test("Unix sockets live on the native member's private work disk",
         { skip: spanBuildUnavailable() ?? false }, async () => {
         const proof = "/work/span-proof";
-        await copyFile(buildSpanProof(join(fleet.directory, "proof-tools")), join(root, "span-proof"));
+        await copyFile(buildSpanProof(join(fleet.directory, "proof-tools"), guestArch), join(root, "span-proof"));
         await chmod(join(root, "span-proof"), 0o755);
         await writeFile(join(root, "local-disk.sh"), `set -e
 test "$(stat -c %a /span-local)" = 1777
@@ -219,7 +222,7 @@ FABRIC_SPAN=remote /bin/sh -ec 'test -f origin; echo cwd-local'
   ${proof} listen-unix /span-local/unprivileged &&
   echo non-root'`;
         const { stdout, stderr } = await fleet.run(["span", "--provider", "fleet-1", "--provider", "fleet-2",
-          "--origin", "fleet-1", "--cpus", "1", "--memory-mib", "256", "--mount", "span-proof:/work",
+          "--origin", "fleet-1", "--backend", backend, "--cpus", "1", "--memory-mib", "256", "--mount", "span-proof:/work",
           "--record", records, "--cwd", "//span-local", "--env", "FABRIC_SPAN=local", "--", "/bin/sh", "-ec", command]);
         assert.equal(stdout, "origin\npeer\norigin\nenv-local\nbody-local\nexec-local\ncwd-local\nnon-root\n", stderr);
         const placed = (await readFile(records, "utf8")).trim().split("\n").map(line => JSON.parse(line));
@@ -231,7 +234,7 @@ FABRIC_SPAN=remote /bin/sh -ec 'test -f origin; echo cwd-local'
 
       await t.test("one span member at a time maps a shared file writable", { skip: spanBuildUnavailable() ?? false }, async () => {
         await mkdir(join(root, ".tools"));
-        await copyFile(buildMapwrite(join(fleet.directory, "tools")), join(root, ".tools/mapwrite"));
+        await copyFile(buildMapwrite(join(fleet.directory, "tools"), guestArch), join(root, ".tools/mapwrite"));
         await chmod(join(root, ".tools/mapwrite"), 0o755);
         const records = join(fleet.directory, "mapping.jsonl");
         const script = `m=/work/.tools/mapwrite; h=$(awk -F: '$3 == 0 { print $6; exit }' /etc/passwd)

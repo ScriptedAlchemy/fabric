@@ -25,7 +25,7 @@ A command that needs macOS tools can [call a host function](host-calls.md) throu
 
 ## Open a span
 
-Run `fabric span` on a machine that runs a provider. Without `--provider`, the span takes every ready provider by default. With `--max-resources` it takes only providers that can admit a native ARM64 Span guest now. The first by name is the origin. Each other provider must be able to connect to the origin’s provider over TLS. If a link cannot open, the span fails before your command starts. Losing a link during a command stops the span. Fabric never replays a process whose start is uncertain.
+Run `fabric span` on a machine that runs a provider. Without `--provider`, the span takes every ready provider by default. With `--max-resources` it takes only providers that can admit a native Span guest now. Every member of a span runs one instruction set. Pass `--platform linux/amd64` with `--image` or `--root` to run it on x86-64 providers. Without `--platform`, a fleet with both kinds uses its ARM64 providers. The first by name is the origin. Each other provider must be able to connect to the origin’s provider over TLS. If a link cannot open, the span fails before your command starts. Losing a link during a command stops the span. Fabric never replays a process whose start is uncertain.
 
 ```sh
 fabric span --cpus 20 --memory-mib 16384 -- nproc
@@ -54,7 +54,7 @@ On two 20-core ARM64 hosts, this took 1.7 seconds from command to exit. A [span 
 | `--report-fd FD` | Writes the warnings, the JSON receipt and the exit line to an open descriptor of 3 or higher |
 | `--record-fd FD` | Writes two JSON lines for programs. The first registers the job ID. The second gives its outcome. |
 
-Use `--max-resources` with `--backend native-vm`, `--image` or `--root` in place of `--cpus` and `--memory-mib`. Each guest gets the free cores up to its provider's per-guest CPU limit. Its RAM is the smallest of the available host headroom, remaining guest RAM budget and per-guest RAM limit. Every selected provider must have an offer large enough to boot a native Span guest. After all members finish preparing their roots and mounts, Fabric refreshes the same providers’ offers together. It can reduce each guest’s CPU count and RAM to fit the new offer, up to the size selected initially. If any member can no longer fit, the Span fails before dispatch. If a provider refuses a guest after that check in a multi-member Span, Fabric cancels the other guests and reports the refusal. The command starts only after every member is ready.
+Use `--max-resources` with `--backend native-vm`, `--image` or `--root` in place of `--cpus` and `--memory-mib`. Each guest gets the free cores up to its provider's per-guest CPU limit. Its RAM is the smallest of the available host headroom, remaining guest RAM budget and per-guest RAM limit. Every selected provider must have an offer large enough to boot a native Span guest. After all members finish preparing their roots and mounts, Fabric refreshes the same providers’ offers together. It can reduce each guest’s CPU count and RAM to fit the new offer, up to the size selected initially. If any member can no longer fit, the Span fails before dispatch. In a multi-member Span, a confirmed busy refusal can get up to three immediate retries on the same provider within the admission deadline. Each retry needs a fresh offer that fits a smaller guest. A remaining refusal ends startup and cancels the other members. The command starts only after every member is ready.
 
 The dashboard and `fabric ps` list the command on the machine that started it. Open the job or run `fabric explain JOB` to see which members ran processes. The submitting machine retains the same bounded output as `fabric run`. Use `fabric logs JOB` to read it.
 
@@ -79,24 +79,32 @@ total vCPUs 40
 
 `processes` counts the command itself on the origin, and the processes that ran there on every other guest.
 
+## Matching versions
+
+Every machine in a Span with more than one member must run a Fabric version with the same stream format. A machine with another format is refused before its guest starts, and Span names it. Update the providers and the client to one version. A Span on one machine has no such requirement.
+
 ## Where a process runs
 
-Span decides when a process calls `exec`. A process stays in the guest where it started, with all its threads and the children that share its pipes.
+Span decides when a process calls `exec`. A placed process and its threads execute in one guest. The parent waits and signals through a stub with the original child PID.
 
 Span applies the first row that matches:
 
 | The exec | Runs |
 | --- | --- |
-| Inherits a descriptor above 2 that lacks close-on-exec, or has a stdin that is not `/dev/null` or a pipe already at end of file | In the guest of its parent |
+| Runs in its own mount, PID, network or other Linux namespace, for example under `unshare` | In the guest of its parent, even with `FABRIC_SPAN=remote`. A `FABRIC_SPAN_TARGET` naming another member is refused |
+| Inherits a descriptor above 2 that lacks close-on-exec, or has a stdin other than `/dev/null`, a pipe at EOF, or an anonymous subprocess socketpair | In the guest of its parent |
 | Names `/dev/shm` in its path, arguments, environment or working directory | In the guest of its parent |
 | Runs a native member’s `/span-local` executable, even through a symlink, or names that directory in its path, arguments, environment or working directory | In the guest of its parent |
+| Uses a named or otherwise unrepresentable socket for output or inherits a Node IPC channel | In the guest of its parent |
 | Has `FABRIC_SPAN=local` in its environment | In the guest of its parent |
 | Has `FABRIC_SPAN=remote` in its environment | In another guest |
 | Writes to a pipe its parent made | In the guest of its parent |
 | Starts while the origin has a free vCPU | On the origin |
 | Starts while the origin is full and another guest has room | In the other guest, when the expected CPU time exceeds the cost of starting it there |
 
-The first row keeps a build tool's workers together. Cargo passes each `rustc` a jobserver descriptor, and a Node test runner passes each forked worker an IPC channel, so those children run beside their parent. Span cannot move them, and it still counts them: the origin counts the runnable tasks its guest kernel shows, so it sees `rustc` workers and test-runner workers it does not track. Two heavy commands that start in the same millisecond have not loaded the origin yet, and both stay there unless you declare them.
+Node's ordinary `child_process.spawn()` pipes use anonymous socketpairs on Linux. Span relays stdin toward the child and stdout and stderr toward the parent, with independent credit and EOF on each stream. Stdin goes one way: a child running on another member that writes to its stdin socket gets `EPIPE`. Set `FABRIC_SPAN=local` on a command that replies on its stdin. While Span measures an unknown command, other subprocesses in the same command family can use idle peer CPUs. The parent receives the exit code or signal and can cancel a detached process group while sibling checks continue. Span forwards supported signals from the stub to the remote process group, including a signal addressed to the stub PID.
+
+Node's `fork()` IPC channel and Cargo's jobserver descriptors keep those children beside their parent. Span includes those workers when it reads the origin kernel's runnable task count. The original parent and PID are visible to the caller through the stub. The remote program sees the executing guest's physical PID and ancestry through procfs. The stub reports status once the output descriptors finish, including when a descendant holds them open.
 
 Three environment variables change placement:
 
@@ -137,6 +145,24 @@ Span shares the mounted exports and supplies each member with private directorie
 - Open files on shared exports use the exporting provider's soft file descriptor limit, with 64 descriptors reserved for other operations. An open beyond the budget returns `EMFILE`.
 - Ordinary reads and writes on a live export reach its owner. Keep file-heavy work near the files. Guests can cache mapped pages and read-only snapshots. A member on TLS also remembers directories and missing names for up to a second. Another member's change shows at once. A change made directly on the owner's host can take that second to show.
 - `--ttl` on `fabric share` sets how long a guest has to bind its mount after the grant is issued. The default is 10 minutes. Once mounted, the directory stays available until the member job ends, the export is withdrawn, or the mount loses its membership lease or peer session.
+
+### Put shared files on a data volume
+
+The machine that opens the span holds `/tmp`, `/var/tmp`, the home directory and an SDK session's workspace under `FABRIC_HOME/staging/span`. To keep them on another local disk, link `FABRIC_HOME/span-scratch` to a private directory there:
+
+```sh
+mkdir -p -m 700 /Volumes/data/fabric/span-scratch
+ln -s /Volumes/data/fabric/span-scratch ~/.fabric/span-scratch
+```
+
+- New spans use the link at once. The provider needs no restart, and spans that are already open stay where they started.
+- `fabric clean` and the automatic sweep check both locations for scratch whose owner died.
+- The directory must belong to you and be writable only by you. On Linux it must be on a [verified disk](reference.md#work-disks).
+- If the link points at a directory that is missing, such as an unmounted volume, new spans fail and name the link. They do not fall back to the home's disk.
+- A closing span releases its original directory even if the link now points elsewhere. If its volume is unavailable, Fabric can withdraw the export and reports that it could not remove the directory. Run `fabric clean` with the original volume mounted and linked to reclaim abandoned scratch.
+- `fabric storage` lists the linked directory and its size. The other parts of `FABRIC_HOME/staging` stay in the home.
+
+This moves files. It does not shorten the network round trip a remote member pays for each small write.
 
 ## A shell in a span
 
@@ -206,7 +232,7 @@ The program had to call the migration library, so an unmodified compiler or Node
 | Check | How |
 | --- | --- |
 | Both machines have the same Fabric build | [Build from source](reference.md#build-from-source) |
-| Both machines have the native VM image, unless you pin `--backend wasm` | `scripts/build-native-vm-image.sh arm64` |
+| Both machines have the native VM image, unless you pin `--backend wasm` | `scripts/build-native-vm-image.sh arm64`, or `x86_64` on x86-64 |
 | Both providers are running | `fabric up` on the first and `fabric join` on the second. [Providers](operators/providers.md) |
 | You run `fabric span` beside a provider | Use the same user and `FABRIC_HOME` as that provider |
 

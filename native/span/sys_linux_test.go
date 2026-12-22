@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 	"syscall"
@@ -161,6 +163,46 @@ func TestPlacedInputRejectsNullDescriptorsWithDifferentSemantics(t *testing.T) {
 	}
 }
 
+func TestForeignNamespaceNamesWhatACallerDoesNotShare(t *testing.T) {
+	const newTime = 0x80
+	for _, c := range []struct {
+		want            string
+		clone, unshared uintptr
+	}{
+		{want: ""},
+		{want: "mnt", clone: syscall.CLONE_NEWNS},
+		{want: "pid", clone: syscall.CLONE_NEWPID},
+		{want: "pid_for_children", unshared: syscall.CLONE_NEWPID},
+		{want: "net", clone: syscall.CLONE_NEWNET},
+		{want: "ipc", clone: syscall.CLONE_NEWIPC},
+		{want: "uts", clone: syscall.CLONE_NEWUTS},
+		{want: "cgroup", clone: syscall.CLONE_NEWCGROUP},
+		{want: "time", unshared: newTime},
+		{want: "user", clone: syscall.CLONE_NEWUSER},
+	} {
+		t.Run("caller:"+c.want, func(t *testing.T) {
+			attr := &syscall.SysProcAttr{Cloneflags: c.clone, Unshareflags: c.unshared}
+			if c.want != "" && os.Geteuid() != 0 {
+				// The user namespace gives an unprivileged test the right to make the others. It is compared last.
+				attr.Cloneflags |= syscall.CLONE_NEWUSER
+			}
+			child := exec.Command("sleep", "60")
+			child.SysProcAttr = attr
+			if err := child.Start(); err != nil {
+				t.Skipf("this host refuses the namespace: %v", err)
+			}
+			defer child.Wait()
+			defer child.Process.Kill()
+			if got := foreignNamespace(child.Process.Pid); got != c.want {
+				t.Fatalf("foreignNamespace = %q, want %q", got, c.want)
+			}
+		})
+	}
+	if foreignNamespace(1<<30) == "" {
+		t.Fatal("a task that does not exist shares every namespace")
+	}
+}
+
 func TestDrainedPipeIsAnEmptyPipeWithoutWriters(t *testing.T) {
 	self := syscall.Gettid()
 	probe, err := pidfdOpen(self, pidfdThread)
@@ -225,5 +267,92 @@ func TestMentionsDevShmLooksAtPathArgvAndEnvironment(t *testing.T) {
 		if got := mentionsPath("/dev/shm", c.cwd, c.file, c.argv, c.env); got != c.mentioned {
 			t.Errorf("mentionsPath(/dev/shm, %q, %q, %q, %q) = %v", c.cwd, c.file, c.argv, c.env, got)
 		}
+	}
+}
+
+// socketStdinChild marks its inherited stdin close-on-exec when asked, waits for the test to inspect it, then execs a
+// program that reports whether fd 0 is open.
+func socketStdinChild(mode string) int {
+	if mode == "close-on-exec" {
+		syscall.CloseOnExec(0)
+	}
+	fmt.Println("ready")
+	if _, err := os.NewFile(3, "go").Read(make([]byte, 1)); err != nil {
+		return 1
+	}
+	fmt.Fprintln(os.Stderr, syscall.Exec("/bin/sh", []string{"sh", "-c",
+		"if [ -e /proc/$$/fd/0 ]; then echo open; else echo closed; fi"}, nil))
+	return 1
+}
+
+func TestCloseOnExecSocketStdinStaysLocal(t *testing.T) {
+	for _, tc := range []struct {
+		mode    string
+		sockets int
+		after   string
+	}{{"inherited", 1, "open"}, {"close-on-exec", 0, "closed"}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ours, theirs := os.NewFile(uintptr(pair[0]), "parent"), os.NewFile(uintptr(pair[1]), "stdin")
+			defer ours.Close()
+			resume, proceed, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer proceed.Close()
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "__socket-stdin", tc.mode)
+			cmd.Stdin, cmd.Stderr, cmd.ExtraFiles = theirs, os.Stderr, []*os.File{resume}
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			theirs.Close()
+			resume.Close()
+			lines := bufio.NewReader(stdout)
+			if line, err := lines.ReadString('\n'); err != nil || line != "ready\n" {
+				t.Fatalf("child was not ready: %q, %v", line, err)
+			}
+			pid := cmd.Process.Pid
+			target, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/0", pid))
+			if err != nil || !strings.HasPrefix(target, "socket:") {
+				t.Fatalf("child stdin is %q, %v", target, err)
+			}
+			probe, err := pidfdOpen(pid, pidfdThread)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dup, _, denied := syscall.Syscall(sysPidfdGetfd, uintptr(probe), 0, 0)
+			syscall.Close(probe)
+			if denied == 0 {
+				syscall.Close(int(dup))
+				if got := relayableSocketStdio(pid, [3]string{target}); got != tc.sockets {
+					t.Errorf("relayable sockets = %b, want %b", got, tc.sockets)
+				}
+			}
+			if mode := placedStdin(pid); mode != "" {
+				t.Errorf("a socket has stdin mode %q without a relay", mode)
+			}
+			if _, err := proceed.Write([]byte{1}); err != nil {
+				t.Fatal(err)
+			}
+			if line, err := lines.ReadString('\n'); err != nil || line != tc.after+"\n" {
+				t.Errorf("fd 0 after exec is %q, %v; want %s", line, err, tc.after)
+			}
+			if err := cmd.Wait(); err != nil {
+				t.Error(err)
+			}
+			if denied == syscall.EPERM {
+				t.Skip("pidfd_getfd is not permitted here, as under Docker's default seccomp profile")
+			}
+			if denied != 0 {
+				t.Fatal(denied)
+			}
+		})
 	}
 }

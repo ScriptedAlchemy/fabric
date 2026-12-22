@@ -7,7 +7,7 @@ import type { CachedImage } from "@fabric/guest/root-image";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { environmentName, readRecord } from "./environment-store.ts";
 import { UsageError } from "./usage.ts";
-import { cleanSpanScratch } from "./span-scratch.ts";
+import { cleanSpanScratch, spanScratchPath } from "./span-scratch.ts";
 
 const MiB = 1024 ** 2;
 const day = 86_400_000;
@@ -232,7 +232,9 @@ export async function storageOverview(home = fabricHome()) {
   // Attribute hard links to the cache before counting other categories.
   const priority = (name: string) => Number(name !== "roots" && name !== "image-archives");
   for (const name of names.sort((a, b) => priority(a) - priority(b) || a.localeCompare(b))) {
-    const path = join(resolvedHome, name);
+    const located = join(resolvedHome, name);
+    // Span scratch can link to a data volume. Report what it holds there.
+    const path = located === spanScratchPath(resolvedHome) ? await realpath(located).catch(() => located) : located;
     if (name === "environments") {
       const inventory = await environmentInventory(path, seen, unreadable);
       if (!inventory) {
@@ -254,6 +256,7 @@ export async function storageOverview(home = fabricHome()) {
     if (!bytes && !incomplete) continue;
     const owner = name === "roots" || name === "image-archives" ? "image cache" :
       name === "work-disks" ? "guest work disks" :
+      name === "span-scratch" ? "Span scratch" :
       name === "fleet-roots" ? "provider" :
       /^jobs\.sqlite(?:-wal|-shm)?$/.test(name) ? "history" : "protected";
     // Everything outside verified idle entries stays protected, even when
