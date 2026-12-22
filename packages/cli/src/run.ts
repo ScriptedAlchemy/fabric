@@ -20,7 +20,7 @@ import type { selectSubmission } from "./fleet-selection.ts";
 import type { Job, JobContext } from "./jobs.ts";
 import { vitestCommand } from "./vitest-guest.ts";
 import type { Timing } from "./vitest-plan.ts";
-import type { GuestRequest } from "./local.ts";
+import type { Command, GuestRequest } from "./local.ts";
 import type { ProjectCopy } from "./project-copy.ts";
 import { parseMountArgument, processMountRefusal } from "./mount-argument.ts";
 import { checkInputs, parseInputs } from "./job-inputs.ts";
@@ -236,17 +236,25 @@ export function parseGuestArguments(flags: GuestFlags, preset: "local" | "portab
 /** The instruction set of this host, which is the only one its native VM runs. */
 export const hostArchitecture = guestArchitecture(process.arch);
 
+/** The request with an image's command, directory and environment where it names none. */
+export function withImageDefaults(requested: RequestedGuest, image?: { reference: string; command: Command | undefined; env: Record<string, string>; cwd: string | undefined }) {
+  const command = requested.command ?? image?.command;
+  if (!command) throw new UsageError(`Image ${image?.reference} has no default command. Pass a Linux command after --.`);
+  const request: GuestRequest = { ...requested, command };
+  if (image) {
+    if (!requested.cwd && image.cwd) request.cwd = image.cwd;
+    request.env = { ...image.env, ...requested.env };
+  }
+  return request;
+}
+
 /** Apply a Docker image's defaults, for the platform the guest will run, to the request. */
 export async function resolveGuestRequest(requested: RequestedGuest, source: { reference: string; platform: `linux/${string}` } | undefined,
   signal: AbortSignal) {
   const container = source === undefined ? undefined : await import("./container-image.ts");
   const image = container && await container.inspectContainerImage(source!.reference, source!.platform, signal);
-  const command = requested.command ?? image?.command;
-  if (!command) throw new UsageError(`Image ${source?.reference} has no default command. Pass a Linux command after --.`);
-  const request: GuestRequest = { ...requested, command };
+  const request = withImageDefaults(requested, image);
   if (image) {
-    if (!requested.cwd && image.cwd) request.cwd = image.cwd;
-    request.env = { ...image.env, ...requested.env };
     const user = await container!.imageUser(image, requested.user ?? image.user, signal);
     if (user !== undefined) request.user = user;
   }

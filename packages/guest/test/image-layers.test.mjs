@@ -1,0 +1,114 @@
+import "../../../test/private-home.mjs";
+import assert from "node:assert/strict";
+import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { gzipSync, zstdCompressSync } from "node:zlib";
+import { flattenLayers } from "@fabric/guest/image-layers";
+import { inspectRootArchive, RootArchiveError } from "@fabric/guest/root-image";
+import { sha256 } from "../../../test/stand-in-registry.mjs";
+import { tar } from "../../../test/root-tar.mjs";
+
+const compressors = { gzip: gzipSync, zstd: zstdCompressSync, none: bytes => bytes };
+
+async function flatten(t, layers, { compression = "gzip", maxBytes = 2 ** 30, workingDir, change = bytes => bytes } = {}) {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-layers-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const files = await Promise.all(layers.map(async (entries, index) => {
+    const bytes = Buffer.isBuffer(entries) ? entries : tar(entries), path = join(directory, String(index));
+    await writeFile(path, change(compressors[compression](bytes)));
+    return { path, compression, diffId: sha256(bytes) };
+  }));
+  const flat = await flattenLayers(files, { signal: t.signal, maxBytes, workingDir });
+  const output = join(directory, "flat.tar");
+  await using file = await open(output, "wx");
+  const root = await flat.write(file, t.signal);
+  const archive = await readFile(output);
+  assert.equal(archive.length, flat.archiveBytes, "the size is known before the archive is written");
+  assert.deepEqual(root, await inspectRootArchive(output, t.signal), "the root builder reads the same digest, size and entries");
+  return { archive, root, entries: list(archive) };
+}
+
+/** Path to [type, mode, owner, link target or contents], in archive order. */
+function list(archive) {
+  const entries = new Map();
+  const text = (at, length) => archive.toString("latin1", at, at + length).replace(/\0.*$/s, "");
+  let longName, longLink;
+  for (let at = 0; archive[at];) {
+    const type = text(at + 156, 1), size = Number.parseInt(text(at + 124, 12), 8);
+    const data = archive.toString("latin1", at + 512, at + 512 + size);
+    if (type === "L") longName = data.slice(0, -1);
+    else if (type === "K") longLink = data.slice(0, -1);
+    else {
+      const owner = `${Number.parseInt(text(at + 108, 8), 8)}:${Number.parseInt(text(at + 116, 8), 8)}`;
+      entries.set(longName ?? text(at, 100), [type, Number.parseInt(text(at + 100, 8), 8), owner, type === "0" ? data : longLink ?? text(at + 157, 100)]);
+      longName = longLink = undefined;
+    }
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  return entries;
+}
+
+test("layers merge as a container runtime merges them", async t => {
+  const { entries, archive, root } = await flatten(t, [
+    [
+      { path: "./", type: "dir" },
+      { path: "usr", type: "dir" }, { path: "usr/lib", type: "dir", mode: 0o700, uid: 7, gid: 8 }, { path: "lib", type: "symlink", mode: 0o777, target: "usr/lib" },
+      { path: "usr/lib/a", data: "old a" }, { path: "usr/lib/b", data: "b" },
+      { path: "gone", type: "dir" }, { path: "gone/deep", type: "dir" }, { path: "gone/deep/file", data: "x" },
+      { path: "opaque", type: "dir" }, { path: "opaque/lower", data: "lower" }, { path: "opaque/sub", type: "dir" }, { path: "opaque/sub/lower", data: "lower" },
+      { path: "first", data: "shared bytes" }, { path: "second", type: "link", target: "first" },
+      { path: "becomes-file", type: "dir" }, { path: "becomes-file/child", data: "x" }, { path: "becomes-dir", data: "x" },
+      { path: "null", type: "char", mode: 0o666, major: 1, minor: 3 },
+    ],
+    [
+      { path: "usr/lib", type: "dir", mode: 0o755, uid: 1, gid: 2 },
+      { path: "lib/a", data: "new a" },
+      { path: ".wh.gone" },
+      // A whiteout hides lower layers only, wherever it stands in its own layer.
+      { path: "opaque", type: "dir" }, { path: "opaque/sub", type: "dir" }, { path: "opaque/sub/upper", data: "upper" }, { path: "opaque/upper", data: "upper" }, { path: "opaque/.wh..wh..opq" },
+      { path: "first", data: "replaced" },
+      { path: "becomes-file", data: "file" }, { path: "becomes-dir", type: "dir" }, { path: "becomes-dir/child", data: "child" },
+    ],
+  ], { workingDir: "/srv/app" });
+  assert.deepEqual(Object.fromEntries(entries), {
+    "becomes-dir": ["5", 0o755, "0:0", ""], "becomes-dir/child": ["0", 0o644, "0:0", "child"],
+    "becomes-file": ["0", 0o644, "0:0", "file"],
+    first: ["0", 0o644, "0:0", "replaced"], second: ["0", 0o644, "0:0", "shared bytes"],
+    lib: ["2", 0o777, "0:0", "usr/lib"], null: ["3", 0o666, "0:0", ""],
+    opaque: ["5", 0o755, "0:0", ""], "opaque/sub": ["5", 0o755, "0:0", ""], "opaque/sub/upper": ["0", 0o644, "0:0", "upper"], "opaque/upper": ["0", 0o644, "0:0", "upper"],
+    srv: ["5", 0o755, "0:0", ""], "srv/app": ["5", 0o755, "0:0", ""],
+    usr: ["5", 0o755, "0:0", ""], "usr/lib": ["5", 0o755, "1:2", ""], "usr/lib/a": ["0", 0o644, "0:0", "new a"], "usr/lib/b": ["0", 0o644, "0:0", "b"],
+  });
+  assert.equal(root.sha256, sha256(archive));
+});
+
+test("hard links, long names and every compression survive, and the same layers give the same archive", async t => {
+  const long = `${"directory/".repeat(12)}file`;
+  const layer = [
+    { path: "kept", mode: 0o4755, uid: 3, gid: 4, data: "k".repeat(1000) }, { path: "again", type: "link", target: "kept" },
+    { path: long, data: "long" }, { path: "far", type: "symlink", mode: 0o777, target: "", pax: { linkpath: `/${long}` } }, { path: "empty" },
+  ];
+  const results = [];
+  for (const compression of ["gzip", "zstd", "none"]) results.push(await flatten(t, [layer], { compression }));
+  const [{ entries, archive }] = results;
+  assert.deepEqual(entries.get("again"), ["0", 0o4755, "3:4", "k".repeat(1000)]);
+  assert.deepEqual(entries.get("kept"), ["1", 0o4755, "3:4", "again"], "one name carries the bytes and the other links to it");
+  assert.deepEqual(entries.get(long), ["0", 0o644, "0:0", "long"]);
+  assert.deepEqual(entries.get("far"), ["2", 0o777, "0:0", `/${long}`]);
+  assert.deepEqual(entries.get("empty"), ["0", 0o644, "0:0", ""]);
+  for (const other of results) assert.deepEqual(other.archive, archive);
+});
+
+test("a damaged, unsafe or oversized layer is refused", async t => {
+  const file = [{ path: "file", data: "x".repeat(4096) }];
+  const refused = (layers, options, message) => assert.rejects(flatten(t, layers, options), error => error instanceof RootArchiveError && message.test(error.message));
+  await refused([file], { change: bytes => bytes.subarray(0, bytes.length - 12) }, /Image layer 1 cannot be unpacked/);
+  await refused([file], { change: () => gzipSync(tar([{ path: "other" }])) }, /does not match its digest/);
+  await refused([tar(file).subarray(0, 1024)], {}, /truncated/);
+  await refused([[{ path: "../escape" }]], {}, /unsafe entry name/);
+  await refused([[{ path: "link", type: "link", target: "missing" }]], {}, /not a file in it/);
+  await refused([[{ path: "loop", type: "symlink", target: "loop" }, { path: "loop/file" }]], {}, /loop of symbolic links/);
+  await refused([file], { maxBytes: 1024 }, /unpacks to more than the 1024 bytes/);
+});

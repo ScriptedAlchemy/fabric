@@ -8,7 +8,7 @@ import type { JobScope } from "@fabric/contract/membership";
 import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
 import { membershipResponse } from "./membership-service.ts";
-import { captureOutput, guestArchitecture, guestPlatform, guestRootBuilder, guestRootHeader, parseGuestRootJson, parseJobId,
+import { captureOutput, guestArchitecture, guestPlatform, guestRootBuilder, guestRootHeader, isImageRoot, parseJobRootJson, parseJobId,
   parseProviderId, parseReceipt, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
 import type { GuestJob, Job, JobTransfer, Mount, MountGrant } from "@fabric/contract";
 import { nativeVmMinimumMiB, wasmCpuStateLimit, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
@@ -20,6 +20,7 @@ import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as Cont
 import { RootArchiveError } from "@fabric/guest/root-image";
 import { directNetworkMountConflict, directNetworkResolverPath } from "@fabric/guest/native-job";
 import type { GuestRootImage, GuestRoots } from "./guest-roots.ts";
+import { ImageFetchError } from "./image-registry.ts";
 import { releaseWorkDisk, WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { GuestMemory } from "@fabric/guest/native-job";
 import type { WorkDisk } from "@fabric/guest/work-disk";
@@ -620,17 +621,19 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       throw failure(404, "NotFound", "This provider has no native-vm root storage");
     }
     const member = await membership.authorize(requestPeer(request), bearer(request), "guest-jobs");
-    const parsed = parseGuestRootJson(requestHeader(request.headers[guestRootHeader]) ?? "");
+    const parsed = parseJobRootJson(requestHeader(request.headers[guestRootHeader]) ?? "");
     if (!parsed.ok) throw bad(`${parsed.error.path}: ${parsed.error.message}`);
     const root = parsed.value;
-    const rdma = request.method === "POST" ? parseRootRdmaRequest(requestHeader(request.headers[rootRdmaHeader]) ?? "") : undefined;
+    const image = isImageRoot(root) ? root : undefined;
+    const rdma = request.method === "POST" && !image ? parseRootRdmaRequest(requestHeader(request.headers[rootRdmaHeader]) ?? "") : undefined;
     if (rdma && !rdma.ok) throw bad(`${rdma.error.path}: ${rdma.error.message}`);
-    if (!rdma && (request.headers.expect !== "100-continue" || request.headers["content-type"] !== "application/octet-stream" ||
+    if (image && request.method !== "POST") throw bad("A provider fetches an image itself. Name it with POST");
+    if (!rdma && !isImageRoot(root) && (request.headers.expect !== "100-continue" || request.headers["content-type"] !== "application/octet-stream" ||
         request.headers["content-length"] !== String(root.archiveBytes))) {
       throw bad("An archive upload needs Expect: 100-continue and its exact binary Content-Length");
     }
-    if (rdma && (request.headers["transfer-encoding"] || ![undefined, "0"].includes(request.headers["content-length"]))) {
-      throw bad("RDMA staging does not accept an HTTP body");
+    if (request.method === "POST" && (request.headers["transfer-encoding"] || ![undefined, "0"].includes(request.headers["content-length"]))) {
+      throw bad(`${image ? "Image" : "RDMA"} staging does not accept an HTTP body`);
     }
     if (roots.has(root.sha256)) {
       response.writeHead(204).end();
@@ -644,6 +647,12 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     const { signal } = controller;
     cancelOnDisconnect(response, controller);
     try {
+      if (isImageRoot(root)) {
+        const fetched = await roots.stageImage(root, id, member, signal);
+        if (typeof fetched === "string") throw failure(429, "RootStorageBusy", fetched);
+        membershipResponse(response, 200, fetched);
+        return;
+      }
       const prepared = rdma?.ok
         ? await roots.stageRdma(rdma.value, root, id, member, signal, liveMemory().headroomMiB, memoryFloorMiB, frame => {
           response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
@@ -665,6 +674,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         response.end(`${JSON.stringify({ status: "failed", reason: serialize(error).message })}\n`);
       } else {
         if (error instanceof RootArchiveError) throw bad(error.message);
+        if (error instanceof ImageFetchError) throw failure(502, "ImageFetchFailed", error.message);
         throw error;
       }
     } finally {

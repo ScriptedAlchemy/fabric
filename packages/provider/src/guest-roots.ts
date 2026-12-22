@@ -1,27 +1,34 @@
 import { randomBytes } from "node:crypto";
 import { lstatSync, renameSync, statfsSync, unlinkSync } from "node:fs";
-import { lstat, mkdir, open, readdir, realpath, rm, rmdir, stat } from "node:fs/promises";
+import { link, lstat, mkdir, open, readdir, realpath, rm, rmdir, stat } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { IncomingMessage } from "node:http";
-import { parseSha256 } from "@fabric/contract";
+import { guestArchitecture, parseSha256 } from "@fabric/contract";
 import { field } from "@fabric/contract/wire";
-import type { GuestReceipt, GuestRoot, GuestRootOffer, JobId, JobTransfer, ProviderId, RootRdmaFrame, RootRdmaRequest, Sha256 } from "@fabric/contract";
+import type { GuestImageFetch, GuestImageRoot, GuestReceipt, GuestRoot, GuestRootOffer, JobId, JobTransfer, ProviderId, RootRdmaFrame, RootRdmaRequest, Sha256 } from "@fabric/contract";
 import { buildFleetRoot, builderWorkDiskMiB, RootArchiveError, rootBuilderIdentity } from "@fabric/guest/root-image";
+import { flattenLayers } from "@fabric/guest/image-layers";
 import { requireDisk } from "@fabric/guest/disk-backing";
+import { tryRootBuildLock } from "@fabric/guest/root-build-lock";
 import { rootRdmaPinnedMiB, startRootRdma } from "@fabric/guest/rdma";
 import { defaultWorkDiskDirectory, diskFloorBytes, openWorkDisks, releaseWorkDisk, WorkDiskRefused } from "@fabric/guest/work-disk";
 import type { WorkDisk, WorkDisks } from "@fabric/guest/work-disk";
 import { socketTransferLink } from "@fabric/contract/membership-tls";
 import { sharesIpv4Subnet } from "@fabric/contract/transports";
 import type { RdmaHelper } from "@fabric/guest/rdma";
+import { openRegistryImage } from "./image-registry.ts";
+import type { RegistryLayer } from "./image-registry.ts";
 
 const MiB = 2 ** 20;
 const GiB = 2 ** 30;
 const stagingCap = 64 * GiB;
 const stagingOwnerMs = 5 * 60_000;
+/** The most layers one provider downloads at once. A home router fails under many new connections. */
+const layerDownloads = 3;
 
 export interface GuestRootImage {
   image: string;
@@ -45,10 +52,14 @@ interface RootEntry {
   ino: bigint;
   bytes: number;
   users: number;
-  built?: { job: JobId; member: ProviderId; ms: number; transfer: JobTransfer; reservedUntil: number };
+  /** The job it was staged for. `ms` is absent when another provider on this machine had built it. */
+  built?: { job: JobId; member: ProviderId; ms?: number; transfer?: JobTransfer; reservedUntil: number };
   used?: true;
 }
 interface UploadReservation { bytes: number; files: UploadFile[] }
+
+/** Staging does not fit now. The caller may try again. */
+class StagingRefused extends Error {}
 
 function otherProcessRuns(pid: number) {
   if (!pid || pid === process.pid) return false;
@@ -58,7 +69,7 @@ function otherProcessRuns(pid: number) {
 
 /** One enrolled provider owns this directory under its exclusively bound FABRIC_HOME, with the older builds it replaces. */
 export async function openGuestRoots(directory: string, native: Omit<Parameters<typeof buildFleetRoot>[4], "signal">,
-  { cap = stagingCap, floor = diskFloorBytes, rdma, log, workDisks, freeBytes, inUseElsewhere = () => false }: {
+  { cap = stagingCap, floor = diskFloorBytes, rdma, log, workDisks, freeBytes, inUseElsewhere = () => false, shared: sharedDirectory, registryFetch }: {
     cap?: number; floor?: number; rdma?: RdmaReceiver; log?: (message: string) => void;
     /** The filesystem's free bytes. */
     freeBytes?: () => number;
@@ -66,6 +77,9 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     workDisks?: Pick<WorkDisks, "allocate">;
     /** Whether an older build of this provider still has a job on the image. */
     inUseElsewhere?: (digest: Sha256) => boolean;
+    /** Where this user's providers on this machine share the images they fetch, as hard links to one file. */
+    shared?: string;
+    registryFetch?: typeof globalThis.fetch;
   } = {}) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   directory = await realpath(directory);
@@ -92,6 +106,57 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     }
   }
   await refresh();
+
+  /**
+   * The machine's shared images. Each is one more hard link to the file its providers hold, so the link count says
+   * who still uses it and a provider that dies or is removed corrupts nothing. SQLite holds each image's lock and
+   * the kernel drops it with its process. Only a complete, synced image is ever linked here.
+   */
+  async function openShared(path: string) {
+    try {
+      await mkdir(path, { recursive: true, mode: 0o700 });
+      const real = await realpath(path);
+      const info = await lstat(real, { bigint: true });
+      if (info.dev !== filesystem) throw new Error("it is on another filesystem than this provider's images");
+      if (process.getuid && info.uid !== BigInt(process.getuid()) || info.mode & 0o022n) throw new Error("other users can write to it");
+      return real;
+    } catch (error) {
+      log?.(`fabric: This provider does not share images through ${path}: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }
+  }
+  const shared = sharedDirectory === undefined ? undefined : await openShared(sharedDirectory);
+
+  function sharedImage(digest: Sha256) {
+    if (shared === undefined) return;
+    const path = join(shared, digest);
+    const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (info?.isFile() && info.dev === filesystem && info.size > 0n && (!process.getuid || info.uid === BigInt(process.getuid()))) return { path, info };
+  }
+  const tryShared = (digest: Sha256) => tryRootBuildLock(join(shared!, `${digest}.lock`));
+
+  /** Take a link to an image another provider on this machine has. The caller holds its lock. */
+  async function adopt(digest: Sha256, built?: RootEntry["built"]) {
+    const found = sharedImage(digest);
+    if (!found) return false;
+    const path = join(directory, digest);
+    try { await link(found.path, path); }
+    catch (error) { if (field(error, "code") !== "EEXIST") throw error; }
+    const info = await lstat(path, { bigint: true });
+    if (!info.isFile()) throw new Error(`${path} is not a root image`);
+    const previous = images.get(digest);
+    if (previous) stored -= previous.bytes;
+    images.set(digest, { path, ino: info.ino, bytes: Number(info.size), users: previous?.users ?? 0, ...(built && { built }) });
+    stored += Number(info.size);
+    return true;
+  }
+  // An image that lost its last provider, by a crash or a removed home, gets an owner again and can then be reclaimed.
+  for (const name of shared === undefined ? [] : await readdir(shared)) {
+    const digest = parseSha256(name);
+    if (!digest.ok || sharedImage(digest.value)?.info.nlink !== 1n) continue;
+    using lock = await tryShared(digest.value);
+    if (lock && sharedImage(digest.value)?.info.nlink === 1n) await adopt(digest.value);
+  }
   let uploadReservation: UploadReservation | undefined;
   let preparing: Promise<void> | undefined;
   let pinnedMiB = 0;
@@ -117,25 +182,16 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     if (!entry) return;
     const info = ownedFile(entry);
     if (info?.size === BigInt(entry.bytes)) {
-      return { entry, allocated: info.nlink === 1n ? Number(info.blocks) * 512 : 0 };
+      const links = sharedImage(digest)?.info.ino === info.ino ? 2n : 1n;
+      return { entry, allocated: info.nlink === links ? Number(info.blocks) * 512 : 0 };
     }
     images.delete(digest);
     stored -= entry.bytes;
   }
 
-  function unallocatedBytes() {
-    if (!uploadReservation) return 0;
-    let unallocated = uploadReservation.bytes;
-    for (const file of uploadReservation.files) unallocated -= Math.min(file.bytes, Number(ownedFile(file)?.blocks ?? 0n) * 512);
-    return unallocated;
-  }
-
-  function reserveUpload(bytes: number) {
-    const available = stagingRoom();
-    if (bytes > available) return available;
-    uploadReservation = { bytes, files: [] };
-    return undefined;
-  }
+  const allocatedBytes = (upload: UploadReservation) => upload.files.reduce((sum, file) =>
+    sum + Math.min(file.bytes, Number(ownedFile(file)?.blocks ?? 0n) * 512), 0);
+  const unallocatedBytes = () => uploadReservation ? uploadReservation.bytes - allocatedBytes(uploadReservation) : 0;
 
   async function openUploadFile(path: string, bytes: number) {
     const file = await open(path, "wx", 0o600);
@@ -163,10 +219,15 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
         if (!image || !idle(digest, image.entry)) continue;
         if (enough()) break;
         signal.throwIfAborted();
+        const isShared = sharedImage(digest)?.info.ino === image.entry.ino;
+        using lock = isShared ? await tryShared(digest) : undefined;
+        if (isShared && (!lock || currentImage(digest)?.entry !== image.entry || !idle(digest, image.entry))) continue;
         const { entry, allocated } = image;
         images.delete(digest);
         try {
           await rm(entry.path, { force: true });
+          const left = isShared ? sharedImage(digest) : undefined;
+          if (left?.info.ino === entry.ino && left.info.nlink === 1n) unlinkSync(left.path);
         } catch (error) {
           images.set(digest, entry);
           throw error;
@@ -195,81 +256,38 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     return stagingRoom(logical, allocated);
   }
 
-  async function stage(root: GuestRoot, job: JobId, member: ProviderId, signal: AbortSignal,
-    imageOnly: boolean, rdmaPinnedMiB: number, transfer: JobTransfer, receive: ReceiveRoot): Promise<Staged | string> {
-    if (preparing) return "This provider is already preparing a root";
-    const required = root.imageBytes + (imageOnly ? 0 : root.archiveBytes);
-    const free = stagingBytes();
-    if (required > free) return `Root staging needs ${required} bytes of disk space, with ${free} available within the cache cap and disk floor`;
+  /** Raise what the upload may occupy in all to `bytes`, after removing idle images that are in the way. */
+  async function claim(upload: UploadReservation, bytes: number, signal: AbortSignal) {
+    const room = () => stagingRoom(0, allocatedBytes(upload));
+    await reclaim(() => bytes <= room(), signal);
+    if (bytes > room()) throw new StagingRefused(`Root staging needs ${bytes} bytes of disk space, with ${room()} available after reclamation`);
+    // No await separates the reading from the promise, so no work disk can take the same space.
+    upload.bytes = bytes;
+    uploadReservation = upload;
+  }
 
+  /** One root is staged at a time, in a directory that goes with it. */
+  async function staged<T>(rdmaPinnedMiB: number, work: (upload: UploadReservation, prepare: () => Promise<void>) => Promise<T>): Promise<T | string> {
+    if (preparing) return "This provider is already preparing a root";
     const finished = Promise.withResolvers<void>();
     preparing = finished.promise;
     pinnedMiB = rdmaPinnedMiB;
     let stagingOwner: StoredFile | undefined;
-    let upload: UploadReservation | undefined;
-    let workDisk: WorkDisk | undefined;
+    const upload: UploadReservation = { bytes: 0, files: [] };
     try {
-      signal.throwIfAborted();
-      await reclaim(() => required <= stagingRoom(), signal);
-      const archive = join(staging, "root.tar");
-      const image = join(staging, "root.img");
-      const published = join(directory, root.sha256);
-      const available = reserveUpload(required);
-      if (available !== undefined) return `Root staging needs ${required} bytes of disk space, with ${available} available after reclamation`;
-      upload = uploadReservation;
-      if (!imageOnly) {
-        const builder = workDisks ?? await openWorkDisks(native.workDiskDir ?? defaultWorkDiskDirectory(), {
-          pendingBytes: on => on === filesystem ? unallocatedBytes() : 0,
-        });
-        try { workDisk = await builder.allocate(builderWorkDiskMiB, signal); }
-        catch (error) {
-          if (error instanceof WorkDiskRefused) return error.message;
-          throw error;
-        }
-      }
-      signal.throwIfAborted();
-      await mkdir(staging, { mode: 0o700 });
-      const stageInfo = await lstat(staging, { bigint: true });
-      if (!stageInfo.isDirectory() || stageInfo.dev !== filesystem) throw new Error(`The upload directory ${staging} is not on its store's filesystem`);
-      stagingOwner = { path: staging, ino: stageInfo.ino };
-      signal.throwIfAborted();
-      const started = performance.now();
-      const incoming = await openUploadFile(imageOnly ? image : archive, imageOnly ? root.imageBytes : root.archiveBytes);
-      let refused;
-      try { refused = await receive(incoming.file); }
-      finally { await incoming.file.close(); }
-      pinnedMiB = 0;
-      if (refused) return refused;
-      if (ownedFile(incoming.owned)?.size !== BigInt(incoming.owned.bytes)) throw new RootArchiveError("The received root file changed during staging.");
-      const transferMs = Math.round(performance.now() - started);
-      let buildMs = 0;
-      let result = incoming.owned;
-      if (!imageOnly) {
-        if (root.imageBytes > diskBytes()) throw new Error("Root image no longer fits above the provider's disk floor");
-        const output = await openUploadFile(image, root.imageBytes);
-        try { buildMs = await buildFleetRoot(archive, output.file, image, root, { ...native, signal, ...(workDisk && { workDisk }) }); }
-        finally { await output.file.close(); }
-        result = output.owned;
-        await rm(archive);
-        uploadReservation = { bytes: root.imageBytes, files: [result] };
-      }
-      if (ownedFile(result)?.size !== BigInt(root.imageBytes)) throw new RootArchiveError("The built root image changed before publication.");
-      signal.throwIfAborted();
-      renameSync(image, published);
-      uploadReservation = undefined;
-      const previous = images.get(root.sha256);
-      if (previous) stored -= previous.bytes;
-      images.set(root.sha256, {
-        path: published, ino: result.ino, bytes: root.imageBytes, users: 0,
-        built: { job, member, ms: buildMs, transfer, reservedUntil: performance.now() + stagingOwnerMs },
+      return await work(upload, async () => {
+        await mkdir(staging, { mode: 0o700 });
+        const stageInfo = await lstat(staging, { bigint: true });
+        if (!stageInfo.isDirectory() || stageInfo.dev !== filesystem) throw new Error(`The upload directory ${staging} is not on its store's filesystem`);
+        stagingOwner = { path: staging, ino: stageInfo.ino };
       });
-      stored += root.imageBytes;
-      return { transferMs, buildMs };
+    } catch (error) {
+      if (error instanceof StagingRefused || error instanceof WorkDiskRefused) return error.message;
+      throw error;
     } finally {
       try {
-        if (workDisk) await releaseWorkDisk(workDisk);
         if (stagingOwner && ownedFile(stagingOwner, true)) {
-          for (const file of upload?.files ?? []) {
+          for (const file of upload.files) {
             if (ownedFile(file)) unlinkSync(file.path);
           }
           await rmdir(staging).catch(error => {
@@ -279,6 +297,138 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       }
       finally { uploadReservation = undefined; pinnedMiB = 0; preparing = undefined; finished.resolve(); }
     }
+  }
+
+  async function builderDisk(signal: AbortSignal) {
+    const builder = workDisks ?? await openWorkDisks(native.workDiskDir ?? defaultWorkDiskDirectory(), {
+      pendingBytes: on => on === filesystem ? unallocatedBytes() : 0,
+    });
+    return builder.allocate(builderWorkDiskMiB, signal);
+  }
+
+  /** Build the image of a staged archive and drop the archive. */
+  async function build(upload: UploadReservation, archive: UploadFile, root: GuestRoot, workDisk: WorkDisk | undefined, signal: AbortSignal) {
+    if (root.imageBytes > diskBytes()) throw new Error("Root image no longer fits above the provider's disk floor");
+    const image = join(staging, "root.img");
+    const output = await openUploadFile(image, root.imageBytes);
+    let buildMs;
+    try { buildMs = await buildFleetRoot(archive.path, output.file, image, root, { ...native, signal, ...(workDisk && { workDisk }) }); }
+    finally { await output.file.close(); }
+    await rm(archive.path);
+    upload.bytes = root.imageBytes;
+    upload.files = [output.owned];
+    return { result: output.owned, buildMs };
+  }
+
+  function publish(digest: Sha256, result: UploadFile, built: NonNullable<RootEntry["built"]>) {
+    const published = join(directory, digest);
+    renameSync(result.path, published);
+    uploadReservation = undefined;
+    const previous = images.get(digest);
+    if (previous) stored -= previous.bytes;
+    images.set(digest, { path: published, ino: result.ino, bytes: result.bytes, users: 0, built });
+    stored += result.bytes;
+  }
+
+  async function stage(root: GuestRoot, job: JobId, member: ProviderId, signal: AbortSignal,
+    imageOnly: boolean, rdmaPinnedMiB: number, transfer: JobTransfer, receive: ReceiveRoot): Promise<Staged | string> {
+    if (preparing) return "This provider is already preparing a root";
+    const required = root.imageBytes + (imageOnly ? 0 : root.archiveBytes);
+    const free = stagingBytes();
+    if (required > free) return `Root staging needs ${required} bytes of disk space, with ${free} available within the cache cap and disk floor`;
+
+    return staged(rdmaPinnedMiB, async (upload, prepare): Promise<Staged> => {
+      signal.throwIfAborted();
+      await claim(upload, required, signal);
+      const workDisk = imageOnly ? undefined : await builderDisk(signal);
+      await using _workDisk = workDisk && { [Symbol.asyncDispose]: () => releaseWorkDisk(workDisk) };
+      signal.throwIfAborted();
+      await prepare();
+      signal.throwIfAborted();
+      const started = performance.now();
+      const incoming = await openUploadFile(join(staging, imageOnly ? "root.img" : "root.tar"), imageOnly ? root.imageBytes : root.archiveBytes);
+      let refused;
+      try { refused = await receive(incoming.file); }
+      finally { await incoming.file.close(); }
+      pinnedMiB = 0;
+      if (refused) return refused;
+      if (ownedFile(incoming.owned)?.size !== BigInt(incoming.owned.bytes)) throw new RootArchiveError("The received root file changed during staging.");
+      const transferMs = Math.round(performance.now() - started);
+      const { result, buildMs } = imageOnly ? { result: incoming.owned, buildMs: 0 } : await build(upload, incoming.owned, root, workDisk, signal);
+      if (ownedFile(result)?.size !== BigInt(root.imageBytes)) throw new RootArchiveError("The built root image changed before publication.");
+      signal.throwIfAborted();
+      publish(root.sha256, result, { job, member, ms: buildMs, transfer, reservedUntil: performance.now() + stagingOwnerMs });
+      return { transferMs, buildMs };
+    });
+  }
+
+  /** Download an image's layers, a few at a time. The first failure stops the others. */
+  async function downloadLayers(root: GuestImageRoot, upload: UploadReservation, prepare: () => Promise<void>, signal: AbortSignal) {
+    const failed = new AbortController();
+    const registry = openRegistryImage(root, { signal: AbortSignal.any([signal, failed.signal]), ...(registryFetch && { fetch: registryFetch }) });
+    const image = await registry.read(guestArchitecture(process.arch));
+    const layers = new Map<Sha256, RegistryLayer>(image.layers.map(layer => [layer.sha256, layer]));
+    const bytes = [...layers.values()].reduce((sum, layer) => sum + layer.bytes, 0);
+    await claim(upload, bytes, signal);
+    await prepare();
+    const queue = [...layers.values()];
+    let failure: { error: unknown } | undefined;
+    await Promise.all(Array.from({ length: layerDownloads }, async () => {
+      for (let layer = queue.shift(); layer && !failure; layer = queue.shift()) {
+        try {
+          const { file } = await openUploadFile(join(staging, layer.sha256), layer.bytes);
+          try { await registry.download(layer, file); }
+          finally { await file.close(); }
+        } catch (error) {
+          failure ??= { error };
+          failed.abort();
+        }
+      }
+    }));
+    signal.throwIfAborted();
+    if (failure) throw failure.error;
+    return { image, bytes };
+  }
+
+  async function stageImage(root: GuestImageRoot, job: JobId, member: ProviderId, signal: AbortSignal): Promise<GuestImageFetch | string> {
+    return staged(0, async (upload, prepare): Promise<GuestImageFetch> => {
+      const reserved = () => ({ job, member, reservedUntil: performance.now() + stagingOwnerMs });
+      // A provider that needs an image another one on this machine is fetching waits for it here.
+      let lock: Disposable | undefined;
+      while (shared !== undefined && !(lock = await tryShared(root.sha256))) await sleep(200, undefined, { signal });
+      using _lock = lock;
+      if (await adopt(root.sha256, reserved())) return { from: "machine", bytes: 0, transferMs: 0, buildMs: 0 };
+
+      const started = performance.now();
+      const { image, bytes } = await downloadLayers(root, upload, prepare, signal);
+      const transferMs = Math.round(performance.now() - started);
+      const building = performance.now();
+      const flat = await flattenLayers(image.layers.map(layer => ({ path: join(staging, layer.sha256), compression: layer.compression, diffId: layer.diffId })),
+        { signal, workingDir: image.cwd, maxBytes: stagingBytes() });
+      await claim(upload, bytes + flat.archiveBytes + flat.imageBytes, signal);
+      const layers = [...upload.files];
+      const { file, owned: archive } = await openUploadFile(join(staging, "root.tar"), flat.archiveBytes);
+      let archived;
+      try { archived = await flat.write(file, signal); }
+      finally { await file.close(); }
+      for (const layer of layers) unlinkSync(layer.path);
+      upload.bytes = flat.archiveBytes + flat.imageBytes;
+      upload.files = [archive];
+      const workDisk = await builderDisk(signal);
+      await using _workDisk = { [Symbol.asyncDispose]: () => releaseWorkDisk(workDisk) };
+      const { result } = await build(upload, archive, archived, workDisk, signal);
+      if (ownedFile(result)?.size !== BigInt(archived.imageBytes)) throw new RootArchiveError("The built root image changed before publication.");
+      signal.throwIfAborted();
+      if (shared !== undefined) {
+        // Whatever is there failed the checks in adopt. The lock makes it this provider's to replace.
+        await rm(join(shared, root.sha256), { force: true });
+        await link(result.path, join(shared, root.sha256));
+      }
+      const buildMs = Math.round(performance.now() - building);
+      publish(root.sha256, result, { ...reserved(), ms: buildMs });
+      log?.(`fabric: fetched ${root.image}@sha256:${root.sha256}: ${bytes} bytes in ${transferMs} ms, built in ${buildMs} ms`);
+      return { from: "registry", bytes, transferMs, buildMs };
+    });
   }
 
   return {
@@ -321,7 +471,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       const found = currentImage(sha256)?.entry;
       if (!found) return;
       const built = found.built?.job === job && found.built.member === member ? found.built : undefined;
-      const receipt: GuestRootImage["receipt"] = built
+      const receipt: GuestRootImage["receipt"] = built?.ms !== undefined
         ? { sha256, cache: "miss", buildMs: built.ms }
         : { sha256, cache: "hit" };
       if (built) found.used = true;
@@ -330,12 +480,13 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       images.delete(sha256);
       images.set(sha256, found);
       let released = false;
-      return { image: found.path, receipt, ...(built && { transfer: built.transfer }), async [Symbol.asyncDispose]() {
+      return { image: found.path, receipt, ...(built?.transfer && { transfer: built.transfer }), async [Symbol.asyncDispose]() {
         if (released) return;
         released = true;
         found.users--;
       } };
     },
+    stageImage,
     stage(request: IncomingMessage, root: GuestRoot, job: JobId, member: ProviderId, signal: AbortSignal, accept: () => void) {
       const transfer = { kind: "root", protocol: "tls", links: [socketTransferLink(request.socket, "receiver")] } as const;
       return stage(root, job, member, signal, false, 0, transfer, async file => {
