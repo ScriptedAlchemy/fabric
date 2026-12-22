@@ -254,8 +254,11 @@ func (j fabricJob) settled() bool {
 	return j.Finished > 0 && (settlement{j.State, j.ExitCode}).releasesSlot()
 }
 
-func (j fabricJob) lostGuest(now time.Time) bool {
-	return j.State == "lost" && j.Finished > 0 && now.Sub(time.UnixMilli(j.Finished)) >= lostGuestGone
+// guestGone reports a guest that ended without a usable exit. A provider reports killed only after it
+// stopped the guest. A provider restart leaves lost.
+func (j fabricJob) guestGone(now time.Time) bool {
+	return j.Finished > 0 && (j.State == "killed" ||
+		j.State == "lost" && now.Sub(time.UnixMilli(j.Finished)) >= lostGuestGone)
 }
 
 func (j fabricJob) admitted() bool {

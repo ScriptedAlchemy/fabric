@@ -8,7 +8,7 @@ import test from "node:test";
 import { control as fleetBoundary } from "./support/fleet-image-boundaries.mjs";
 import { digest, nativeBackend, offer, providerCapabilities, publisherId } from "../../contract/test/fixtures.ts";
 import { assertMembersBoot, automaticPlacement, automaticProjectPlacement, eligibleMembers } from "../src/placement.ts";
-import { hostCpuSampler } from "../src/host-cpu.ts";
+import { hostCpuSampler, idleCores } from "../src/host-cpu.ts";
 import { jobHighlights, localBaseline, refusalSummary, summarizeSpan } from "../src/job-summary.ts";
 import { spanFailure, spanGuest } from "../src/fleet.ts";
 import { capacitySummary, discoverCommand, machineStatus, publishedCapabilitySummary } from "../src/status.ts";
@@ -271,6 +271,20 @@ test("provider CPU use compares counters between offers and omits unavailable sa
   assert.equal(sample(), 0);
   clock = 3000;
   assert.equal(sample(), undefined);
+});
+
+test("idle cores follow the busiest of the last ten readings and need all ten", () => {
+  const cores = idleCores(20);
+  for (let i = 0; i < 9; i++) cores.record(20);
+  assert.equal(cores.idle(), 0);
+  cores.record(71);
+  assert.equal(cores.idle(), 5);
+  for (let i = 0; i < 9; i++) cores.record(20);
+  assert.equal(cores.idle(), 5);
+  cores.record(20);
+  assert.equal(cores.idle(), 16);
+  cores.record(undefined);
+  assert.equal(cores.idle(), 0);
 });
 
 // `fabric run --distributed` through the real runFleet selection. A private copy of fleet.ts sees the existing stand-in

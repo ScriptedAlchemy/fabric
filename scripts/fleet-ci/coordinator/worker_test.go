@@ -239,6 +239,7 @@ func TestLostGuestFreesItsSlotAfterTwoMinutes(t *testing.T) {
 	}{
 		{"lost, session may still be open", lost, lostGuestGone - time.Second, false},
 		{"lost, guest gone", lost, lostGuestGone, true},
+		{"killed by its provider", fabricJob{ID: fabricTestID, State: "killed", Finished: start.UnixMilli()}, 0, true},
 		{"lost without a finish time", fabricJob{ID: fabricTestID, State: "lost"}, time.Hour, false},
 		{"unknown outcome", fabricJob{ID: fabricTestID, State: "unknown", Finished: start.UnixMilli()}, time.Hour, false},
 		{"no Fabric record", fabricJob{}, time.Hour, false},

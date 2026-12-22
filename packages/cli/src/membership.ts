@@ -1,5 +1,5 @@
 import { gpuReservation, hasGb10, hostPressure, readPressure } from "./host-pressure.ts";
-import { hostCpuSampler } from "./host-cpu.ts";
+import { hostCpuSampler, idleCores } from "./host-cpu.ts";
 import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
@@ -553,6 +553,7 @@ async function launch({ command, args, home }: Launch) {
       });
     }
     const sampleCpu = hostCpuSampler();
+    const idle = idleCores(cpus);
     const gpu = process.platform === "linux" && process.arch === "arm64" && hasGb10() ? gpuReservation(home) : undefined;
     const pressure = hostPressure();
     let pressureReason: string | undefined;
@@ -561,7 +562,9 @@ async function launch({ command, args, home }: Launch) {
       if (sampling) return;
       sampling = true;
       try {
-        const next = pressure(sampleCpu(), await readPressure());
+        const cpu = sampleCpu();
+        idle.record(cpu);
+        const next = pressure(cpu, await readPressure());
         if (next !== pressureReason) process.stderr.write(`Fabric admission: ${next ?? "host pressure cleared"}\n`);
         pressureReason = next;
       } finally {
@@ -588,7 +591,7 @@ async function launch({ command, args, home }: Launch) {
       },
     });
     server = await createWorkspaceServer({
-      membership, providerId: id, name, cpus, maxJobCpus, concurrency, workspaces, memoryBudgetMiB, maxMemoryMiB, maxSeconds, guestBackends, files, startGuest, ...(roots && { roots }),
+      membership, providerId: id, name, cpus, idleCores: idle.idle, maxJobCpus, concurrency, workspaces, memoryBudgetMiB, maxMemoryMiB, maxSeconds, guestBackends, files, startGuest, ...(roots && { roots }),
       allowGuestNetwork,
       ...(nativeDirectNetwork !== undefined && { nativeDirectNetwork }),
       ...(nativeDirectNetworkReason !== undefined && { nativeDirectNetworkReason }),

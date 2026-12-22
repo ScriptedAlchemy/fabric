@@ -114,6 +114,11 @@ interface WorkspaceStream {
     (signal: AbortSignal, send: SendJobEvent) => Promise<ContractOutcome>>;
 }
 
+/** Guests may reserve this many times the host's cores while it measures idle ones. */
+const cpuOvercommit = 2;
+/** Longer than the ten seconds of readings behind an idle measurement. */
+const cpuSettleMs = 15_000;
+
 export interface JobMembership {
   admissionRefusal?(): string | undefined;
   route(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean>;
@@ -127,6 +132,8 @@ export interface JobServerOptions {
   tls: TlsOptions;
   startGuest?(job: GuestExecutionJob, context: GuestExecutionContext): GuestExecutionResult | Promise<GuestExecutionResult>;
   limits?: Partial<ProviderLimits>;
+  /** Cores the host measured idle over its recent past. Without it, guests share only unreserved cores. */
+  idleCores?: () => number;
   protectedMemoryMiB?: () => { current: number; peak: number };
   admissionLog?: (message: string) => void;
   readAvailableMemoryMiB?: () => number | undefined;
@@ -371,7 +378,7 @@ export function wasmUnsupported(job: { readonly memoryMiB?: number | undefined; 
 /** Serve the provider's TLS routes and its peer job calls, authenticated by enrolled membership. */
 export function createJobServer({ membership, providerId, startGuest, limits, tls, log = () => {},
   host = {}, workspaceStream, guestBackends, allowGuestNetwork, nativeDirectNetwork, nativeDirectNetworkReason,
-  files, roots, workDisks, readAvailableMemoryMiB, protectedMemoryMiB, admissionLog, connectSpanPeer }: JobServerOptions) {
+  files, roots, workDisks, readAvailableMemoryMiB, idleCores, protectedMemoryMiB, admissionLog, connectSpanPeer }: JobServerOptions) {
   if (!membership || !tls) throw new TypeError("A provider needs enrolled membership and TLS");
   const identity = parseProviderId(providerId);
   if (!identity.ok) throw new TypeError(`Invalid provider identity: ${identity.error.message}`);
@@ -379,7 +386,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   const spans = connectSpanPeer && spanStreams(self, connectSpanPeer);
   const architecture = guestArchitecture(process.arch);
   const guestBackend = guestBackends?.find(backend => backend.kind === "wasm") ?? guestBackends?.[0];
-  const active = new Map<string, { cpus: number; memoryMiB: number; residentMiB?: () => number;
+  const active = new Map<string, { cpus: number; admittedAt: number; memoryMiB: number; residentMiB?: () => number;
     controller: AbortController; member: ProviderId; scope: JobScope }>();
   const peerJobs = new WeakMap<PeerSession, Map<number, { controller: AbortController; input?: ReturnType<typeof jobStdin>;
     settled?: Promise<void> }>>();
@@ -403,7 +410,21 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   const maxJobCpus = Math.min(maxGuestCpus, usableCores);
   let closing = false;
   const busy = () => closing || active.size >= config.concurrency;
-  const freeCores = () => busy() ? 0 : Math.max(0, usableCores - [...active.values()].reduce((sum, slot) => sum + slot.cpus, 0));
+  /**
+   * Unreserved cores, or the cores measured idle when guests leave more of their reservation unused.
+   * Reservations never pass `cpuOvercommit` times the cores, and a new guest counts in full until its
+   * load has reached the measurement. Host pressure still stops admission.
+   */
+  function freeCores() {
+    if (busy()) return 0;
+    let reserved = 0, starting = 0;
+    for (const { cpus, admittedAt } of active.values()) {
+      reserved += cpus;
+      if (performance.now() - admittedAt < cpuSettleMs) starting += cpus;
+    }
+    const idle = Math.min(idleCores?.() ?? 0, usableCores) - starting;
+    return Math.max(0, usableCores - reserved, Math.min(cpuOvercommit * usableCores - reserved, idle));
+  }
   const reservedMemoryMiB = () => [...active.values()].reduce((sum, slot) => sum + slot.memoryMiB, 0);
   const hostLimit = hostMemoryLimitMiB();
   const remainingBudget = () => closing ? 0 : Math.max(0, config.memoryBudgetMiB! - reservedMemoryMiB());
@@ -472,7 +493,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     }, timeoutMs);
     // No await separates the resource checks from this reservation. A second
     // admission sees RAM held until execute finishes, including cancellation.
-    active.set(id, { cpus, memoryMiB, controller, scope, member });
+    active.set(id, { cpus, admittedAt: performance.now(), memoryMiB, controller, scope, member });
     return { cpus, controller, timeoutMs, deadlinePassed: () => deadlinePassed, release: () => { clearTimeout(timer); active.delete(id); } };
   }
 

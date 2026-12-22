@@ -168,12 +168,12 @@ func (rt workerRuntime) run(ctx context.Context, client runnerAPI, p pool, path 
 		if old.FabricID != "" {
 			job = rt.inspect(ctx, old.FabricID)
 		}
-		// A lost guest may have been running a job, so its registration is left for GitHub to retire.
+		// A lost or killed guest may have been running a job, so its registration is left for GitHub to retire.
 		if job.settled() {
 			if err := removeUnused(ctx, client, old); err != nil {
 				return err
 			}
-		} else if !job.lostGuest(rt.now()) && rt.now().Before(old.At.Add(guestHold)) {
+		} else if !job.guestGone(rt.now()) && rt.now().Before(old.At.Add(guestHold)) {
 			return errors.New("previous Fabric guest is unconfirmed")
 		}
 	case "mint", "unused":

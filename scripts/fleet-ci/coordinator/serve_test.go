@@ -351,7 +351,7 @@ func TestPublishingDoesNotRefreshOldOffers(t *testing.T) {
 		}
 	}
 	check(now, false, now.Add(-heartbeat), 4, 2)
-	queue := snapshotAt(pools, now, false, func(r readiness) int { return r.queue })
+	queue := snapshotAt(pools, now, false, func(r readiness) int { return r.places })
 	if want := (capacitySnapshot{now.Add(-heartbeat).UnixMilli(), map[string]int{arm.pool.label: 3, x64.pool.label: 0}}); !reflect.DeepEqual(queue, want) {
 		t.Fatalf("queue %+v, want %+v", queue, want)
 	}
@@ -381,35 +381,98 @@ func TestFailedPublishRetriesOnceBeforeTheNextHeartbeat(t *testing.T) {
 	})
 }
 
-func TestJobsQueueOnlyBehindRunningCIJobs(t *testing.T) {
+func TestPlacesAndReplacementsCountOnlyLiveGuests(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	slots := func(running, held int) []slotState {
-		all := make([]slotState, 4)
-		for i := range all {
-			all[i].name = string(rune('a' + i))
-			all[i].occupied = i < running+held
-			if i >= running && i < running+held {
-				all[i].heldDispatch = &observation{}
+	for _, tc := range []struct {
+		name                                         string
+		admitted, booting, held                      int
+		free, assigned, unstarted, start, left, want int
+	}{
+		{"every slot runs a job", 4, 0, 0, 0, 4, 0, 0, 0, 4},
+		{"free slots and running jobs", 2, 0, 0, 2, 2, 0, 0, 2, 4},
+		{"other work fills the fleet", 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		{"a unit without an admitted guest", 0, 2, 0, 2, 2, 2, 0, 0, 0},
+		{"an uncertain slot promises nothing", 0, 0, 2, 0, 2, 0, 0, 0, 0},
+		{"a new job gets a guest", 1, 0, 0, 3, 2, 1, 1, 2, 4},
+		{"dead jobs GitHub still counts get none", 0, 0, 0, 4, 3, 0, 0, 4, 4},
+		{"a new job beside a dead one gets one", 0, 0, 0, 4, 2, 1, 1, 3, 4},
+	} {
+		slots := make([]slotState, 4)
+		for i := range slots {
+			slots[i].name = string(rune('a' + i))
+			slots[i].occupied = i < tc.admitted+tc.booting+tc.held
+			slots[i].stillInOffer = slots[i].occupied && i >= tc.admitted
+			if slots[i].occupied && i >= tc.admitted+tc.booting {
+				slots[i].heldDispatch = &observation{}
 			}
 		}
-		return all
-	}
-	for _, tc := range []struct {
-		name                                   string
-		running, held, free, assigned, waiting int
-		start, queue                           int
-	}{
-		{"every slot runs a job", 4, 0, 0, 4, 0, 0, 4},
-		{"two jobs already wait", 4, 0, 0, 4, 2, 0, 2},
-		{"the queue is full", 4, 0, 0, 4, 9, 0, 0},
-		{"other work fills the fleet", 0, 0, 0, 0, 0, 0, 0},
-		{"a job waits for other work", 1, 0, 0, 1, 1, 0, 0},
-		{"an uncertain slot promises nothing", 0, 2, 0, 2, 0, 0, 0},
-		{"a job starting now counts as running", 1, 0, 2, 2, 0, 1, 2},
-	} {
-		got := planSlots(slots(tc.running, tc.held), tc.free, tc.assigned, tc.assigned+tc.waiting, now)
-		if len(got.start) != tc.start || got.queue != tc.queue {
-			t.Errorf("%s: started %d with %d places, want %d and %d", tc.name, len(got.start), got.queue, tc.start, tc.queue)
+		got := planSlots(slots, tc.free, tc.assigned, tc.unstarted, now)
+		if len(got.start) != tc.start || got.free != tc.left || got.places != tc.want {
+			t.Errorf("%s: started %d, %d free, %d places, want %d, %d and %d", tc.name, len(got.start), got.free, got.places, tc.start, tc.left, tc.want)
 		}
+	}
+}
+
+func TestAJobRunningOnADeadRunnerGetsNoReplacement(t *testing.T) {
+	p := testPool()
+	f := newFakeScaleSet(p)
+	f.capacity = 2
+	// GitHub still counts both jobs, but their guests are gone.
+	f.set.Statistics.TotalAssignedJobs, f.set.Statistics.TotalRunningJobs = 2, 2
+	s := f.scaler(p, t.TempDir())
+	scaleOK(t, s, nil)
+	if len(f.starts) != 0 {
+		t.Fatalf("started %v for jobs that already run", f.starts)
+	}
+	f.set.Statistics.TotalAssignedJobs = 3
+	scaleOK(t, s, nil)
+	if !reflect.DeepEqual(f.starts, []string{"arm64-1"}) {
+		t.Fatalf("started %v for one new job", f.starts)
+	}
+}
+
+func TestUnknownFabricCapacityOffersNoPlaces(t *testing.T) {
+	p := testPool()
+	f := newFakeScaleSet(p)
+	dir := t.TempDir()
+	m := marker{Name: p.label + "-aaaaaaaaaaaaaaaaaaaaaaaa", Phase: "dispatch", FabricID: fabricTestID, SetID: p.setID, RunnerID: 7, At: f.now}
+	if err := writePrivate(filepath.Join(dir, "arm64-1.json"), m); err != nil {
+		t.Fatal(err)
+	}
+	f.units["arm64-1"] = unit{active: true}
+	f.inspect = fabricJob{ID: fabricTestID, State: "running", Providers: []string{"provider"}}
+	f.set.Statistics.TotalAssignedJobs, f.set.Statistics.TotalRunningJobs, f.capacity = 1, 1, 2
+	s := f.scaler(p, dir)
+	scaleOK(t, s, nil)
+	if got := s.readReady(); got.free != 2 || got.places != 3 {
+		t.Fatalf("known capacity offered %+v", got)
+	}
+	f.capacityErr = errors.New("Fabric unreachable")
+	scaleOK(t, s, nil)
+	if got := s.readReady(); got.free != 0 || got.places != 0 {
+		t.Fatalf("unknown capacity offered %+v", got)
+	}
+}
+
+func TestStoppingRepeatsAFailedWithdrawal(t *testing.T) {
+	for _, tc := range []struct{ failures, want int }{{0, 1}, {1, 2}, {9, 3}} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			withdrawals := -1 // The first publication at startup also carries stopping.
+			publishLoop(ctx, nil, func(force, stopping bool) error {
+				if !stopping {
+					t.Fatal("published live capacity while stopping")
+				}
+				withdrawals++
+				if withdrawals > 0 && withdrawals <= tc.failures {
+					return errors.New("HTTP 502")
+				}
+				return nil
+			})
+			if withdrawals != tc.want {
+				t.Fatalf("%d failures: withdrew %d times, want %d", tc.failures, withdrawals, tc.want)
+			}
+		})
 	}
 }
