@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, renameSync, statfsSync, unlinkSync } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rm, rmdir, stat } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
@@ -11,6 +11,7 @@ import { field } from "@fabric/contract/wire";
 import type { GuestImageFetch, GuestImageRoot, GuestReceipt, GuestRoot, GuestRootOffer, JobId, JobTransfer, ProviderId, RootRdmaFrame, RootRdmaRequest, Sha256 } from "@fabric/contract";
 import { buildFleetRoot, builderWorkDiskMiB, RootArchiveError, rootBuilderIdentity } from "@fabric/guest/root-image";
 import { flattenLayers } from "@fabric/guest/image-layers";
+import { abortable } from "@fabric/guest/abort";
 import { requireDisk } from "@fabric/guest/disk-backing";
 import { rootRdmaPinnedMiB, startRootRdma } from "@fabric/guest/rdma";
 import { defaultWorkDiskDirectory, diskFloorBytes, openWorkDisks, releaseWorkDisk, WorkDiskRefused } from "@fabric/guest/work-disk";
@@ -18,7 +19,8 @@ import type { WorkDisk, WorkDisks } from "@fabric/guest/work-disk";
 import { socketTransferLink } from "@fabric/contract/membership-tls";
 import { sharesIpv4Subnet } from "@fabric/contract/transports";
 import type { RdmaHelper } from "@fabric/guest/rdma";
-import { openRegistryImage } from "./image-registry.ts";
+import { ImageSpaceError, openImageLayers } from "./image-layer-store.ts";
+import type { ImageLayerStoreOptions } from "./image-layer-store.ts";
 import type { RegistryLayer } from "./image-registry.ts";
 import { openMachineImages } from "./machine-images.ts";
 import type { ImagePin } from "./machine-images.ts";
@@ -27,8 +29,8 @@ const MiB = 2 ** 20;
 const GiB = 2 ** 30;
 const stagingCap = 64 * GiB;
 const stagingOwnerMs = 5 * 60_000;
-/** The most layers one provider downloads at once. A home router fails under many new connections. */
-const layerDownloads = 3;
+/** The most layers of one image collected at once. */
+const layerCopies = 3;
 
 export interface GuestRootImage {
   image: string;
@@ -68,7 +70,7 @@ function otherProcessRuns(pid: number) {
 
 /** One enrolled provider owns this directory under its exclusively bound FABRIC_HOME, with the older builds it replaces. */
 export async function openGuestRoots(directory: string, native: Omit<Parameters<typeof buildFleetRoot>[4], "signal">,
-  { cap = stagingCap, floor = diskFloorBytes, rdma, log, workDisks, freeBytes, inUseElsewhere = () => false, shared: sharedDirectory, registryFetch }: {
+  { cap = stagingCap, floor = diskFloorBytes, rdma, log, workDisks, freeBytes, inUseElsewhere = () => false, shared: sharedDirectory, registryFetch, imagePeers }: {
     cap?: number; floor?: number; rdma?: RdmaReceiver; log?: (message: string) => void;
     /** The filesystem's free bytes. */
     freeBytes?: () => number;
@@ -79,6 +81,8 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     /** Where this user's providers on this machine keep the images they fetch, one file for each. */
     shared?: string;
     registryFetch?: typeof globalThis.fetch;
+    /** The providers on this one's network, which copy images from each other. */
+    imagePeers?: ImageLayerStoreOptions["network"];
   } = {}) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   directory = await realpath(directory);
@@ -87,7 +91,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
   // An older build of this provider may still be receiving an upload in its own directory.
   const staging = join(directory, `.upload-${process.pid}`);
   for (const name of await readdir(directory)) {
-    const owner = /^\.upload(?:-(\d+))?$/.exec(name);
+    const owner = /^\.upload(?:-(\d+)(?:-[a-f0-9-]{36})?)?$/.exec(name);
     if (owner && !otherProcessRuns(Number(owner[1] ?? 0))) await rm(join(directory, name), { recursive: true, force: true });
   }
   const images = new Map<Sha256, RootEntry>();
@@ -153,9 +157,11 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     return bavail * bsize;
   });
   const diskBytes = () => free() - floor;
+  const layers = await openImageLayers(join(shared ?? directory, "layers"), { room: () => diskBytes() - uploadPending(),
+    ...(registryFetch && { fetch: registryFetch }), ...(imagePeers && { network: imagePeers }), ...(log && { log }) });
 
   function stagingRoom(logical = 0, allocated = 0) {
-    return Math.max(0, Math.min(cap - storedBytes() + logical, diskBytes() + allocated));
+    return Math.max(0, Math.min(cap - storedBytes() + logical, diskBytes() - layers.pendingBytes() + allocated));
   }
 
   function ownedFile(file: StoredFile, directory = false): BigIntStats | undefined {
@@ -176,7 +182,8 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
 
   const allocatedBytes = (upload: UploadReservation) => upload.files.reduce((sum, file) =>
     sum + Math.min(file.bytes, Number(ownedFile(file)?.blocks ?? 0n) * 512), 0);
-  const unallocatedBytes = () => uploadReservation ? uploadReservation.bytes - allocatedBytes(uploadReservation) : 0;
+  const uploadPending = () => uploadReservation ? uploadReservation.bytes - allocatedBytes(uploadReservation) : 0;
+  const unallocatedBytes = () => uploadPending() + layers.pendingBytes();
 
   async function openUploadFile(path: string, bytes: number) {
     const file = await open(path, "wx", 0o600);
@@ -197,8 +204,9 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
   }
 
   async function reclaim(enough: () => boolean, signal: AbortSignal) {
-    // Named images go first: their provider can fetch them again without the submitter.
-    let reclaimed = named.reclaim(enough);
+    // Layers only save a later download, and a provider can fetch a named image again without its submitter.
+    let reclaimed = layers.evict(enough);
+    reclaimed += named.reclaim(enough);
     try {
       for (const digest of images.keys()) {
         const image = currentImage(digest);
@@ -217,12 +225,12 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
         reclaimed += allocated;
       }
     } finally {
-      if (reclaimed) log?.(`fabric: reclaimed ${reclaimed} bytes of idle root images`);
+      if (reclaimed) log?.(`fabric: reclaimed ${reclaimed} bytes of idle root images and image layers`);
     }
   }
 
   function idleSpace() {
-    let logical = 0, allocated = 0;
+    let logical = 0, allocated = layers.idleBytes();
     for (const digest of images.keys()) {
       const image = currentImage(digest);
       if (!image || !idle(digest, image.entry)) continue;
@@ -348,24 +356,20 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     });
   }
 
-  /** Download an image's layers, a few at a time. The first failure stops the others. */
-  async function downloadLayers(root: GuestImageRoot, upload: UploadReservation, prepare: () => Promise<void>, signal: AbortSignal) {
+  type CollectedLayer = RegistryLayer & { path: string };
+  /** Bring an image's layers into `work`, a few at a time. The first failure stops the others. */
+  async function collectLayers(root: GuestImageRoot, work: string, signal: AbortSignal) {
     const failed = new AbortController();
-    const registry = openRegistryImage(root, { signal: AbortSignal.any([signal, failed.signal]), ...(registryFetch && { fetch: registryFetch }) });
-    const image = await registry.read(guestArchitecture(process.arch));
-    const layers = new Map<Sha256, RegistryLayer>(image.layers.map(layer => [layer.sha256, layer]));
-    const bytes = [...layers.values()].reduce((sum, layer) => sum + layer.bytes, 0);
-    await claim(upload, bytes, signal);
-    await prepare();
-    const queue = [...layers.values()];
+    const source = await layers.source(root, AbortSignal.any([signal, failed.signal]));
+    const image = await source.read(guestArchitecture(process.arch));
+    const wanted = [...new Map<Sha256, RegistryLayer>(image.layers.map(layer => [layer.sha256, layer])).values()];
+    using reserved = source.reserve(wanted);
+    const queue = [...wanted];
     let failure: { error: unknown } | undefined;
-    await Promise.all(Array.from({ length: layerDownloads }, async () => {
+    await Promise.all(Array.from({ length: layerCopies }, async () => {
       for (let layer = queue.shift(); layer && !failure; layer = queue.shift()) {
-        try {
-          const { file } = await openUploadFile(join(staging, layer.sha256), layer.bytes);
-          try { await registry.download(layer, file); }
-          finally { await file.close(); }
-        } catch (error) {
+        try { await source.layer({ ...layer, kind: "blobs" }, join(work, layer.sha256), reserved); }
+        catch (error) {
           failure ??= { error };
           failed.abort();
         }
@@ -373,42 +377,64 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     }));
     signal.throwIfAborted();
     if (failure) throw failure.error;
-    return { image, bytes };
+    return { image, traffic: source.traffic, collected: image.layers.map((layer): CollectedLayer => ({ ...layer, path: join(work, layer.sha256) })) };
   }
 
-  async function stageImage(root: GuestImageRoot, job: JobId, member: ProviderId, signal: AbortSignal): Promise<GuestImageFetch | string> {
-    return staged(0, async (upload, prepare): Promise<GuestImageFetch> => {
-      // A provider that needs an image another one on this machine is fetching waits for it here.
-      using _turn = await named.turn(root.sha256, signal);
-      if (reserveNamed(root.sha256, job, member)) return { from: "machine", bytes: 0, transferMs: 0, buildMs: 0 };
-
-      const started = performance.now();
-      const { image, bytes } = await downloadLayers(root, upload, prepare, signal);
-      const transferMs = Math.round(performance.now() - started);
-      const building = performance.now();
-      const flat = await flattenLayers(image.layers.map(layer => ({ path: join(staging, layer.sha256), compression: layer.compression, diffId: layer.diffId })),
-        { signal, workingDir: image.cwd, maxBytes: stagingBytes() });
-      await claim(upload, bytes + flat.archiveBytes + flat.imageBytes, signal);
-      const layers = [...upload.files];
+  /** Build an image's root from its layers, when the uploads before it are done. */
+  async function buildNamed(root: GuestImageRoot, workingDir: string | undefined, collected: readonly CollectedLayer[], signal: AbortSignal) {
+    while (preparing) {
+      const before = preparing;
+      await abortable(() => before, signal);
+    }
+    const started = performance.now();
+    return staged(0, async (upload, prepare) => {
+      const flat = await flattenLayers(collected, { signal, workingDir, maxBytes: stagingBytes() });
+      await claim(upload, flat.archiveBytes + flat.imageBytes, signal);
+      await prepare();
       const { file, owned: archive } = await openUploadFile(join(staging, "root.tar"), flat.archiveBytes);
       let archived;
       try { archived = await flat.write(file, signal); }
       finally { await file.close(); }
-      for (const layer of layers) unlinkSync(layer.path);
-      upload.bytes = flat.archiveBytes + flat.imageBytes;
-      upload.files = [archive];
       const workDisk = await builderDisk(signal);
       await using _workDisk = { [Symbol.asyncDispose]: () => releaseWorkDisk(workDisk) };
       const { result } = await build(upload, archive, archived, workDisk, signal);
       if (ownedFile(result)?.size !== BigInt(archived.imageBytes)) throw new RootArchiveError("The built root image changed before publication.");
       signal.throwIfAborted();
-      const buildMs = Math.round(performance.now() - building);
       named.publish(root.sha256, result.path);
       uploadReservation = undefined;
-      if (!reserveNamed(root.sha256, job, member, buildMs)) throw new Error("The fetched image was removed before its job started");
-      log?.(`fabric: fetched ${root.image}@sha256:${root.sha256}: ${bytes} bytes in ${transferMs} ms, built in ${buildMs} ms`);
-      return { from: "registry", bytes, transferMs, buildMs };
+      return { buildMs: Math.round(performance.now() - started) };
     });
+  }
+
+  /** Downloads run beside other uploads and images. Only the build takes its turn with them. */
+  async function stageImage(root: GuestImageRoot, job: JobId, member: ProviderId, signal: AbortSignal): Promise<GuestImageFetch | string> {
+    // A provider that needs an image another one on this machine is fetching waits for it here.
+    using _turn = await named.turn(root.sha256, signal);
+    if (reserveNamed(root.sha256, job, member)) return { from: "machine", bytes: 0, transferMs: 0, buildMs: 0 };
+    for (let attempt = 0; ; attempt++) {
+      const work = join(directory, `.upload-${process.pid}-${randomUUID()}`);
+      await mkdir(work, { mode: 0o700 });
+      try {
+        const started = performance.now();
+        const { image, traffic, collected } = await collectLayers(root, work, signal);
+        const transferMs = Math.round(performance.now() - started);
+        let built;
+        try { built = await buildNamed(root, image.cwd, collected, signal); }
+        catch (error) {
+          // A layer kept from an earlier image may have changed on disk. Only then is a second download worth it.
+          if (error instanceof RootArchiveError && !attempt && await layers.discardDamaged(collected)) continue;
+          throw error;
+        }
+        if (typeof built === "string") return built;
+        const { buildMs } = built;
+        if (!reserveNamed(root.sha256, job, member, buildMs)) throw new Error("The fetched image was removed before its job started");
+        log?.(`fabric: prepared ${root.image}@sha256:${root.sha256}: ${traffic.registry} bytes from its registry and ${traffic.peer} from other providers in ${transferMs} ms, built in ${buildMs} ms`);
+        return { from: traffic.registry ? "registry" : traffic.peer ? "peer" : "machine", bytes: traffic.registry + traffic.peer, transferMs, buildMs };
+      } catch (error) {
+        if (error instanceof ImageSpaceError) return error.message;
+        throw error;
+      } finally { await rm(work, { recursive: true, force: true }); }
+    }
   }
 
   return {
@@ -476,8 +502,13 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       } };
     },
     stageImage,
-    /** Gives up what is held for jobs that never started. */
-    close() { for (const key of [...reserved.keys()]) takeReservation(key)?.pin[Symbol.dispose](); },
+    /** Image layers for the other providers. */
+    serveLayer: layers.serve,
+    /** Gives up what is held for jobs that never started, and what others wait for. */
+    close() {
+      layers.close();
+      for (const key of [...reserved.keys()]) takeReservation(key)?.pin[Symbol.dispose]();
+    },
     stage(request: IncomingMessage, root: GuestRoot, job: JobId, member: ProviderId, signal: AbortSignal, accept: () => void) {
       const transfer = { kind: "root", protocol: "tls", links: [socketTransferLink(request.socket, "receiver")] } as const;
       return stage(root, job, member, signal, false, 0, transfer, async file => {
