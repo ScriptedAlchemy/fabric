@@ -406,6 +406,10 @@ func (d *dispatcher) room(s heldSpan, held []heldSpan) map[string]int {
 		if d.now().Before(d.failing[name].until) || d.now().Sub(hosts.at) >= hostMaxAge || !host.open() {
 			continue
 		}
+		// The disk is the limit here, not the CPUs. Another job would push all of them into their time limits.
+		if load.Waiting > float64(load.CPUs)/8 {
+			continue
+		}
 		cpus, memory := load.Idle, load.AvailableMiB-reserveMemoryMiB
 		// An older Span's guest on the same machine still uses part of it.
 		for _, other := range held {

@@ -113,7 +113,7 @@ func fabricCommand(ctx context.Context, c spanConfig, args ...string) *exec.Cmd 
 type MemberLoad struct {
 	Name                    string
 	CPUs                    int
-	Idle                    float64
+	Idle, Waiting           float64 // CPUs with nothing to do, and CPUs with nothing to do until the disk answers.
 	MemoryMiB, AvailableMiB int
 	At                      time.Time
 }
