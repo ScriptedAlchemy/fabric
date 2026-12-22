@@ -89,12 +89,15 @@ function capacityWait(record: Environment, views: readonly ProviderView[], root?
   return possible.flatMap(({ name, why }) => why === undefined ? [] : [`${name}: ${why}`]).join("; ") || undefined;
 }
 
-/** Place an environment, waiting like a fleet run while suitable providers are paused or full. */
+/**
+ * Place an environment, waiting like a fleet run while suitable providers are paused or full. `onWait` hears why before
+ * each wait.
+ */
 export async function placeEnvironmentWhenReady(record: Environment, registry: {
   list(): readonly ProviderView[]; refresh(options: { waitForUnreachable: boolean }): Promise<void>;
-}, { signal, deadlineAt, root, select = views => views, now = () => performance.now(),
+}, { signal, deadlineAt, root, onWait, select = views => views, now = () => performance.now(),
   pause = () => setTimeout(500, undefined, { signal }) }: {
-  signal: AbortSignal; deadlineAt: number; root?: GuestRoot | undefined;
+  signal: AbortSignal; deadlineAt: number; root?: GuestRoot | undefined; onWait?: (why: string) => void;
   select?: (views: readonly ProviderView[]) => readonly ProviderView[]; now?: () => number; pause?: () => Promise<unknown>;
 }) {
   for (;;) {
@@ -105,6 +108,7 @@ export async function placeEnvironmentWhenReady(record: Environment, registry: {
       const why = capacityWait(record, views, root);
       if (why === undefined) throw error;
       if (now() >= deadlineAt) throw new Error(`${errorMessage(error)} ${why}.`, { cause: error });
+      onWait?.(why);
     }
     try {
       await pause();

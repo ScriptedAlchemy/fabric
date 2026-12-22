@@ -6,7 +6,7 @@ import { open } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { fabricHome } from "@fabric/provider/provider-identity";
-import { errorMessage } from "@fabric/contract/wire";
+import { errorMessage, field } from "@fabric/contract/wire";
 import { mainModule } from "./build-dir.ts";
 import { active, EnvironmentOutcomeUnknown, EnvironmentRefused, guestSession, interruptedSession, recoverSession, requestEnvironment, runningProviders, serveEnvironment, stopSession } from "./environment-session.ts";
 import { catalogLock, createEntry, entries, entryPath, liveSource, operationLock, parseConfig, present, readRecord, reclaimStaging, registry, removeEntry, requireLock, workspaceDirectory, workspaceFile, writeWorkspaceFile } from "./environment-store.ts";
@@ -45,8 +45,10 @@ async function startSession(directory: string, record: EnvironmentRecord, signal
     ready.reject(new Error(`Environment ${record.name} exited during startup (${reason ?? code}). Check fabric env list.`));
     exit.resolve();
   });
-  child.once("message", message => {
+  child.on("message", message => {
+    const waiting = field(message, "waiting");
     if (message === "ready") ready.resolve();
+    else if (typeof waiting === "string") process.stderr.write(`fabric: Waiting for capacity to start ${record.name}. ${waiting}.\n`);
     else ready.reject(new Error(typeof message === "string" ? message : "Invalid environment startup response."));
   });
   const interrupt = () => { child.kill("SIGTERM"); };
@@ -70,7 +72,7 @@ async function worker(path: string, id: string, signal: AbortSignal) {
   if (!process.send || !process.connected) throw new UsageError("Use fabric env start NAME.");
   const orphan = new AbortController();
   const disconnected = () => orphan.abort(new Error("The environment starter disconnected."));
-  const notify = (message: string) => {
+  const notify = (message: string | { waiting: string }) => {
     if (process.connected) process.send?.(message, error => { if (error) disconnected(); });
   };
   process.once("disconnect", disconnected);
@@ -78,7 +80,7 @@ async function worker(path: string, id: string, signal: AbortSignal) {
   try {
     const record = await readRecord(path);
     await serveEnvironment(path, id, AbortSignal.any([signal, orphan.signal]),
-      stop => guestSession(fabricHome(), path, record, stop), () => notify("ready"));
+      stop => guestSession(fabricHome(), path, record, stop, waiting => notify({ waiting })), () => notify("ready"));
   } catch (error) {
     notify(errorMessage(error));
     throw error;

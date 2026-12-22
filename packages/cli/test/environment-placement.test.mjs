@@ -130,6 +130,15 @@ test("an environment waits for a provider paused by host pressure or full, then 
   assert.equal(pair.refreshes, 1);
 });
 
+test("an environment that waits says why and on which provider, and one that starts at once says nothing", async t => {
+  const heard = [];
+  const onWait = why => heard.push(why);
+  await wait(t, waitingRegistry([provider("a")]), config, { onWait });
+  assert.deepEqual(heard, []);
+  await wait(t, waitingRegistry([paused("a", "sustained CPU load (99%)")], [provider("a")]), config, { onWait });
+  assert.deepEqual(heard, ["a: sustained CPU load (99%)"]);
+});
+
 test("an environment stops waiting at its deadline with the reason, and at once when cancelled", async t => {
   const registry = waitingRegistry([paused("a", "sustained CPU load (99%)")]);
   await assert.rejects(wait(t, registry, config), /can admit work.*a: sustained CPU load \(99%\)\./);
