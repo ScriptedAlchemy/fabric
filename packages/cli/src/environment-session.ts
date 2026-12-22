@@ -122,7 +122,9 @@ export async function recoverSession(home: string, path: string, record: Environ
   return !!owner;
 }
 
-export async function guestSession(home: string, path: string, record: EnvironmentRecord, signal: AbortSignal) {
+/** `onWait` hears once why the start waits for capacity, and on which providers. */
+export async function guestSession(home: string, path: string, record: EnvironmentRecord, signal: AbortSignal,
+  onWait?: (why: string) => void) {
   signal.throwIfAborted();
   const workspace = await workspaceDirectory(path);
   let cache;
@@ -139,7 +141,13 @@ export async function guestSession(home: string, path: string, record: Environme
     let memoryMiB = record.memoryMiB;
     let chosen: readonly import("@fabric/contract").ReadyProviderView[];
     const { placeEnvironmentWhenReady } = await import("./environment-placement.ts");
-    const waiting = { signal, deadlineAt: performance.now() + guestAdmissionMs(image !== undefined) };
+    let told = false;
+    const waiting = { signal, deadlineAt: performance.now() + guestAdmissionMs(image !== undefined),
+      onWait: (why: string) => {
+        if (told) return;
+        told = true;
+        onWait?.(why);
+      } };
     if (record.placement) {
       let placement = await placeEnvironmentWhenReady(record, registry, waiting);
       if (image !== undefined) {

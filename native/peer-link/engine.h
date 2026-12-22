@@ -45,7 +45,8 @@ struct native_mount {
     char *path;
     dev_t device;
     ino_t inode;
-    uint64_t deadline;
+    /* Requests are admitted before the deadline, held until `lapse` later, and refused after that. */
+    uint64_t deadline, lapse;
     bool writable, retiring;
     uint64_t lock_owner, owners;
     struct handle *handles;
@@ -156,6 +157,8 @@ int link_completion_fd(struct engine *e, unsigned index);
 struct handle *link_handle(struct engine *e, uint32_t scope, uint32_t id);
 struct handle *link_handle_by_id(struct engine *e, uint32_t id);
 uint64_t link_handle_deadline(const struct handle *handle);
+/* When the handle stops being usable for good, which for a mounted one is after its mount's lapse. */
+uint64_t link_handle_end(const struct handle *handle);
 void link_handle_expire(struct engine *e, struct handle *handle, uint64_t deadline);
 uint64_t link_file_limit(void);
 bool link_reserve_file(void);
@@ -166,4 +169,6 @@ int link_command_reply(struct engine *e, unsigned slot, uint64_t id, const void 
 struct native_mount *link_mount(struct engine *e, uint32_t scope);
 /* link_register takes ownership of the descriptor and its budget reservation on success. */
 int link_register(struct engine *e, uint32_t scope, uint32_t *id, int fd, bool writable, bool append, uint64_t deadline, bool gate);
-void link_mount_deadline(struct engine *e, struct native_mount *mount, uint64_t deadline);
+/* Reports false, and changes nothing, once the mount has ended or is retiring. */
+bool link_mount_renew(struct engine *e, struct native_mount *mount, uint64_t deadline);
+void link_mount_close(struct engine *e, struct native_mount *mount);

@@ -425,9 +425,9 @@ test("the native build publishes a verified peer engine", {
       const lease = engine.now() + 60_000_000_000n;
       const descriptor = await open(root, "r");
       try {
-        server.bindMount(11, descriptor.fd, root, false, lease, 0n);
-        server.bindMount(12, descriptor.fd, root, true, lease, 0n);
-        server.bindMount(13, descriptor.fd, root, true, lease, 0n);
+        server.bindMount(11, descriptor.fd, root, false, lease, 0n, 0n);
+        server.bindMount(12, descriptor.fd, root, true, lease, 0n, 0n);
+        server.bindMount(13, descriptor.fd, root, true, lease, 0n, 0n);
       }
       finally { await descriptor.close(); }
       const args = ["/regular", { read: true, write: false, truncate: false, append: false }];

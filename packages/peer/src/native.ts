@@ -46,7 +46,9 @@ export interface PeerEngine {
   onCommand(handler: NativePeerCommand): void;
   replyCommand(id: bigint, slot: number, body: Buffer, error: number): void;
   register(handle: number, stream: number, fd: number, writable: boolean, deadline: bigint, gate: boolean, reserved?: true): number;
-  bindMount(stream: number, root: number, path: string, writable: boolean, deadline: bigint, owners: bigint): void;
+  /** Past the deadline the engine admits nothing and holds the mount's requests for up to `lapseNs`, until a renewal. */
+  bindMount(stream: number, root: number, path: string, writable: boolean, deadline: bigint, owners: bigint, lapseNs: bigint): void;
+  /** Renews a mount that has not ended. A deadline of 0 ends it at once. */
   renewMount(stream: number, deadline: bigint): void;
   retireMount(stream: number): Promise<void>;
   renew(handle: number, deadline: bigint): boolean;
