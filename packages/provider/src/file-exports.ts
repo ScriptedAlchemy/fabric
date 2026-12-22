@@ -193,6 +193,8 @@ export async function createFileExports(options: {
   const tables = createExportFileTables(options.nativeLocks);
   type LiveExport = PublishedExport & {
     readonly url: string;
+    /** The real path of the published directory. */
+    readonly source: string;
     readonly hold: ServerResponse | undefined;
     readonly publicationId: string | undefined;
     readonly owners: FileOwners | undefined;
@@ -204,7 +206,7 @@ export async function createFileExports(options: {
   };
   type Retirement = { readonly entry: LiveExport; readonly drained: Promise<void> };
   const published = new Map<ExportName, LiveExport>();
-  const publishing = new Map<ExportName, { result: Promise<PublishedExport>; publicationId: string | undefined }>();
+  const publishing = new Map<ExportName, { result: Promise<PublishedExport>; publicationId: string | undefined; directory: string }>();
   const retiring = new Map<ExportName, Retirement>();
   const contains = (parent: string, path: string) => {
     const suffix = relative(parent, path);
@@ -599,6 +601,16 @@ export async function createFileExports(options: {
       }));
     },
 
+    /** Every directory something may still read or write through an export, on its way in or out included. */
+    directories: () => [
+      ...[...published.values()].map(({ source }) => source),
+      ...[...publishing.values()].map(({ directory }) => directory),
+      ...[...retiring.values()].map(({ entry }) => entry.source),
+    ],
+
+    /** Whether anything still depends on this process: a published export, one on its way in or out, or a mount. */
+    busy: () => published.size + publishing.size + retiring.size + bindings.size > 0,
+
     async publish(value: unknown, hold?: ServerResponse, publicationId?: string): Promise<PublishedExport> {
       if (closing) throw new MembershipError(503, "The file exports are shutting down");
       const parsed = parseFilePublication(value);
@@ -636,7 +648,7 @@ export async function createFileExports(options: {
             throw new MembershipError(503, "The export publication ended");
           }
           const entry: LiveExport = {
-            ...description, execute: server.execute, closeScope: server.closeScope, openRoot: server.openRoot,
+            ...description, source, execute: server.execute, closeScope: server.closeScope, openRoot: server.openRoot,
             hold, publicationId, owners,
             async close() {
               try { await server.close(); }
@@ -654,7 +666,7 @@ export async function createFileExports(options: {
           throw error;
         }
       });
-      publishing.set(publication.name, { result: pending, publicationId });
+      publishing.set(publication.name, { result: pending, publicationId, directory: publication.directory });
       try { return await pending; }
       finally { publishing.delete(publication.name); }
     },

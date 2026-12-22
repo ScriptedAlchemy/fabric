@@ -152,7 +152,7 @@ Commands run one at a time. A command ends when its process has exited and nothi
 
 Aborting `run` kills the command's root and outstanding placed processes, and waits for their exits. The member uses cgroup v2 when available so that the kill reaches descendants that changed process groups or sessions. Without cgroup v2, the kill falls back to the process group. `close` waits for the running command, ends every guest and returns the report.
 
-A browser page cannot open a span, because the `fabric open` API submits only single fleet jobs and only for its own page. The [span demo](../demos/span/README.md) runs 40 jobs across two members with five vCPUs each. To measure Span, see [Run a comparison](reference.md#run-a-comparison).
+The [span demo](../demos/span/README.md) runs 40 jobs across two members with five vCPUs each. To measure Span, see [Run a comparison](reference.md#run-a-comparison).
 
 </details>
 
@@ -239,23 +239,6 @@ The exporting provider always receives grants for its own export. `--allow ID` a
 Publish stable inputs with `fabric share DIR --as NAME --snapshot`. Keep the source unchanged until the share prints a snapshot ID. Copying is not atomic against writes. Pass `--mount NAME@SNAPSHOT:/inputs` to a fleet run or span, set `snapshot` on a batch mount, or use `openSpan({ mounts: [{ export: NAME, at: "/inputs", snapshot: SNAPSHOT }] })`. Each guest mounts that version read-only and caches its metadata and file pages. Job and Span member receipts include the snapshot ID. Keep outputs on a writable mount. To publish new bytes alongside an existing snapshot, share the directory again under a new name and use the new ID. The provider stores the copy under `FABRIC_HOME`, removes it when the share ends, and reclaims copies abandoned by a crash on its next start. A share cannot contain or be inside the private snapshot store.
 
 </details>
-
-## The browser
-
-```sh
-FABRIC_HOME=$PWD/.a fabric open
-```
-
-Chromium opens a loopback page with a command box.
-
-- Each submission boots a fresh Wasm Linux guest in the tab and shows its output and receipt.
-- Because alpha runs a provider with this `FABRIC_HOME`, the page also lists the providers and runs a command on the fleet or in a workspace through alpha.
-- The printed URL carries a per-session token in its fragment. The page's API refuses a request without that token or from another origin.
-- `--no-browser` prints the URL, `http://127.0.0.1:PORT/?guest#session=TOKEN`, and leaves the server running.
-
-[Browser walkthrough](operators/browser.md) · [Browser demo](../demos/browser/README.md) · [Own a browser guest with an Effect scope](../packages/client/README.md#use-a-browser-guest-from-effect)
-
-To stop, press Ctrl-C in the terminal running `fabric open`, then in beta's and alpha's terminals. The walkthrough keeps its membership files in `.a` and `.b` inside the example directory. For providers on different machines, follow the [network enrollment guide](../demos/fabric/MEMBERSHIP.md).
 
 ## Trust
 

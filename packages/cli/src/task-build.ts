@@ -11,7 +11,7 @@ import { field } from "@fabric/contract/wire";
 import { sha256 } from "@fabric/client/release/bytes";
 import { sealRelease } from "@fabric/client/release/seal";
 import { fabricHome, privateDirectory, providerIdentity } from "@fabric/provider/provider-identity";
-import { stagingDirectory } from "./staging.ts";
+import { stagingScratch } from "./staging.ts";
 import { fabricDeclarations } from "./fabric-file.ts";
 import { compileTasks } from "./task-compiler.ts";
 import { validateTask } from "./remote-task.ts";
@@ -121,7 +121,7 @@ export async function buildTaskRelease(positionals: string[], home: string, wasm
     sources.set(file, source);
   }
   const { id: publisher } = await providerIdentity(home);
-  const stage = await mkdtemp(join(await stagingDirectory(home, "releases"), "build-"));
+  const stage = await stagingScratch(home, "releases");
   try {
     const compiler = await compile(entries, stage, home, wasm, signal);
     signal.throwIfAborted();

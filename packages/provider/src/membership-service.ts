@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { TLSSocket } from "node:tls";
-import { membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
+import { hostMemoryHeader, membershipBodyLimit, membershipWire } from "@fabric/contract/membership";
 import type { GrantScope, ProviderAddress } from "@fabric/contract/membership";
 import { tlsPeerId, readMembershipBody } from "@fabric/contract/membership-tls";
 import type { Offer, ProviderCapabilities, ProviderId } from "@fabric/contract";
@@ -73,13 +73,15 @@ export function computeMembership({ id, address, capabilities, offer, admissionR
       if (method === "GET" && path === "/v1/membership/view") {
         await verify(bearer(request), "discovery");
         const why = admissionRefusal?.();
+        const { hostAvailableMiB, ...offered } = offer();
+        if (hostAvailableMiB !== undefined) response.setHeader(hostMemoryHeader, hostAvailableMiB);
         if (why) {
           const { backends, unavailable, nativeAdmissionRefusal, nativeNetworkRefusal, ...provider } = capabilities();
           result = {
             capabilities: { ...provider, backends: [], unavailable: [...unavailable, ...backends.map(({ kind }) => ({ kind, why }))] },
-            offer: { ...offer(), freeCores: 0, freeSlots: 0 },
+            offer: { ...offered, freeCores: 0, freeSlots: 0 },
           };
-        } else result = { capabilities: capabilities(), offer: offer() };
+        } else result = { capabilities: capabilities(), offer: offered };
       } else if (method === "GET" && path === "/v1/membership/host" && hostSample) {
         await verify(bearer(request), "discovery");
         result = await hostSample();

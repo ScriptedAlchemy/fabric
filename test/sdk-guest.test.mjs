@@ -8,13 +8,13 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { text } from "node:stream/consumers";
 import test from "node:test";
-import { ActorOutcomeUnknown, createFabric } from "@fabric/cli/sdk";
+import { createFabric } from "@fabric/cli/sdk";
 import { mainModule } from "../packages/cli/src/build-dir.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
 
-test("SDK returns live binary guest output, recorded logs and ordered task results", { skip: needsFederationBuild }, async t => {
+test("SDK returns live binary guest output, recorded logs and submitted bytes", { skip: needsFederationBuild }, async t => {
   const home = await mkdtemp(join(tmpdir(), "fabric-sdk-guest-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   await using fabric = createFabric({ home });
@@ -35,23 +35,16 @@ test("SDK returns live binary guest output, recorded logs and ordered task resul
   assert.ok(logs.includes(bytes));
   assert.ok(logs.includes(Buffer.from("error")));
   const config = { ...portable, stdin: Buffer.from("in"), env: { MARK: "!" } };
-  const task = fabric.task("sh", config);
+  const pending = fabric.run("sh", ["-c", 'cat; printf "one$MARK"'], config);
   config.stdin.fill(0);
   config.env.MARK = "?";
-  const inputs = [["-c", 'cat; printf "one$MARK"'], ["-c", 'cat; printf "two$MARK"; exit 3']];
-  const pending = task.map(inputs, { concurrency: 1 });
-  inputs[1][1] = "changed";
-  const results = await pending;
-  assert.deepEqual(results.map(r => [r.exitCode, r.stdout.toString()]), [[0, "inone!"], [3, "intwo!"]]);
-  assert.equal((await fabric.inspect(results[1].id)).state, "failed");
+  assert.equal((await pending).stdout.toString(), "inone!");
   const stop = new AbortController();
-  const interrupted = fabric.task("sh", { ...portable, onStdout() { stop.abort(new Error("stop map")); } });
-  const outcomes = await interrupted.mapSettled([["-c", "printf ready; exec sleep 120"], ["-c", "exit 1"]],
-    { concurrency: 1, signal: stop.signal });
-  assert.deepEqual(outcomes.map(o => [o.status, o.reason]), Array(2).fill(["rejected", stop.signal.reason]));
-  assert.equal((await fabric.inspect(outcomes[0].id)).state, "cancelled");
-  assert.equal(outcomes[1].id, undefined);
-  assert.equal((await fabric.jobs()).length, 4);
+  const interrupted = fabric.submit("sh", ["-c", "printf ready; exec sleep 120"], { ...portable, signal: stop.signal,
+    onStdout() { stop.abort(new Error("stop job")); } });
+  await assert.rejects(interrupted.result, error => error === stop.signal.reason);
+  assert.equal((await fabric.inspect(await interrupted.id)).state, "cancelled");
+  assert.equal((await fabric.jobs()).length, 3);
 });
 
 function codingAgent(home, ...args) {
@@ -87,7 +80,7 @@ function codingAgent(home, ...args) {
   };
 }
 
-test("the MCP CLI and actors use one named guest, preserve stopped files and fork an independent snapshot", {
+test("the MCP CLI and SDK use one named guest, preserve stopped files and fork an independent snapshot", {
   skip: unixSocketUnavailable || needsFederationBuild,
 }, async t => {
   await using fleet = await startLoopbackFleet(t.signal, ["--max-jobs", "2"]);
@@ -99,10 +92,7 @@ test("the MCP CLI and actors use one named guest, preserve stopped files and for
     await agent.call("fabric_write", { path: "note", text: "hello" });
     assert.equal(await agent.call("fabric_read", { path: "note" }), "hello");
     await assert.rejects(agent.call("fabric_read", { path: "../owner" }), /relative file path/);
-    await env.files.write("count.sh", "read -r call\ncase \"$call\" in *'\"state\":0,\"message\":1}'*) ;; *) exit 9;; esac\nprintf 'once\\n' >> effects\nprintf '{\"state\":1,\"reply\":1}\\n'\n");
-    const actor = await fabric.actor("counter", { environment: env.name, command: ["sh", "count.sh"], initialState: 0 });
-    assert.equal(await actor.call(1, { id: "increment" }), 1);
-    assert.equal(await actor.call(1, { id: "increment" }), 1);
+    await env.exec("sh", ["-c", "printf 'once\\n' >> effects"]);
     const [worker] = await fabric.jobs();
     await assert.rejects(agent.call("fabric_job", { id: worker.id }), /does not own/);
     const run = JSON.parse(await agent.call("fabric_run", { command: "cat", args: ["note", "-"], stdin: " world" }));
@@ -111,15 +101,7 @@ test("the MCP CLI and actors use one named guest, preserve stopped files and for
     assert.equal(JSON.parse(await agent.call("fabric_job", { id: run.id })).log, run.stdout);
     assert.equal((await fabric.environments.list())[0].state, "running");
     await assert.rejects(agent.call("fabric_write", { path: "note", text: "changed" }), /Stop counts first/);
-    await assert.rejects(actor.call(2, { id: "uncertain" }), error =>
-      error instanceof ActorOutcomeUnknown && error.id === "uncertain" && !!error.jobId);
-    const uncertain = (await fabric.jobs())[0];
-    assert.equal(uncertain.exitCode, 9);
-    assert.equal((await actor.status()).pending.status, "unknown");
-    await actor.recover("uncertain", 1, "verified");
-    assert.equal(await actor.call(2, { id: "uncertain" }), "verified");
-    assert.equal((await fabric.jobs()).length, 3);
-    await actor.remove();
+    assert.equal((await fabric.jobs()).length, 2);
     await env.stop();
     assert.equal((await env.files.read("effects")).toString(), "once\n");
     await assert.rejects(env.files.read("../owner"), /relative file path/);

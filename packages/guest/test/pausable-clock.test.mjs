@@ -1,0 +1,31 @@
+import "../../../test/private-home.mjs";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { pausableClock } from "@fabric/guest/pausable-clock";
+
+test("a timeout counts only unpaused time, across pauses and when it starts in one", t => {
+  let now = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(performance, "now", () => now);
+  const wait = ms => { now += ms; t.mock.timers.tick(ms); };
+  const clock = pausableClock();
+  const fired = [];
+  clock.timeout(() => fired.push("early"), 1_000);
+  const cancel = clock.timeout(() => fired.push("cancelled"), 1_000);
+  wait(600);
+  clock.pause();
+  clock.timeout(() => fired.push("late"), 1_000);
+  wait(60_000);
+  cancel();
+  assert.deepEqual(fired, []);
+  clock.resume();
+  wait(300);
+  clock.pause();
+  wait(60_000);
+  clock.resume();
+  assert.deepEqual(fired, []);
+  wait(100);
+  assert.deepEqual(fired, ["early"]);
+  wait(600);
+  assert.deepEqual(fired, ["early", "late"]);
+});

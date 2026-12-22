@@ -12,8 +12,8 @@ import type { JobContext } from "./jobs.ts";
 import type { Command } from "./local.ts";
 import { withdrawalConfirmed } from "./share.ts";
 import { gitBlobs, projectGitFiles } from "./git-workspace.ts";
-import { padding, sameEntry, tarEntry, zeros } from "./group-root.ts";
-import { stagingDirectory } from "./staging.ts";
+import { stagingScratch } from "./staging.ts";
+import { padding, tarEntry, zeros } from "./tar.ts";
 import { UsageError } from "./usage.ts";
 
 /** Where a copied run's guest finds the archive, and the declared outputs it hands back. */
@@ -38,6 +38,11 @@ export interface ProjectCopy {
 
 const root = { uid: 0, gid: 0 };
 const noFollow = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+
+function sameEntry(before: BigIntStats, after: BigIntStats) {
+  return before.dev === after.dev && before.ino === after.ino && before.mode === after.mode && before.size === after.size &&
+    before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
+}
 
 function changed(path: string) {
   return new UsageError(`${path} changed while Fabric copied the project. Keep the project quiescent until the guest starts, or pass --live.`);
@@ -200,15 +205,17 @@ async function* batched(chunks: AsyncIterable<Buffer>) {
  */
 export async function stageProjectCopy(home: string, project: string, outputs: readonly string[], signal: AbortSignal, parent?: string): Promise<ProjectCopy> {
   const started = performance.now();
-  const scratch = await mkdtemp(join(parent ?? await stagingDirectory(home, "project-copy"), "copy-"));
+  const scratch = parent ? await mkdtemp(join(parent, "copy-")) : await stagingScratch(home, "project-copy");
   const discard = () => removeTree(scratch);
   try {
     const archiveDirectory = join(scratch, "archive"), outputsDirectory = join(scratch, "outputs");
     // Only this user can enter the scratch directory above. On a live Span the job is another user to these files.
-    for (const [directory, mode] of [[archiveDirectory, 0o755], [outputsDirectory, 0o777],
-      ...outputs.flatMap(path => parents(path).map(parent => [join(outputsDirectory, parent), 0o777] as const))] as const) {
+    await mkdir(archiveDirectory);
+    await chmod(archiveDirectory, 0o755);
+    for (const folder of ["", ...outputs.flatMap(parents)]) {
+      const directory = join(outputsDirectory, folder);
       await mkdir(directory, { recursive: true });
-      await chmod(directory, mode);
+      await chmod(directory, 0o777);
     }
     const dotGit = await lstat(join(project, ".git")).catch(() => undefined);
     const entries: FrozenEntry[] = [];
@@ -292,13 +299,14 @@ export function gitTrust(env: Readonly<Record<string, string>> | undefined) {
 
 /**
  * Run `run` on a copy of `project` staged while the fleet opens. After a zero exit the declared outputs are published to
- * the job's artifacts. `live` stages the copy in a job folder of a live Span. The copy is removed unless the provider cannot confirm that its exports were withdrawn.
+ * the job's artifacts. `parent` holds the copy instead of private staging, for a live Span that already exports it. The
+ * copy is removed unless the provider cannot confirm that its exports were withdrawn.
  */
 export async function runOnCopy(home: string, project: string, outputs: readonly string[], job: Pick<JobContext, "id" | "update">,
-  report: (line: string) => void, signal: AbortSignal, run: (staging: Promise<ProjectCopy>) => Promise<number>, live?: string) {
+  report: (line: string) => void, signal: AbortSignal, run: (staging: Promise<ProjectCopy>) => Promise<number>, parent?: string) {
   // A run refused before it needs the copy stops the copy too.
   const refused = new AbortController();
-  const staging = stageProjectCopy(home, project, outputs, AbortSignal.any([signal, refused.signal]), live);
+  const staging = stageProjectCopy(home, project, outputs, AbortSignal.any([signal, refused.signal]), parent);
   staging.catch(() => {});
   let status;
   try { status = await run(staging); }

@@ -27,11 +27,28 @@ export function parseVmStat(text: string) {
   return Math.floor(pages * Number(pageSize) / bytesPerMiB);
 }
 
-/** MemAvailable, capped by what the process's cgroup still allows when it has a limit. */
-export function linuxAvailableMemoryMiB(meminfo: string, constrainedBytes = constrainedMemory(), availableBytes = availableMemory()) {
+export function parseCgroupFileCache(stat: string) {
+  return [...stat.matchAll(/^(?:in)?active_file (\d+)$/gm)].reduce((bytes, [, count]) => bytes + Number(count), 0);
+}
+
+function cgroupFileCacheBytes() {
+  try {
+    const path = /^0::(\/.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1];
+    return path === undefined ? 0 : parseCgroupFileCache(readFileSync(`/sys/fs/cgroup${path}/memory.stat`, "utf8"));
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * MemAvailable, capped by what the process's cgroup still allows when it has a limit. Node counts the cgroup's file
+ * cache as used, but the kernel drops that cache before it refuses memory, as MemAvailable assumes for the host.
+ */
+export function linuxAvailableMemoryMiB(meminfo: string, constrainedBytes = constrainedMemory(), availableBytes = availableMemory(),
+  fileCacheBytes = constrainedBytes ? cgroupFileCacheBytes() : 0) {
   const host = parseMeminfo(meminfo);
   if (host === undefined) return;
-  return constrainedBytes ? Math.min(host, Math.floor(availableBytes / bytesPerMiB)) : host;
+  return constrainedBytes ? Math.min(host, Math.floor(Math.min(constrainedBytes, availableBytes + fileCacheBytes) / bytesPerMiB)) : host;
 }
 
 export function readHostAvailableMemoryMiB() {

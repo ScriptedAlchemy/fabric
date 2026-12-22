@@ -90,37 +90,6 @@ function batchTimes(record) {
   });
 }
 
-function splitGroupsTimes(record) {
-  const workload = ["browser", "c-build", "gzip-0", "gzip-1", "install", "pigz-0", "pigz-1", "project-build", "project-test"];
-  const providers = Object.keys(record.providers ?? {});
-  const identities = Object.values(record.providers ?? {});
-  requireEvidence(identities.length === 2 && identities.every(Boolean) && new Set(identities).size === 2,
-    "expected two distinct Groups providers");
-  return paired(5, (arm, hosts, round) => {
-    const label = arm + " machine arm, round " + round;
-    const run = onlyRound(record.runs.filter(run => run?.arm === arm && run.round === round), label);
-    const jobs = run.jobs ?? {};
-    requireEvidence(Object.keys(jobs).length === workload.length + 1 && jobs.probe && workload.every(id => jobs[id]),
-      label + " needs the nine workload jobs and the probe");
-    const workHosts = new Set(workload.map(id => jobs[id].host));
-    requireEvidence(run.proofs === 10 && sha256(run.resultSha256), label + " needs all ten verified proofs");
-    requireEvidence(Object.values(jobs).every(job => providers.slice(0, hosts).includes(job.host) && positive(job.cpuSeconds)) &&
-      workHosts.size === hosts, label + " needs ten jobs with useful work on every host");
-    return run.elapsedMs;
-  });
-}
-
-function pairedGroupsTimes(record) {
-  const proofs = Object.values(record.proofs ?? {});
-  requireEvidence(proofs.length === 10 && proofs.every(sha256), "expected ten aggregate Groups output proofs");
-  return paired(5, (arm, _hosts, round) => {
-    const label = arm + " machine arm, round " + round;
-    const [, , elapsedMs, , , , , cpuSeconds] = onlyRound(record.samples.filter(sample => sample?.[0] === round && sample[1] === arm), label);
-    requireEvidence(cpuSeconds?.length === 8 && cpuSeconds.every(positive), label + " needs CPU evidence for eight jobs");
-    return elapsedMs;
-  });
-}
-
 function row(work, mode, name, readTimes, { unitsPerSecond = 1000, showBoth = false } = {}) {
   const filename = name + ".json";
   try {
@@ -149,10 +118,6 @@ try {
       "Span", "span-developer-day-2026-12-13", developerTimes, { unitsPerSecond: 1, showBoth: true }),
     row("[24 hash jobs from one batch file](docs/reference.md#one-machine-versus-two)",
       "Batch", "batch-native-vm-arm-2026-12-06", batchTimes, { unitsPerSecond: 1 }),
-    row("[Eight CI tasks with gzip and pigz each split in two](docs/reference.md#one-machine-versus-two)",
-      "Groups", "groups-split-2026-12-12", splitGroupsTimes),
-    row("[Eight CI jobs with separate, unsplit gzip and pigz](demos/cluster/BENCHMARKS.md#paired-groups-workload-on-two-gb10-hosts)",
-      "Groups", "groups-paired-gb10-2026-12-13", pairedGroupsTimes),
   ].join("\n"));
 } catch (error) {
   console.error(error.message);

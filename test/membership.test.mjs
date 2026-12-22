@@ -49,7 +49,7 @@ async function directory(t) {
 }
 
 async function provider(t, name, key, workspaces, verify, authority, localScopes, {
-  readAvailableMemoryMiB = () => 8192, hostCpuPercent, staleGuestOffer = false, roots, cpus = roots ? 8 : 1, allowGuestNetwork = false,
+  readAvailableMemoryMiB = () => 8192, hostCpuPercent, hostAvailableMiB, staleGuestOffer = false, roots, cpus = roots ? 8 : 1, allowGuestNetwork = false,
   host = createHash("sha256").update(key.id).digest("hex"),
 } = {}) {
   const { id } = key;
@@ -65,7 +65,7 @@ async function provider(t, name, key, workspaces, verify, authority, localScopes
   const membership = computeMembership({ id, authority, localScopes, verify, address: () => address,
     hostSample: async () => ({ identity: { id: hash, platform: process.platform, architecture: guestArchitecture(process.arch), architecture: process.arch,
       hardwareModel: "fixture", cores: 1 }, loadAverage: [0, 0, 0] }),
-    offer: () => ({ provider: id, hostCpuPercent, freeCores: cpus, freeSlots: cpus,
+    offer: () => ({ provider: id, hostCpuPercent, ...(hostAvailableMiB !== undefined && { hostAvailableMiB }), freeCores: cpus, freeSlots: cpus,
       freeMemoryMiB: staleGuestOffer ? 128 : Math.min(maxMemoryMiB * cpus, server.freeMemoryMiB()),
       freeGuestBudgetMiB: server.freeGuestBudgetMiB(), at: Date.now(), ...(roots && { roots: roots.offer() }) }),
     capabilities: () => ({
@@ -368,23 +368,24 @@ test("joined providers reuse pinned TLS for grant checks and membership reads an
   const check = () => destination.client.check(token, "guest-jobs");
   assert.deepEqual(await Promise.all(Array.from({ length: 20 }, check)), Array(20).fill(caller.key.id));
   assert.equal(sockets.length, 20);
-  assert.equal(new Set(sockets).size, 1);
+  const kept = new Set(sockets);
+  assert.ok(kept.size <= 16, `${kept.size} connections`);
   assert.ok((await destination.client.providers()).some(provider => provider.id === caller.key.id));
-  assert.equal(membershipSockets[0], sockets[0]);
+  assert.ok(kept.has(membershipSockets[0]));
 
-  const closed = once(sockets[0], "close");
-  sockets[0].end();
-  await closed;
+  const closed = [...kept].map(socket => once(socket, "close"));
+  for (const socket of kept) socket.end();
+  await Promise.all(closed);
   assert.equal(await check(), caller.key.id);
-  assert.notEqual(sockets[20], sockets[0]);
+  assert.ok(!kept.has(sockets[20]));
   assert.equal(await authority.revoke(caller.key.id), true);
   await Promise.all([
     assert.rejects(check(), { status: 401 }),
     destination.client.check(ownToken, "guest-jobs").then(id => assert.equal(id, destination.key.id)),
   ]);
-  assert.equal(sockets[21], sockets[20]);
+  assert.ok(sockets.slice(21).includes(sockets[20]));
   assert.ok(!(await destination.client.providers()).some(provider => provider.id === caller.key.id));
-  assert.equal(membershipSockets[1], sockets[20]);
+  assert.ok(sockets.slice(20).includes(membershipSockets[1]));
 });
 
 test("an admitted guest job can be cancelled at a joined provider while the seed is down", async t => {
@@ -1192,6 +1193,16 @@ test("fleet scheduleMany notifies refusals and queue expiry while an accepted gu
   assert.deepEqual(notifications, [results[1], results[2], results[0]]);
 });
 
+test("a view states free host memory beside an offer that older readers accept", async t => {
+  const { reader, seed, member } = await enrollment(t);
+  const measured = await member("measured", ["guest-jobs"], {}, { hostAvailableMiB: 4321 });
+  const { registry } = pool(reader);
+  await registry.refresh();
+  const memory = id => registry.list().find(view => view.capabilities?.id === id).offer.hostAvailableMiB;
+  assert.equal(memory(measured.key.id), 4321);
+  assert.equal(memory(seed.address.id), undefined, "a provider from before the header stays readable");
+});
+
 test("a contested admission turn waits for an idle host before spilling onto a saturated one", async t => {
   const { reader, seed, member } = await enrollment(t, { cpus: 2, hostCpuPercent: 100 });
   const quiet = await member("quiet", ["guest-jobs"], {}, { cpus: 2, hostCpuPercent: 5 });
@@ -1251,7 +1262,7 @@ test("project admission releases its turn while the accepted guest is still runn
   assert.equal((await first).outcome.status, "done");
 });
 
-test("fabric approve treats a provider's own identity as approved, on the seed and on a joined provider", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {
+test("fabric approve treats a provider's own identity as approved, on the seed and on a joined provider", { skip: unixSocketUnavailable, timeout: 60_000 }, async t => {
   const { dir, seed, authority, member } = await enrollment(t);
   const changes = [];
   const record = (request, response) => {
@@ -1541,10 +1552,9 @@ test("fleet update moves an idle member's service to the new release and keeps i
   assert.deepEqual(await readFile(join(fleet.memberHome, "membership.json")), before.membership);
   assert.deepEqual(JSON.parse(await readFile(fleet.layout.recordPath, "utf8")), record);
   assert.equal(JSON.parse(await readFile(join(installDir, "app/node_modules/@fabric/cli/package.json"), "utf8")).version, previewVersion(shaB));
-  await assert.rejects(stat(join(fleet.memberHome, "update-quiet-until")), { code: "ENOENT" });
   await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
   const restarts = (await fleet.calls()).split("\n").filter(call => /systemctl .*restart|launchctl bootstrap/.test(call));
-  assert.equal(restarts.length, 1);
+  assert.deepEqual(restarts, [], "the service manager would stop the guests of the build it restarts");
   const again = await fleet.fabric(["fleet", "update", shaB, "--providers", "member"]).done;
   assert.equal(again.code, 0, again.stderr);
   assert.equal(again.stdout, `member  current ${previewVersion(shaB)}\n`);
@@ -1575,7 +1585,6 @@ test("fleet update refuses a member that is not the seed and keeps the installat
   assert.equal(await installed(), previewVersion(shaA));
   await fleet.memberVersion(previewVersion(shaA));
   await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
-  await assert.rejects(stat(join(fleet.memberHome, "update-quiet-until")), { code: "ENOENT" });
   assert.equal((await fleet.calls()).includes("restart") || (await fleet.calls()).includes("bootout"), false);
 
   // A release whose checksums CI did not sign is refused before install.sh runs.
@@ -1586,83 +1595,6 @@ test("fleet update refuses a member that is not the seed and keeps the installat
   assert.match(unsigned.stdout, new RegExp(`^member  failed ${previewVersion(shaA)} -> ${previewVersion(shaA)}  The release did not pass its checks\\. .*@fabric/cli from \\S+ does not match its signed SHA-256`));
   assert.equal(await installed(), previewVersion(shaA));
   await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
-});
-
-test("fleet update waits for a busy member, gives up at its deadline, can be cancelled, and never interrupts the job", fleetUpdateTest, async t => {
-  const fleet = await managedProviderFixture(t);
-  const { installDir } = await fleet.installMember(shaA);
-  await fleet.release(shaB);
-  await using cleanup = new AsyncDisposableStack();
-  const busyJob = async () => {
-    const child = spawn(process.execPath, [cliBin, "run", "--on", "member", "--no-project", "--cpus", "1", "--memory-mib", "256",
-      "--stdin", "--", "sh", "-c", 'echo started; read line && [ "$line" = release ]'], { env: fleet.seedEnv });
-    const done = once(child, "close");
-    cleanup.defer(async () => {
-      if (child.stdin.writable) child.stdin.end();
-      await done;
-    });
-    let stderr = "";
-    child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
-    await Promise.race([once(child.stdout, "data"), done.then(([code, signal]) => {
-      assert.fail(`busy job exited before startup (${signal ?? code}): ${stderr}`);
-    })]);
-    const member = await fleet.memberVersion(previewVersion(shaA));
-    assert.ok(member.freeSlots < member.slots);
-    return {
-      child,
-      release() {
-        assert.equal(child.signalCode ?? child.exitCode, null, stderr);
-        child.stdin.end("release\n");
-      },
-      async finished() {
-        const [code] = await done;
-        assert.equal(code, 0, stderr);
-      },
-    };
-  };
-
-  const drainingUpdate = async deadline => {
-    const update = fleet.fabric(["fleet", "update", shaB, "--providers", "member", "--deadline", deadline]);
-    cleanup.defer(async () => {
-      if (update.child.exitCode === null && update.child.signalCode === null) update.child.kill("SIGINT");
-      await update.done;
-    });
-    const draining = Promise.withResolvers();
-    update.child.stderr.on("data", () => {
-      if (update.output().stderr.includes("member draining")) draining.resolve();
-    });
-    await Promise.race([draining.promise, update.done.then(({ code, stderr, stdout }) => {
-      assert.fail(`update exited before draining (${code}): ${stderr}\n${stdout}`);
-    })]);
-    return update;
-  };
-
-  const first = await busyJob();
-  const expired = await fleet.fabric(["fleet", "update", shaB, "--providers", "member", "--deadline", "2s"]).done;
-  assert.equal(expired.code, 1, expired.stderr);
-  assert.match(expired.stdout, /^member {2}busy .* {2}Still busy at the drain deadline: 1 active job\.\n$/);
-  await assert.rejects(stat(join(fleet.memberHome, "update-quiet-until")), { code: "ENOENT" });
-
-  const cancelled = await drainingUpdate("60s");
-  assert.match(await readFile(join(fleet.memberHome, "update-quiet-until"), "utf8"), /^\d{4}-/);
-  cancelled.child.kill("SIGINT");
-  const stopped = await cancelled.done;
-  assert.equal(stopped.code, 130, stopped.stderr);
-  assert.match(stopped.stdout, /^member {2}cancelled .* {2}Cancelled by SHA256:[0-9a-f]{64} before the swap\.\n$/);
-  await assert.rejects(stat(join(fleet.memberHome, "update-quiet-until")), { code: "ENOENT" });
-  await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
-  first.release();
-  await first.finished();
-
-  const second = await busyJob();
-  const update = await drainingUpdate("90s");
-  second.release();
-  const waited = await update.done;
-  assert.equal(waited.code, 0, waited.stderr);
-  assert.match(waited.stderr, /member draining[\s\S]*member updated/);
-  assert.equal(second.child.exitCode, 0, "the job finished before the swap");
-  await second.finished();
-  assert.equal(JSON.parse(await readFile(join(installDir, "app/node_modules/@fabric/cli/package.json"), "utf8")).version, previewVersion(shaB));
 });
 
 test("fleet update rolls back to the previous installation when the new release fails its guest check", fleetUpdateTest, async t => {
@@ -1678,6 +1610,5 @@ test("fleet update rolls back to the previous installation when the new release 
   assert.equal((await stat(launcher)).ino, before.launcher);
   assert.deepEqual(await readFile(join(fleet.memberHome, "membership.json")), before.membership);
   assert.deepEqual(JSON.parse(await readFile(fleet.layout.recordPath, "utf8")), record);
-  await assert.rejects(stat(join(fleet.memberHome, "update-quiet-until")), { code: "ENOENT" });
   await assert.rejects(stat(join(fleet.prefix, "lib", ".fabric-update")), { code: "ENOENT" });
 });

@@ -126,7 +126,7 @@ test("a root upload in flight counts against a guest's work disk, and a work dis
   const { mkdir } = fsp;
   let entered = Promise.withResolvers(), proceed = Promise.withResolvers();
   t.mock.method(fsp, "mkdir", async (path, ...args) => {
-    if (path === join(storage, ".upload")) {
+    if (path === join(storage, `.upload-${process.pid}`)) {
       entered.resolve();
       await proceed.promise;
     }
@@ -260,7 +260,7 @@ test("a work disk and a root upload on one filesystem share its free space in ei
   const { mkdir } = fsp;
   const entered = Promise.withResolvers(), proceed = Promise.withResolvers();
   t.mock.method(fsp, "mkdir", async (path, ...args) => {
-    if (path === join(storage, ".upload")) {
+    if (path === join(storage, `.upload-${process.pid}`)) {
       entered.resolve();
       await proceed.promise;
     }
@@ -347,7 +347,7 @@ test("unrelated blocks at the publication name never pay for a TLS or image uplo
   for (const kind of ["TLS archive", "RDMA image"]) {
     const entered = Promise.withResolvers(), proceed = Promise.withResolvers();
     t.mock.method(fsp, "mkdir", async (path, ...args) => {
-      if (path === join(storage, ".upload")) {
+      if (path === join(storage, `.upload-${process.pid}`)) {
         entered.resolve();
         await proceed.promise;
       }
@@ -724,14 +724,14 @@ else if (mode === "wait") {
   const written = [];
   const { open } = fsp;
   t.mock.method(fsp, "open", (path, ...args) => {
-    if (path === join(storage, ".upload", "root.tar") && args[0] === "wx") written.push(String(path));
+    if (path === join(storage, `.upload-${process.pid}`, "root.tar") && args[0] === "wx") written.push(String(path));
     return open(path, ...args);
   });
   syncBuiltinESMExports();
   const refusedEarly = start({ links, builder }, { fallback: true, sent: () => assert.fail("a receiver that refuses before it is ready sends no connection details") });
   assert.equal((await refusedEarly.transfer).status, "failed", "the invalid archive does not build an image");
   assert.equal(refusedEarly.streamed(), 1, "the root is sent once, as a TLS archive");
-  assert.deepEqual(written, [join(storage, ".upload", "root.tar")], "and received once, into the store's own staging directory");
+  assert.deepEqual(written, [join(storage, `.upload-${process.pid}`, "root.tar")], "and received once, into the store's own staging directory");
   if (process.platform === "linux") assert.equal((await diskBacking(storage)).kind, "disk");
   assert.deepEqual([roots.pendingBytes(), roots.pinnedMiB(), await readdir(storage)], [0, 0, []], "the refusal leaves no promise, no headroom charge and no upload");
   assert.deepEqual((await readdir(directory)).filter(name => name.startsWith("builder-")), []);
@@ -1091,7 +1091,7 @@ test("a provider receives a root over RoCEv2 onto its cache filesystem and publi
     const receive = (job, signal, connect) => roots.stageRdma({ links: [link], builder }, root, job, member, signal, 1024, 1024, connect);
     const send = (frame, digest = root.sha256) => startRootRdma(helper.path,
       ["send", source, String(bytes), digest, "1024", self.address, self.address, String(frame.ports[0])], frame.secret, t.signal);
-    const upload = () => readdir(join(storage, ".upload")).catch(() => []);
+    const upload = () => readdir(join(storage, `.upload-${process.pid}`)).catch(() => []);
     const memory = BigInt(fs.statfsSync("/dev/shm", { bigint: true }).type);
 
     let sender;
@@ -1104,7 +1104,7 @@ test("a provider receives a root over RoCEv2 onto its cache filesystem and publi
     const cancel = new AbortController();
     let partial;
     await assert.rejects(receive(randomUUID(), cancel.signal, () => {
-      partial = fs.statSync(join(storage, ".upload", "root.img"));
+      partial = fs.statSync(join(storage, `.upload-${process.pid}`, "root.img"));
       cancel.abort(new Error("the submitter left"));
     }), /the submitter left/);
     assert.equal(partial.size, bytes, "the receiver held the whole file on disk before the provider answered");
@@ -1116,7 +1116,7 @@ test("a provider receives a root over RoCEv2 onto its cache filesystem and publi
     let during, staging;
     const staged = await receive(job, t.signal, frame => {
       during = roots.pinnedMiB();
-      staging = fs.statfsSync(join(storage, ".upload", "root.img"), { bigint: true }).type;
+      staging = fs.statfsSync(join(storage, `.upload-${process.pid}`, "root.img"), { bigint: true }).type;
       sender = send(frame);
     });
     assert.ok(typeof staged === "object" && "transferMs" in staged, JSON.stringify(staged));

@@ -380,8 +380,10 @@ test("update leaves another operation's staging and unknown installation files a
 
 test("cancellation of a preview install leaves the command usable", async t => {
   const { bin, prefix, update, installedVersion, command } = await updateFixture(t);
-  await writeFile(join(bin, "npm"), '#!/bin/sh\nkill -TERM "$UPDATE_PID"\n');
-  assert.equal(update().status, 143);
+  // The download is still running when the signal arrives. One that ended first would fail the update instead.
+  await writeFile(join(bin, "npm"), '#!/bin/sh\nkill -TERM "$UPDATE_PID"\nexec sleep 3600\n');
+  const cancelled = update();
+  assert.equal(cancelled.status, 143, cancelled.stderr);
   assert.equal(await installedVersion(), "1.0.0");
   assert.equal(spawnSync(command, ["help", "update"]).status, 0);
   await assertNoStaging(prefix);
@@ -399,7 +401,7 @@ test("update moves an installed service from a private copy to the updated insta
   const result = update();
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, new RegExp(`now runs ${installDir} instead of ${previous.cli}`));
-  assert.match(result.stdout, /fabric service restart when its provider is idle/);
+  assert.match(result.stdout, /Run fabric service restart to start the new version. It takes new work at once/);
   const record = JSON.parse(await readFile(layout.recordPath, "utf8"));
   assert.deepEqual(record, {
     schema: 1, command: "join", args: previous.args, home, cwd: root, logPath: previous.logPath,

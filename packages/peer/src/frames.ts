@@ -9,6 +9,9 @@ export const peerKeepaliveMs = 15_000;
 const empty = Buffer.alloc(0);
 const tag = Buffer.alloc(16);
 
+/** An echo with this handle also says that its sender takes no new work. An older peer only answers the echo. */
+const retiringHandle = 1;
+
 export interface PeerCall {
   readonly operation: PeerOperation;
   readonly stream: number;
@@ -61,6 +64,7 @@ export class PeerFrames {
   #nextStream: number;
   readonly #localHigh: boolean;
   #header: PeerHeader | undefined;
+  #retiring = false;
 
   constructor(socket: Duplex, initiator: boolean, handler: Handler, activity = () => {}, keepaliveMs = peerKeepaliveMs) {
     this.#socket = socket;
@@ -96,6 +100,15 @@ export class PeerFrames {
   }
 
   get idle() { return this.#retained === 0 && this.#pending.size === this.#unreferenced.size && this.#activeFrames === 0; }
+
+  /** The peer's process is being replaced: calls on this session still finish, and new work belongs on a new one. */
+  get retiring() { return this.#retiring; }
+
+  announceRetirement() {
+    if (this.signal.aborted) return;
+    void this.exchange({ operation: peerOperation.echo, stream: this.newStream(), handle: retiringHandle }, this.signal, { unref: true })
+      .catch(() => {});
+  }
 
   retain() {
     this.signal.throwIfAborted();
@@ -238,6 +251,7 @@ export class PeerFrames {
     }
     if (frame.operation === peerOperation.echo) {
       if (body.length) throw new Error("Peer echo carries a body");
+      if (frame.handle === retiringHandle) this.#retiring = true;
       this.#write({ ...frame, sequence: ++this.#sent, direction: 1, length: 0 }, empty);
       return;
     }

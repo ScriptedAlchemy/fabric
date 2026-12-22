@@ -123,7 +123,7 @@ matching platform package, then runs `fabric doctor`. A missing or invalid
 signature or a failed check leaves the current command, service and
 enrollment in place. This update requires a successful preview job on `main`.
 
-The update replaces the installation in one step and removes the old files. It preserves the command path, enrollment and grants. A service installed with `fabric service install` runs from the managed installation, so it starts the new version at its next restart. The update also moves a service that ran from another copy onto the managed installation without restarting it. When its provider has no jobs, run `fabric service restart`. `fabric status` shows the version each provider runs. Update each host separately and check `fabric status` before moving to the next one. Source checkouts and npm installs use their original installation method.
+The update replaces the installation in one step and removes the old files. It preserves the command path, enrollment and grants. A service installed with `fabric service install` runs from the managed installation, so it starts the new version when you run `fabric service restart`. That starts the new build beside the running one, and [jobs continue](#jobs-during-an-update). The update also moves a service that ran from another copy onto the managed installation without restarting it. `fabric status` shows the version each provider runs. Update each host separately and check `fabric status` before moving to the next one. Source checkouts and npm installs use their original installation method.
 
 ### Move to prebuilt guests
 
@@ -154,13 +154,46 @@ fabric fleet update "$COMMIT"
 fabric fleet update "$COMMIT" --providers beta,gamma --deadline 2h
 ```
 
-Each provider must run as a Fabric service, set up by `fabric init`, `fabric add` or `fabric service install`. Foreground providers cannot restart themselves. A provider accepts the update only from its fabric's seed or from itself. It downloads all twelve tarballs and checks their signed checksums and versions as `fabric update` does. It then declines new jobs, like `fabric quiet`, and waits until its jobs and peer sessions end. `--deadline` bounds that wait and defaults to 30 minutes. A provider still busy at the deadline keeps its installation and reports `busy`.
+Each provider must run as a Fabric service, set up by `fabric init`, `fabric add` or `fabric service install`. Foreground providers cannot restart themselves. A provider accepts the update only from its fabric's seed or from itself. It downloads all twelve tarballs and checks their signed checksums and versions as `fabric update` does. It then swaps its managed installation and starts the new build beside the old one. `--deadline` says how long the old build may finish its jobs and defaults to 60 minutes.
 
-A drained provider swaps its managed installation and restarts its service. The new provider must answer with the new version and boot a guest from the new installation, in its native VM when it has one. If any step fails, the provider swaps the previous installation back, restores the service definition and restarts again. The launcher, service settings and enrollment stay in every case. This machine's provider updates last.
+The new provider must answer with the new version and boot a guest from the new installation, in its native VM when it has one. If any step fails, the provider swaps the previous installation back and restores the service definition. A build that never started leaves the old one serving. The launcher, service settings and enrollment stay in every case. This machine's provider updates last.
 
-The update has its own pause. `fabric quiet off` clears only the operator’s pause, and finishing the update leaves any operator pause intact. Ctrl-C requests cancellation using the same update ID even if the start reply was lost. Once the provider hands the swap to its helper, the helper finishes or rolls back. If the result is `unknown`, check the provider’s status before retrying.
+An update never pauses a provider, and it leaves a `fabric quiet` pause as it is. Ctrl-C requests cancellation using the same update ID even if the start reply was lost. Once the provider hands the swap to its helper, the helper finishes or rolls back. If the result is `unknown`, check the provider’s status before retrying.
 
-The command prints one line per provider, such as `beta  updated 0.0.0-preview.1a2b… -> 0.0.0-preview.3c4d…`. Other results are `current`, `busy`, `cancelled`, `refused`, `failed`, `rolled-back` and `unreachable`. `fabric status` shows the version each provider runs.
+The command prints one line per provider, such as `beta  updated 0.0.0-preview.1a2b… -> 0.0.0-preview.3c4d…`. Other results are `current`, `cancelled`, `refused`, `failed`, `rolled-back` and `unreachable`. `fabric status` shows the version each provider runs.
+
+### Jobs during an update
+
+The service's own process holds the provider's port and control socket, and runs each build as a child. In a handover the new build does its slow startup first. The old build then stops taking work, and the new one listens on the same sockets. Connections made in between wait in the socket's queue. The old build keeps its guests, their mounts and the exports it published. It exits when they end, and at the deadline the service stops it. Until then its guests count against the machine's cores, memory and job slots.
+
+A new build that fails to start gives the sockets back to the old one. So does one that dies later, as long as an old build still runs. An old build without jobs stays ready for 15 seconds, and `fabric fleet update` reports `updated` only after the new build has lasted that long.
+
+Each build limits new internet connections for its own guests. While two run, the machine can open up to twice `--guest-connection-rate`.
+
+Some things still end or fail.
+
+- `systemctl --user restart fabric.service`, `launchctl bootout`, `fabric service install` over an existing service and a changed `--listen` replace the service's own process, which stops every guest. The service process itself also changes only then.
+- The first update from a version without handovers restarts the provider once.
+- A guest that mounts an export from the updated machine must have mounted it before the handover. A job that published files and was still waiting for a provider fails with `unknown export`.
+- A Span that is still opening on the machine fails at once and can be opened again.
+
+An open Span continues on the old builds of all its members, whatever the new ones run. When a release changes how Span members talk to each other, a new Span opens once every member has the new build, from a client with the same version. Until then it is refused before anything boots.
+
+### Go back to an earlier version
+
+An earlier version that supports handovers installs like any other update, and running jobs continue.
+
+A version from before handovers cannot take over from a running provider. `fabric fleet update` to it fails and leaves the current version serving, with the result `rolled-back` and `The new build did not start`. To go back that far, use the service manager, which stops every guest on the machine. Run these on that machine when it is idle.
+
+```sh
+fabric update --preview "$OLD_COMMIT"
+# Linux
+systemctl --user restart fabric.service
+# macOS
+launchctl kickstart -k "gui/$UID/fabric"
+```
+
+The enrollment stays. `fabric status` shows the version that runs.
 
 ## Find a machine on the LAN
 

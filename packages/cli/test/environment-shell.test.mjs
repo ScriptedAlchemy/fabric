@@ -70,7 +70,7 @@ test("a terminal survives disconnect, rejects concurrent clients, and reattaches
     await env.request("ready");
     assert.equal(io.signal.aborted, false);
     const refusedInput = new PassThrough();
-    refusedInput.end("actor message");
+    refusedInput.end("refused input");
     await assert.rejects(env.request("exec", t.signal, ["after-shell"], refusedInput), /shell.*active/);
 
     for (let index = 1; index <= 8; index++) await io.onStdout(Buffer.alloc(65536, index));
@@ -81,7 +81,7 @@ test("a terminal survives disconnect, rejects concurrent clients, and reattaches
     assert.deepEqual(await Promise.race([resized.promise, reattached]), terminalResize(50, 120));
     exit.resolve();
     assert.equal(await reattached, 17);
-    assert.equal(refusedInput.read()?.toString(), "actor message");
+    assert.equal(refusedInput.read()?.toString(), "refused input");
     assert.equal(terminals, 1);
     assert.deepEqual(Buffer.concat(output), Buffer.concat([6, 7, 8].map(byte => Buffer.alloc(65536, byte))));
     assert.deepEqual(Buffer.concat(errors), Buffer.from([0xfe]));

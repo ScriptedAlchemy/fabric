@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { networkFor, writeRecord } from "@fabric/bench";
@@ -16,7 +16,7 @@ import { enrolledWorkspaces } from "./shell.ts";
 import { resourceRefusal, unmeasured } from "./speed-host.ts";
 import { guestLimits, guestSpeed, withCeiling } from "./speed-guest.ts";
 import { measureLink } from "./speed-links.ts";
-import { stagingDirectory } from "./staging.ts";
+import { stagingScratch } from "./staging.ts";
 import { errorMessage } from "@fabric/contract/wire";
 import { benchmarkLinks, parseHostDetails, remoteSpeed } from "./speed-remote.ts";
 import type { SpeedPeer } from "./speed-remote.ts";
@@ -204,7 +204,7 @@ export async function speedBenchCommand(args: string[], signal: AbortSignal) {
   }
   const local = values["local-providers"] !== undefined;
   if (local && values["local-providers"] !== "2") throw new UsageError("--local-providers must be 2 for the speed benchmark");
-  const directory = local ? await mkdtemp(join(await stagingDirectory(fabricHome(), "speed-bench"), "local-")) : undefined;
+  const directory = local ? await stagingScratch(fabricHome(), "speed-bench") : undefined;
   const fixture = directory === undefined ? undefined : localMembership(directory);
   try {
     if (fixture) {

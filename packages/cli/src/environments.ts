@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { errorMessage, field } from "@fabric/contract/wire";
 import { mainModule } from "./build-dir.ts";
-import { active, EnvironmentOutcomeUnknown, EnvironmentRefused, guestSession, interruptedSession, recoverSession, requestEnvironment, runningProviders, serveEnvironment, stopSession } from "./environment-session.ts";
+import { active, EnvironmentOutcomeUnknown, guestSession, interruptedSession, recoverSession, requestEnvironment, runningProviders, serveEnvironment, stopSession } from "./environment-session.ts";
 import { holdStopped } from "./live-span.ts";
 import { catalogLock, createEntry, entries, entryPath, liveSource, operationLock, parseConfig, present, readRecord, reclaimStaging, registry, removeEntry, requireLock, workspaceDirectory, workspaceFile, writeWorkspaceFile } from "./environment-store.ts";
 import type { EnvironmentRecord } from "./environment-store.ts";
@@ -20,7 +20,6 @@ import { worktreeIdentity } from "./git-workspace.ts";
 import { developmentProfile, projectConfig } from "./project-profile.ts";
 import { projectDirectory } from "./project.ts";
 import { history } from "./jobs.ts";
-import { claimActorDispatch, refuseActorDispatch } from "./sdk-actor.ts";
 import { duration, environmentUsage, recordDescriptor, reportDescriptor, UsageError } from "./usage.ts";
 
 function count(args: string[], n: number) {
@@ -175,7 +174,7 @@ async function createEnvironment(args: string[], directory: string, signal: Abor
     }
     const where = profile?.placement;
     if (!where) throw new UsageError("--placement project needs a single project with placement in fabric.ts.");
-    if (where === "fleet" || where === "auto") placement = "fleet";
+    if (where === "fleet") placement = "fleet";
     else if ("on" in where) provider = where.on;
     else if ("requires" in where) requires = where.requires;
     else { placement = "span"; members = [...where.span]; }
@@ -320,7 +319,7 @@ export async function environmentCommand(args: string[], signal: AbortSignal, ex
     await manage(action, rest, directory, signal);
     return 0;
   }
-  let command: string[], stdin: boolean, reportFd = 2, recordFd: number | undefined, ticket: string | undefined;
+  let command: string[], stdin: boolean, reportFd = 2, recordFd: number | undefined;
   const name = rest[0] ?? "";
   const path = entryPath(directory, name);
   if (action === "shell") {
@@ -332,24 +331,18 @@ export async function environmentCommand(args: string[], signal: AbortSignal, ex
     const opts = at >= 0 ? rest.slice(1, at) : [];
     if (at < 1 || !rest[at + 1]) throw new UsageError(environmentUsage);
     const { values } = parseArgs({ args: opts, options: {
-      stdin: { type: "boolean" }, "report-fd": { type: "string" }, "record-fd": { type: "string" }, "actor-dispatch": { type: "string" },
+      stdin: { type: "boolean" }, "report-fd": { type: "string" }, "record-fd": { type: "string" },
     } });
     reportFd = reportDescriptor(values["report-fd"]) ?? 2;
     recordFd = recordDescriptor(values["record-fd"], reportFd);
-    ticket = values["actor-dispatch"];
     command = rest.slice(at + 1);
     stdin = !!values.stdin;
   }
-  async function notDispatched(error: unknown): Promise<never> {
-    if (ticket !== undefined) await refuseActorDispatch(fabricHome(), ticket);
-    throw error;
-  }
-  if (ticket !== undefined) await claimActorDispatch(fabricHome(), ticket);
-  const record = await readRecord(path).catch(notDispatched);
+  const record = await readRecord(path);
   if (expectedId && record.id !== expectedId) throw new Error("This environment has been replaced.");
   const workload = createHash("sha256").update(JSON.stringify([record.id, command])).digest("hex");
   const interactive = action === "shell" && process.stdin.isTTY && process.stdout.isTTY;
-  using store = await history().catch(notDispatched);
+  using store = await history();
   return await store.track({
     mode: record.placement === "span" ? "span" : "environment",
     ...(interactive && { terminal: name }),
@@ -358,11 +351,11 @@ export async function environmentCommand(args: string[], signal: AbortSignal, ex
     requested: { ...(record.cpus && { cpus: record.cpus }), ...(record.memoryMiB && { memoryMiB: record.memoryMiB }) },
   }, signal, async job => {
     writeSync(reportFd, `fabric: job ${job.id} · environment ${name}\n`);
-    try {
+    { // Release the lock before the command runs.
       using held = await operationLock(directory, path, job.signal);
       if ((await readRecord(path)).id !== record.id) throw new Error("This environment has been replaced.");
       await startSession(path, record, job.signal);
-    } catch (error) { return notDispatched(error); }
+    }
     using terminal = interactive
       ? shellTerminal(process.stdin, process.stdout, process.env.TERM || "xterm") : undefined;
     try {
@@ -372,7 +365,6 @@ export async function environmentCommand(args: string[], signal: AbortSignal, ex
       return await requestEnvironment(path, record.id, terminal ? "shell" : "exec", requestSignal, terminal?.argv ?? verified,
         terminal?.bytes ?? (stdin ? process.stdin : undefined), process.stdout, process.stderr, job);
     } catch (error) {
-      if (error instanceof EnvironmentRefused) return notDispatched(error);
       if (!(error instanceof EnvironmentOutcomeUnknown)) throw error;
       job.update({ state: "unknown", problem: error.message });
       writeSync(reportFd, `fabric: ${error.message}\n`);

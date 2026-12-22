@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Writable } from "node:stream";
-import { decodeJsonText, guestArchitecture, guestPlatform, jobInputsAt, parseReceipt } from "@fabric/contract";
+import { decodeJsonText, jobInputsAt, parseReceipt } from "@fabric/contract";
 import type { GuestArchitecture, GuestNetwork, GuestReceipt, ProviderId, ReadyProviderView, Sha256 } from "@fabric/contract";
-import { errorMessage } from "@fabric/contract/wire";
+import { errorMessage, field } from "@fabric/contract/wire";
 import { privateRead, privateWrite } from "@fabric/provider/provider-identity";
 import { active, EnvironmentOutcomeUnknown, EnvironmentRefused, EnvironmentUnavailable, requestEnvironment } from "./environment-session.ts";
 import { mainModule, version } from "./build-dir.ts";
@@ -61,23 +61,27 @@ export const liveLimits = {
 /** What a guest of its own gets when a run names no size. */
 const defaultSize = { cpus: 1, memoryMiB: 2048 };
 
+async function rootDigest(home: string, archive: string, signal: AbortSignal) {
+  return (await readLocalRoot(archive, performance.now() + guestAdmissionMs(true), signal, join(home, "root-digests"))).sha256;
+}
+
 /** Measure each member once, and publish the Span to `fabric run`. Returns what withdraws it. */
 export async function publishLiveSpan(home: string, path: string, record: EnvironmentRecord, views: readonly ReadyProviderView[],
   span: Pick<OpenSpan, "run">, signal: AbortSignal) {
-  const { sha256: root } = await readLocalRoot(record.root!, performance.now() + guestAdmissionMs(true), signal, join(home, "root-digests"));
+  const root = await rootDigest(home, record.root!, signal);
+  const alone = views.length === 1;
   const members: LiveMember[] = [];
   for (const view of views) {
     const { id, name, platform, architecture, backends } = view.capabilities;
     const backend = backends.find(offer => offer.kind === "native-vm");
     if (!backend) throw new Error(`Provider ${name} runs no native guest.`);
-    const result = await span.run("/bin/sh", ["-c", `/bin/sh -c 'cat /proc/sys/kernel/random/boot_id /sys/devices/system/cpu/online; nproc; sed -n "s/^MemTotal: *\\([0-9]*\\) kB/\\1/p" /proc/meminfo'`], {
-      signal, cwd: "/", ...(views.length > 1 && { env: { FABRIC_SPAN_TARGET: name } }) });
+    const onMember = (script: string) => span.run("/bin/sh", ["-c", script], { signal, cwd: "/", ...(!alone && { env: { FABRIC_SPAN_TARGET: name } }) });
+    const result = await onMember(`/bin/sh -c 'cat /proc/sys/kernel/random/boot_id /sys/devices/system/cpu/online; nproc; sed -n "s/^MemTotal: *\\([0-9]*\\) kB/\\1/p" /proc/meminfo'`);
     const [bootId, cpuList, cpus, kib] = result.stdout.trim().split("\n");
     if (result.exitCode !== 0 || !bootId || !cpuList || !kib) throw new Error(`Could not read the live Span's guest on ${name}. ${result.error ?? result.stderr}`);
     // The origin runs no jobs unless it is alone. An older guest image cannot give a job a network, so find out now.
-    if (views.length === 1 || view !== views[0]) {
-      const job = await span.run("/bin/sh", ["-c", "/usr/local/bin/fabric-job --user root --memory-mib 64 -- /bin/true"], {
-        signal, cwd: "/", ...(views.length > 1 && { env: { FABRIC_SPAN_TARGET: name } }) });
+    if (alone || view !== views[0]) {
+      const job = await onMember("/usr/local/bin/fabric-job --user root --memory-mib 64 -- /bin/true");
       if (job.exitCode !== 0) throw new Error(`The live Span's guest on ${name} cannot run jobs. ${job.error ?? job.stderr.trim()}`);
     }
     members.push({ id, name, platform, architecture, backend, bootId,
@@ -86,7 +90,7 @@ export async function publishLiveSpan(home: string, path: string, record: Enviro
   if (new Set(members.map(member => member.bootId)).size !== members.length) throw new Error("Two members of the live Span answered from one guest.");
   await privateWrite(recordFile(path), JSON.stringify({ id: record.id, version, root, members } satisfies LiveRecord));
   await removeTree(attemptFile(path));
-  return () => removeTree(recordFile(path));
+  return () => retireLiveSpan(path);
 }
 
 /** Take no more jobs. Those already running are not affected. */
@@ -105,15 +109,14 @@ export function nextStart(attempt: { at: number; failures: number } | undefined)
 
 /** Start a Span that is down, in the background, for the runs after this one. */
 async function startInBackground(path: string, name: string) {
-  if (await present(stoppedFile(path))) return false;
+  if (await present(stoppedFile(path))) return;
   const bytes = await privateRead(attemptFile(path)).catch(() => undefined);
   const decoded = bytes && decodeJsonText(bytes.toString());
   const attempt = decoded?.ok ? decoded.value as { at: number; failures: number } : undefined;
-  if (Date.now() < nextStart(attempt)) return false;
+  if (Date.now() < nextStart(attempt)) return;
   // A start that succeeds removes the record.
   await privateWrite(attemptFile(path), JSON.stringify({ at: Date.now(), failures: (attempt?.failures ?? -1) + 1 }));
   spawn(process.execPath, [mainModule, "env", "start", name], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
-  return true;
 }
 
 export interface LiveSpan {
@@ -166,10 +169,9 @@ export async function findLiveSpan(home: string, job: LiveRequest, signal: Abort
   for (const record of await entries(registry)) {
     const path = entryPath(registry, record.name, record.kind);
     if (record.kind !== "environment" || !record.jobs) continue;
-    const digest = async (archive: string) => (await readLocalRoot(archive, performance.now() + guestAdmissionMs(true), signal, join(home, "root-digests"))).sha256;
     if (!active(path)) {
-      sha256 ??= await digest(job.root);
-      if (await digest(record.root!).catch(() => undefined) === sha256) await start(path, record.name);
+      sha256 ??= await rootDigest(home, job.root, signal);
+      if (await rootDigest(home, record.root!, signal).catch(() => undefined) === sha256) await start(path, record.name);
       continue;
     }
     const bytes = await privateRead(recordFile(path)).catch(() => undefined);
@@ -184,7 +186,7 @@ export async function findLiveSpan(home: string, job: LiveRequest, signal: Abort
     }
     const members = suitableMembers(live.members, record, job);
     if (!members.length) continue;
-    sha256 ??= await digest(job.root);
+    sha256 ??= await rootDigest(home, job.root, signal);
     if (sha256 === live.root) return { path, record, directory: await workspaceDirectory(path), root: live.root, origin: live.members[0]!, members };
   }
 }
@@ -192,7 +194,11 @@ export async function findLiveSpan(home: string, job: LiveRequest, signal: Abort
 export async function liveJobDirectory(span: LiveSpan, job: string) {
   const directory = join(span.directory, job);
   await mkdir(directory, { mode: 0o700 });
-  return { directory, discard: () => removeTree(directory) };
+  return { directory, async discard() {
+    for (const file of ["launch", "command", startedFile, `${startedFile}.new`]) await rm(join(directory, file), { force: true });
+    // A copy or input whose export could not be confirmed withdrawn is still in here. Its run has named the path.
+    await rmdir(directory).catch(error => { if (field(error, "code") !== "ENOTEMPTY") throw error; });
+  } };
 }
 
 /**
@@ -234,17 +240,17 @@ export async function runLive(span: LiveSpan, directory: string, requested: Requ
 
   const deadline = new AbortController(), settled = new AbortController();
   let startedAt: number | undefined;
-  let placed: LiveMember | undefined;
+  const memberOf = (bootId: string) => span.members.find(member => member.bootId === bootId);
+  const placedOn = (member: LiveMember | undefined) => member && { placement: member.name, providers: [member.id] };
   const readStarted = () => readFile(join(directory, startedFile), "utf8").catch(() => undefined);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const started = (async () => {
     while (!settled.signal.aborted) {
       const bootId = await readStarted();
       if (bootId !== undefined) {
-        placed = span.members.find(member => member.bootId === bootId);
         startedAt = performance.now();
         if (requested.timeoutMs !== undefined) timer = setTimeout(() => deadline.abort(new DOMException("The job reached its timeout.", "TimeoutError")), requested.timeoutMs);
-        job.update({ state: "running", ...(placed && { placement: placed.name, providers: [placed.id] }) });
+        job.update({ state: "running", ...placedOn(memberOf(bootId)) });
         io.onDispatch?.();
         return;
       }
@@ -254,8 +260,8 @@ export async function runLive(span: LiveSpan, directory: string, requested: Requ
   const sink = (write: GuestIo["stdout"]) => new Writable({ write(chunk, _, done) { Promise.resolve(write(chunk)).then(() => done(), done); } });
   let receipt: unknown;
   const guest = `/workspace/${job.id}`;
-  const pin = target && span.members[0] !== span.origin ? `FABRIC_SPAN_TARGET=${span.members[0]!.name}` : "FABRIC_SPAN=remote";
-  const alone = span.members[0]!.id === span.origin.id;
+  const alone = span.members[0] === span.origin;
+  const pin = target && !alone ? `FABRIC_SPAN_TARGET=${span.members[0]!.name}` : "FABRIC_SPAN=remote";
   try {
     const status = await requestEnvironment(span.path, span.record.id, "exec", AbortSignal.any([signal, deadline.signal]),
       ["/bin/sh", "-c", 'export "$1"; shift; exec /bin/sh "$@"', "fabric", pin, `${guest}/launch`, guest, alone ? "" : span.origin.bootId, span.record.network === "direct" ? network : "same"],
@@ -267,15 +273,16 @@ export async function runLive(span: LiveSpan, directory: string, requested: Requ
     const finished = performance.now();
     // A short job can end before the wait above sees its file.
     const bootId = await readStarted();
-    // The launcher writes it before it starts the command.
-    if (bootId === undefined) return;
-    placed = span.members.find(member => member.bootId === bootId);
+    const placed = bootId === undefined ? undefined : memberOf(bootId);
+    // Before the check below: a guest behind a broken link can still start the command.
     if (usage.lost) {
       const problem = `lost · ${usage.lost}. Check for side effects before retrying.`;
-      job.update({ state: "lost", problem, ...(placed && { placement: placed.name, providers: [placed.id] }) });
+      job.update({ state: "lost", problem, ...placedOn(placed) });
       report(`fabric: ${problem}`);
       return 1;
     }
+    // The launcher writes it before it starts the command.
+    if (bootId === undefined) return;
     if (!placed) throw new Error("The live Span did not say which machine ran the job.");
     job.exited(status);
     const execMs = finished - (startedAt ?? finished);
@@ -285,7 +292,7 @@ export async function runLive(span: LiveSpan, directory: string, requested: Requ
       root: { sha256: span.root, cache: "hit" },
       ...(inputs && { inputs: inputs.inputs }), decided: { provider: target ? "pinned" : "first-fit", backend: "provider-rule" } });
     if (!detail.ok) throw new Error(`Invalid live Span receipt at ${detail.error.path}. ${detail.error.message}`);
-    job.update({ placement: placed.name, providers: [placed.id], ...(staged && { state: "finishing" }) });
+    job.update({ ...placedOn(placed), ...(staged && { state: "finishing" }) });
     recordReceipt(job, detail.value, usage.cpuMs === null ? undefined : { cpuMs: usage.cpuMs, ...(usage.maxRssKiB !== null && { maxRssKiB: usage.maxRssKiB }) });
     io.receipt?.(detail.value);
     return status;
