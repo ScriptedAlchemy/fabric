@@ -83,7 +83,7 @@ export function checksumMatches(header: Buffer) {
 }
 
 /** The records of a pax extended header: `LENGTH KEY=VALUE\n`, where LENGTH counts the whole record. */
-export function paxRecords(data: Buffer) {
+function paxRecords(data: Buffer) {
   const records = new Map<string, string>();
   for (let offset = 0; offset < data.length;) {
     const space = data.indexOf(0x20, offset);

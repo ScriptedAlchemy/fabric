@@ -344,7 +344,7 @@ export async function attachImage(fleet: Fleet, requested: RequestedGuest, refer
   signal: AbortSignal, among?: readonly ReadyProviderView[]) {
   const eligible = among ? among.filter(runsNative) : await readyNativeProviders(fleet.pool);
   const architecture = rootArchitecture(eligible, explicit, `image ${reference}`);
-  const named = workspace === undefined ? imageByDigest(reference) : undefined;
+  const named = imageByDigest(reference);
   if (named) {
     const { describeRegistryImage } = await import("./container-image.ts");
     const described = await describeRegistryImage(named, reference, architecture, signal, fleet.home);
@@ -355,7 +355,7 @@ export async function attachImage(fleet: Fleet, requested: RequestedGuest, refer
     request.env = { ...request.env, FABRIC_IMAGE: described.identity };
     if (user !== undefined) request.user = user;
     fleet.attachNamed(named, architecture);
-    return { request, image: { reference, identity: described.identity, platform: described.platform }, snapshot: undefined };
+    return { request, image: { reference, identity: described.identity, platform: described.platform } };
   }
   const { request, image, container } = await resolveGuestRequest(requested, { reference, platform: guestPlatform(architecture) }, signal);
   const prepared = await container!.prepareImageArchive(image!, signal, fleet.home);
