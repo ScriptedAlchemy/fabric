@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { placeFleetJob } from "@fabric/client/provider-pool";
 import { digest, nativeBackend, offer, providerCapabilities } from "../../contract/test/fixtures.ts";
-import { placeEnvironment } from "../src/environment-placement.ts";
+import { placeEnvironment, placeEnvironmentWhenReady } from "../src/environment-placement.ts";
 
 function provider(label, offered = {}, capabilities = {}) {
   const id = `SHA256:${label.repeat(64)}`;
@@ -91,4 +91,59 @@ test("an explicit Span refuses an unavailable, busy, incompatible or repeated me
   assert.throws(() => select(["a", "d"]), /Provider d cannot admit work/);
   assert.throws(() => select(["a", busy.capabilities.id]), /Select each Span provider once/);
   assert.throws(() => placeEnvironment({ ...span, members: ["a", "b"], backend: "native-vm" }, views), /Provider a cannot admit work/);
+});
+
+function paused(label, why, capabilities = {}) {
+  const { backends = providerCapabilities.backends, ...rest } = capabilities;
+  return provider(label, { freeSlots: 0, freeCores: 0 }, { ...rest, backends: [],
+    unavailable: [{ kind: "native-vm", why: "No native image." }, ...backends.map(({ kind }) => ({ kind, why }))] });
+}
+
+function waitingRegistry(...states) {
+  const registry = { refreshes: 0, list: () => states[Math.min(registry.refreshes, states.length - 1)],
+    refresh: async () => { registry.refreshes++; } };
+  return registry;
+}
+
+const wait = (t, registry, record, options) => placeEnvironmentWhenReady(record, registry,
+  { signal: t.signal, deadlineAt: 10, now: () => registry.refreshes, pause: async () => {}, ...options });
+
+test("an environment waits for a provider paused by host pressure or full, then starts there", async t => {
+  const ready = provider("a");
+  const native = { backends: [...providerCapabilities.backends, nativeBackend] };
+  for (const blocked of [paused("a", "sustained CPU load (99%)"), provider("a", { freeSlots: 0 }), provider("a", { freeMemoryMiB: 1 })]) {
+    const registry = waitingRegistry([blocked], [blocked], [ready]);
+    assert.equal((await wait(t, registry, config)).providers[0].capabilities.id, ready.capabilities.id);
+    assert.equal(registry.refreshes, 2);
+  }
+  const arm = provider("a", {}, native);
+  const required = waitingRegistry([paused("a", "sustained CPU load (99%)", native)], [arm]);
+  assert.equal((await wait(t, required, { ...config, requires: ["arm"] })).providers[0], arm);
+  const pair = waitingRegistry([ready, paused("b", "sustained swap-out")], [ready, provider("b")]);
+  assert.equal((await wait(t, pair, { ...config, placement: "span", members: ["a", "b"] })).providers.length, 2);
+  assert.equal(pair.refreshes, 1);
+});
+
+test("an environment stops waiting at its deadline with the reason, and at once when cancelled", async t => {
+  const registry = waitingRegistry([paused("a", "sustained CPU load (99%)")]);
+  await assert.rejects(wait(t, registry, config), /can admit work.*a: sustained CPU load \(99%\)\./);
+  assert.equal(registry.refreshes, 10);
+  const stop = new AbortController();
+  await assert.rejects(wait(t, registry, config, { signal: stop.signal, deadlineAt: Infinity,
+    pause: async () => stop.abort(new Error("stopped")) }), /stopped/);
+});
+
+test("an environment no provider can ever run is refused without waiting", async t => {
+  const pause = "sustained CPU load (99%)";
+  for (const [record, views] of [
+    [config, []],
+    [{ ...config, memoryMiB: 1_000_000 }, [paused("a", pause)]],
+    [{ ...config, backend: "native-vm" }, [paused("a", pause)]],
+    [{ ...config, placement: "span" }, [paused("a", pause)]],
+    [{ ...config, placement: "span", members: ["a", "b"], backend: "native-vm" }, [paused("a", pause), provider("b")]],
+  ]) {
+    const registry = waitingRegistry(views);
+    await assert.rejects(wait(t, registry, record), /admit/);
+    assert.equal(registry.refreshes, 0);
+  }
 });

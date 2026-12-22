@@ -76,7 +76,7 @@ function spanChoices(jobs: readonly Job[], workload: string): (availableWidth: n
 const nativeNetworkBlock = ({ capabilities }: ReadyProviderView, network: GuestNetwork | undefined) =>
   network === "direct" ? capabilities.nativeNetworkRefusal : undefined;
 
-export function runsNativeSpan({ architecture, backends }: ReadyProviderView["capabilities"]) {
+export function runsNativeSpan({ architecture, backends }: Pick<ReadyProviderView["capabilities"], "architecture"> & { backends: readonly { kind: string }[] }) {
   return architecture === "arm64" && backends.some(backend => backend.kind === "native-vm");
 }
 
