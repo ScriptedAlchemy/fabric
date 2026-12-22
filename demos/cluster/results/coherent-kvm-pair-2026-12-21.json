@@ -1,0 +1,65 @@
+{
+  "date": "2026-12-21",
+  "scope": "One patched ARM64 Linux KVM guest ran on two physical GB10 hosts, an Acer Veriton GN100 and an ASUS GX10, over a controller-relayed OpenSSH connection. Each member ran one guest vCPU and enforced a 128 MiB shmem backing limit. The single capacity run establishes a touched guest working set greater than either configured member limit. The host RAM capacities were larger, other workloads were active, and the recorded time covers this run only.",
+  "method": [
+    "Match the two SSH destinations to distinct physical hosts using the operating system hostnames, model, and the SHA-256 prefixes of their machine IDs. The workers use 4 KiB host pages and the guest kernel uses 64 KiB pages.",
+    "Boot Linux 7.3.10 using the three guest patches in native/coherent/patches, with native/coherent/guest-test.config and a BusyBox initramfs built by native/coherent/mk-shell-initrd.sh. Use two 128 MiB NUMA ranges. Stage the same worker build on both hosts.",
+    "Run coherent-guest-probe 0 1 80. Each thread pins itself to its vCPU, fills 80 MiB, checks the first and last bytes of each of its pages, and reads two pages from the other thread's allocation. Require both threads to increment the same heap atomic, a futex wake that finds a blocked waiter, shared visibility of a rename and mmap write, and equal boot IDs. Time controller launch through both workers' successful shutdown.",
+    "In a second guest with the same limits, run coherent-guest-probe 0 1 4 90. Once it verifies the shared word, working set, futex and file, terminate only the peer worker using its Linux pidfd while the command is still active. Check the controller exit, the pager failure, and that both dedicated workers exited."
+  ],
+  "kernelSha256": "307a3c528191e0fa60c1330c8f0b48f8a0c292a2b942bebdabf3786183133c22",
+  "initrdSha256": "f38514daacceb15f4c134fadc963b880e20d633abf63faa0e441d38f9267f233",
+  "workerSha256": "b211fa734848f6fe9730f19eb23ab774e6b8395dd21fe1acd97a34a0e37d1d1d",
+  "hostKernel": "7.0.0-1027-nvidia",
+  "hostPageBytes": 4096,
+  "guestPageBytes": 65536,
+  "capacity": {
+    "guestBootId": "2714fb62-2e84-491c-8904-5ca760c32eae",
+    "guestWorkingBytes": 167772160,
+    "counter": 2048,
+    "futexWake": true,
+    "filesystem": true,
+    "commandExit": 0,
+    "controllerExit": 0,
+    "wallSeconds": 135.85,
+    "members": [
+      {
+        "hostname": "gn100-77ed",
+        "machineIdSha256Prefix": "e3dd7c829e5d610f",
+        "guestCpu": 0,
+        "backingLimitBytes": 134217728,
+        "peakBackingBytes": 106250240,
+        "faults": 89400,
+        "pagesSent": 26930,
+        "pagesReceived": 30190,
+        "pagesDiscarded": 29535,
+        "pagePayloadBytesSent": 110305280
+      },
+      {
+        "hostname": "gx10-6a8d",
+        "machineIdSha256Prefix": "22fff1fabc70e36b",
+        "guestCpu": 1,
+        "backingLimitBytes": 134217728,
+        "peakBackingBytes": 87498752,
+        "faults": 81199,
+        "pagesSent": 30190,
+        "pagesReceived": 26930,
+        "pagesDiscarded": 26181,
+        "pagePayloadBytesSent": 123658240
+      }
+    ]
+  },
+  "memberLoss": {
+    "guestBootId": "d54806dd-9a41-491a-acb6-49f1280e696e",
+    "guestWorkingBytes": 8388608,
+    "counter": 2048,
+    "pagerError": "KVM fabric ownership receive: Connection reset by peer",
+    "controllerExit": 1,
+    "commandExitConfirmed": false,
+    "remainingWorkers": 0
+  },
+  "sameHostAlias": {
+    "controllerExit": 1,
+    "error": "both coherent workers resolved to the same host boot"
+  }
+}

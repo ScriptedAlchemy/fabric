@@ -1,0 +1,358 @@
+{
+  "date": "2026-12-21",
+  "scope": "One coherent ARM64 Linux guest on two physical GB10 hosts (ASUS GX10), with guest memory over RoCEv2. One process verified 128 GiB, more than the 121.6 GiB of RAM in either host. The check reads the first and last byte of every 4 KiB page, not every byte. The capacity and session results are single runs. This does not show the cause of the boot hangs seen with another setup, or boot reliability beyond the counted boots.",
+  "method": [
+    "Commit 6b52e375, one vCPU per host. The TLS arm is the worker built from b84d743b with its own launcher. Kernel and initramfs are the same in both arms.",
+    "Capacity: kernel caches were dropped on both hosts first (echo 3 > /proc/sys/vm/drop_caches). Then coherent-guest-probe 0 1 65536 with 69632 MiB per host. Each thread writes every byte of 64 GiB, checks its own pages, then samples the other thread's first and last page. A guard would have stopped the run below 24 GiB available, above 1% memory pressure or when a Fabric guest started. Two earlier attempts did not finish: one hit the pressure limit without dropping caches, one was probably killed when the session that started it restarted.",
+    "Session: node scripts/coherent-session.mjs HOME 270, 512 MiB per host.",
+    "Cost: RoCEv2 and TLS runs alternated three times, each coherent-guest-bench 0 0 1 2 after a 256 MiB probe, 512 MiB per host. Every run is listed.",
+    "Member loss: SIGKILL to the peer worker while a program held pages on both hosts, with a Fabric guest also on the primary host. An earlier run gave the same result in 485 ms but did not log its link. Controller loss: SIGKILL, then SIGTERM, to the launcher's process group while the guest was silent. All used 512 MiB per host.",
+    "Lane: native/coherent/lane-test.c between the hosts, 20,000 encrypted requests with 4 KiB replies, three runs."
+  ],
+  "kernelSha256": "347e6d9a6e92dd0ae76e45fb607543d25fa4547d256b71915ffa71e22e3898bf",
+  "initrdSha256": "dbb3c90078fda268a6078f1ffdfc8eab94ce17d44ddd314459a53b6296b9751a",
+  "workerSha256": {
+    "rocev2": "c7c71b2e62c969ff8048120a32f8d7b6c9a09e8e472e2b682d592029f56415f3",
+    "tls-tcp": "6efd7c4af0e84fa268543155a98d06f92958327f56bb811de8e6380ce398e563"
+  },
+  "hosts": [
+    {
+      "hostname": "gx10-dd3d",
+      "role": "primary",
+      "memTotalKiB": 127533160
+    },
+    {
+      "hostname": "gx10-6a8d",
+      "role": "peer",
+      "memTotalKiB": 127533228
+    }
+  ],
+  "capacity": {
+    "link": {
+      "transport": "rocev2",
+      "addresses": [
+        "10.77.11.2",
+        "10.77.11.1"
+      ],
+      "mbps": 200000
+    },
+    "guestMemTotalKiB": 142376512,
+    "stdout": "coherent pass boot=2728d2ed-883c-4ac4-94dd-8d2c081cfed9 cpus=0,1 atomic=2048 futex=ok file=ok workingBytes=137438953472",
+    "probeSeconds": 1185.6,
+    "peakBackingBytes": {
+      "primary": 69372309504,
+      "peer": 68808658944
+    },
+    "lowestAvailableMiB": {
+      "gx10-dd3d": 51100,
+      "gx10-6a8d": 51106
+    },
+    "workersLeft": 0,
+    "pagers": [
+      "primary pager: pageBytes=4096 faults=22281017 requests=2231659 upgrades=2472303 sent=3001886 received=2231659 discarded=2162127 payloadBytes=12295725056 peakBackingBytes=69372309504",
+      "peer pager: pageBytes=4096 faults=21760201 requests=3001886 upgrades=1693275 sent=2231659 received=3001886 discarded=3000790 payloadBytes=9140875264 peakBackingBytes=68808658944"
+    ]
+  },
+  "session": {
+    "link": {
+      "transport": "rocev2",
+      "addresses": [
+        "10.77.11.2",
+        "10.77.11.1"
+      ],
+      "mbps": 200000
+    },
+    "steps": [
+      {
+        "atMs": 1012,
+        "step": "opening"
+      },
+      {
+        "atMs": 3345,
+        "step": "open",
+        "workspace": "/workspace",
+        "members": [
+          {
+            "provider": {
+              "id": "SHA256:ecd5e371bdec5b78d37933a5562b8a37596601c107e794040a4b09c059f0731b",
+              "name": "coherent-memory"
+            },
+            "member": "coherent",
+            "cpus": 2,
+            "kernel": "7.3.10",
+            "arch": "aarch64"
+          }
+        ]
+      },
+      {
+        "atMs": 3771,
+        "step": "program",
+        "boot": "1ebf6db9-2505-43b3-8ddf-0bd17bff8d62",
+        "cpus": "2"
+      },
+      {
+        "atMs": 8301,
+        "step": "probe",
+        "stdout": "coherent pass boot=1ebf6db9-2505-43b3-8ddf-0bd17bff8d62 cpus=0,1 atomic=2048 futex=ok file=ok workingBytes=566231040"
+      },
+      {
+        "atMs": 25945,
+        "step": "import",
+        "platform": "linux",
+        "boot": "1ebf6db9-2505-43b3-8ddf-0bd17bff8d62",
+        "pid": 77,
+        "workspace": "/workspace",
+        "asset": "coherent asset"
+      },
+      {
+        "atMs": 26482,
+        "step": "cancelled"
+      },
+      {
+        "atMs": 27987,
+        "step": "closed",
+        "processes": 7
+      }
+    ],
+    "pagers": [
+      "primary pager: pageBytes=4096 faults=278109 requests=78066 upgrades=75096 sent=99993 received=78066 discarded=78739 payloadBytes=409571328 peakBackingBytes=448110592",
+      "peer pager: pageBytes=4096 faults=242719 requests=99993 upgrades=59017 sent=78066 received=99993 discarded=89663 payloadBytes=319758336 peakBackingBytes=340385792"
+    ]
+  },
+  "cost": {
+    "summary": {
+      "rocev2": {
+        "crossHostHandoffUs": {
+          "median": 3782.397,
+          "min": 3507.483,
+          "max": 3959.055
+        },
+        "pass32MiBMovedMs": {
+          "median": 1206.84,
+          "min": 931.112,
+          "max": 1637.005
+        },
+        "pass32MiBOwnedMs": {
+          "median": 1.093,
+          "min": 0.953,
+          "max": 1.458
+        }
+      },
+      "tls-tcp": {
+        "crossHostHandoffUs": {
+          "median": 1002.586,
+          "min": 719.21,
+          "max": 1204.633
+        },
+        "pass32MiBMovedMs": {
+          "median": 2386.209,
+          "min": 2074.34,
+          "max": 2982.343
+        },
+        "pass32MiBOwnedMs": {
+          "median": 1.121,
+          "min": 0.922,
+          "max": 3.895
+        }
+      }
+    },
+    "runs": [
+      {
+        "order": 1,
+        "transport": "rocev2",
+        "rounds": [
+          {
+            "round": 0,
+            "handoffUs": {
+              "crossHost": 3741.806
+            },
+            "pass32MiBMs": {
+              "owned": 1.458,
+              "moved": 1290.227
+            }
+          },
+          {
+            "round": 1,
+            "handoffUs": {
+              "crossHost": 3805.984
+            },
+            "pass32MiBMs": {
+              "owned": 1.057,
+              "moved": 1035.804
+            }
+          }
+        ]
+      },
+      {
+        "order": 2,
+        "transport": "tls-tcp",
+        "rounds": [
+          {
+            "round": 0,
+            "handoffUs": {
+              "crossHost": 1199.603
+            },
+            "pass32MiBMs": {
+              "owned": 3.895,
+              "moved": 2158.674
+            }
+          },
+          {
+            "round": 1,
+            "handoffUs": {
+              "crossHost": 1204.633
+            },
+            "pass32MiBMs": {
+              "owned": 1.079,
+              "moved": 2982.343
+            }
+          }
+        ]
+      },
+      {
+        "order": 3,
+        "transport": "rocev2",
+        "rounds": [
+          {
+            "round": 0,
+            "handoffUs": {
+              "crossHost": 3959.055
+            },
+            "pass32MiBMs": {
+              "owned": 1.118,
+              "moved": 931.112
+            }
+          },
+          {
+            "round": 1,
+            "handoffUs": {
+              "crossHost": 3507.483
+            },
+            "pass32MiBMs": {
+              "owned": 0.953,
+              "moved": 1636.322
+            }
+          }
+        ]
+      },
+      {
+        "order": 4,
+        "transport": "tls-tcp",
+        "rounds": [
+          {
+            "round": 0,
+            "handoffUs": {
+              "crossHost": 1033.259
+            },
+            "pass32MiBMs": {
+              "owned": 1.679,
+              "moved": 2074.34
+            }
+          },
+          {
+            "round": 1,
+            "handoffUs": {
+              "crossHost": 971.913
+            },
+            "pass32MiBMs": {
+              "owned": 1.098,
+              "moved": 2943.729
+            }
+          }
+        ]
+      },
+      {
+        "order": 5,
+        "transport": "rocev2",
+        "rounds": [
+          {
+            "round": 0,
+            "handoffUs": {
+              "crossHost": 3860.704
+            },
+            "pass32MiBMs": {
+              "owned": 1.251,
+              "moved": 1123.453
+            }
+          },
+          {
+            "round": 1,
+            "handoffUs": {
+              "crossHost": 3758.81
+            },
+            "pass32MiBMs": {
+              "owned": 1.067,
+              "moved": 1637.005
+            }
+          }
+        ]
+      },
+      {
+        "order": 6,
+        "transport": "tls-tcp",
+        "rounds": [
+          {
+            "round": 0,
+            "handoffUs": {
+              "crossHost": 814.135
+            },
+            "pass32MiBMs": {
+              "owned": 0.922,
+              "moved": 2613.744
+            }
+          },
+          {
+            "round": 1,
+            "handoffUs": {
+              "crossHost": 719.21
+            },
+            "pass32MiBMs": {
+              "owned": 1.143,
+              "moved": 2130.624
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "laneRequestAnd4KiBReplyUs": [
+    9.09,
+    9.35,
+    8.92
+  ],
+  "loss": {
+    "member": {
+      "link": {
+        "transport": "rocev2",
+        "addresses": [
+          "10.77.11.2",
+          "10.77.11.1"
+        ],
+        "mbps": 200000
+      },
+      "reportedAfterMs": 397,
+      "commandExitCode": null,
+      "commandReportedLoss": true,
+      "laterCommandReportedLoss": true,
+      "closeReportedLoss": true,
+      "workersLeft": 0
+    },
+    "controller": [
+      {
+        "signal": "SIGKILL",
+        "workersLeft": 0,
+        "seconds": 0.3
+      },
+      {
+        "signal": "SIGTERM",
+        "workersLeft": 0,
+        "seconds": 0.3
+      }
+    ]
+  },
+  "boots": {
+    "attempted": 25,
+    "reachedUserspace": 25,
+    "setup": "Both workers pinned to one shared core type, maxcpus=1 with the peer CPU brought online from /init, a direct cable link and this branch's guest kernel config, always together. 15 boots used TLS and 10 used RoCEv2."
+  }
+}
