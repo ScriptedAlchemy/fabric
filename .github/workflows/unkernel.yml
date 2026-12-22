@@ -115,7 +115,7 @@ jobs:
         with:
           go-version-file: native/vz/network/go.mod
           cache: false
-      - run: node scripts/go-download.mjs native/bazel native/vz/network scripts/fleet-ci/coordinator
+      - run: node scripts/go-download.mjs native/bazel native/vm-image/agent native/vz/network scripts/fleet-ci/coordinator
         env:
           GOTOOLCHAIN: go1.27.5
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -169,7 +169,7 @@ jobs:
           go-version-file: native/vz/network/go.mod
           cache: false
       - run: npm ci --no-audit --no-fund
-      - run: node scripts/go-download.mjs native/bazel
+      - run: node scripts/go-download.mjs native/bazel native/vm-image/agent
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: runner.environment == 'github-hosted'
         with:
@@ -280,7 +280,7 @@ jobs:
         run: |
           if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then npm exec -- playwright install-deps chromium; fi
           npm exec -- playwright install --only-shell chromium
-      - run: node scripts/go-download.mjs native/bazel
+      - run: node scripts/go-download.mjs native/bazel native/vm-image/agent
       - run: npm run build
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: runner.environment == 'github-hosted'
@@ -363,7 +363,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         id: image-cache
         with:
-          key: native-image-${{ matrix.variant }}-${{ hashFiles('native/vm-image/**', 'scripts/build-native-vm-image.sh') }}
+          key: native-image-${{ matrix.variant }}-${{ hashFiles('native/vm-image/**', '!native/vm-image/**/*_test.go', '!native/vm-image/LGPL-2.1.txt', 'scripts/build-native-vm-image.sh') }}
           path: native-assets/images/${{ matrix.variant }}
       - if: steps.image-cache.outputs.cache-hit != 'true'
         run: NATIVE_VM_IMAGE_DIR="$PWD/native-assets/images/$VARIANT" scripts/build-native-vm-image.sh "$VARIANT"
