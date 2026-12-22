@@ -274,7 +274,7 @@ test("provider CPU use compares counters between offers and omits unavailable sa
 });
 
 test("idle cores follow the busiest of the last ten readings and need all ten", () => {
-  const cores = idleCores(20);
+  const cores = idleCores(20, 20);
   for (let i = 0; i < 9; i++) cores.record(20);
   assert.equal(cores.idle(), 0);
   cores.record(71);
@@ -285,6 +285,12 @@ test("idle cores follow the busiest of the last ten readings and need all ten", 
   assert.equal(cores.idle(), 16);
   cores.record(undefined);
   assert.equal(cores.idle(), 0);
+  // Eight cores of quota on a 112-core host. The reading covers the host, so its busy cores count against the quota.
+  const quota = idleCores(8, 112);
+  const settle = percent => { for (let i = 0; i < 10; i++) quota.record(percent); return quota.idle(); };
+  assert.equal(settle(7), 0);
+  assert.equal(settle(3), 4);
+  assert.equal(settle(0), 8);
 });
 
 // `fabric run --distributed` through the real runFleet selection. A private copy of fleet.ts sees the existing stand-in
