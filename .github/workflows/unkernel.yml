@@ -259,7 +259,15 @@ jobs:
           merge-multiple: true
       - run: npm run test:preview
       - run: node scripts/pack.mjs preview --preview
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # The installer action needs envsubst, which the runner image does not have.
+      - name: Fetch cosign v3.1.5
+        run: |
+          mkdir -p "$RUNNER_TEMP/cosign"
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output "$RUNNER_TEMP/cosign/cosign" \
+            https://github.com/sigstore/cosign/releases/download/v3.1.5/cosign-linux-amd64
+          echo "912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6  $RUNNER_TEMP/cosign/cosign" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/cosign/cosign"
+          echo "$RUNNER_TEMP/cosign" >> "$GITHUB_PATH"
       - name: Sign preview checksums with GitHub Actions OIDC
         working-directory: preview
         run: |
