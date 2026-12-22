@@ -1,6 +1,7 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
-import { link, lstat, mkdir, mkdtemp, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { link, lstat, mkdir, mkdtemp, readdir, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -68,6 +69,30 @@ test("the builds of a service that is starting, or started after the preview, st
   assert.equal(await item.remove(), false);
   assert.deepEqual(await readdir(builds), ["1"]);
   await provider[Symbol.asyncDispose]();
+  assert.equal(await item.remove(), true);
+});
+
+test("a replaced build that outlives its service keeps the builds, with any Node and through a linked home", async t => {
+  const { root, home, builds } = await fixture(t);
+  const alias = join(root, "a home");
+  await symlink(home, alias);
+  const [item] = await buildStore(home, new Set());
+  const cli = join("builds", "1", "main.mjs");
+  await writeFile(join(home, cli), "console.log('ready'); setInterval(() => {}, 1000);");
+  for (const named of [home, alias]) {
+    // Nothing answers on the control socket and nothing holds the home.
+    const build = spawn(process.execPath, [join(named, cli), "join"], { stdio: ["ignore", "pipe", "inherit"] });
+    const closed = once(build, "close");
+    try {
+      await once(build.stdout, "data");
+      assert.deepEqual(await buildStore(home, new Set()), []);
+      assert.equal(await item.remove(), false, "it can also have ended its service after the preview");
+      assert.deepEqual(await readdir(builds), ["1"]);
+    } finally {
+      build.kill("SIGKILL");
+      await closed;
+    }
+  }
   assert.equal(await item.remove(), true);
 });
 

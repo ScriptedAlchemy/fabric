@@ -66,18 +66,17 @@ export async function providerAnswers(home: string) {
 }
 
 /**
- * Runs `work` while no provider can start in `home`, and answers false without running it when one runs or starts. A
+ * What `work` gives while no provider can start in `home`, or undefined without running it when one runs or starts. A
  * service holds its home from before it listens, so a socket that refuses is not enough to call it stopped.
  */
-export async function whileStopped(home: string, work: () => Promise<void>) {
+export async function whileStopped<T>(home: string, work: () => Promise<T>): Promise<T | undefined> {
   await using socket = await openAddress(home);
   try {
     await using startup = await lockStartup(socket.address);
     await staleSocket(socket.address);
-    await work();
-    return true;
+    return await work();
   } catch (error) {
-    if (error instanceof ProviderRunning) return false;
+    if (error instanceof ProviderRunning) return undefined;
     throw error;
   }
 }

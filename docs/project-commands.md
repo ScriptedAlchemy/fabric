@@ -210,7 +210,7 @@ Cleanup checks file identities, build locks and leases before removal. It can re
 
 `fabric clean` also removes what killed commands left in `FABRIC_HOME/staging`, such as project copies and job inputs. Each directory there names the process that made it and goes once that process has ended. Builds from before December 2026 did not record a process, so their directories go after seven days without use. A directory stays while a provider still exports it, or while it holds the home of a provider that still answers. A running provider from before this check cannot say what it exports, so staging stays until that provider is updated. The preview lists each directory with its size, the reason it can go and when it was last used. `--budget-mib` and `--older-than-days` apply to cached images only.
 
-`fabric clean` also removes `FABRIC_HOME/builds`, the copies of Fabric that a service ran from, once no service runs or starts in that home. The preview counts only the space that this frees, because the copies share files with the installation. Directories that an interrupted setup, enrollment or speed benchmark left at the top of the home go after seven days.
+`fabric clean` also removes `FABRIC_HOME/builds`, the copies of Fabric that a service ran from, once no service runs or starts in that home and no replaced build is still ending there. The preview counts only the space that this frees, because the copies share files with the installation. Directories that an interrupted setup, enrollment or speed benchmark left at the top of the home go after seven days.
 
 Small records that only save reading an archive or a workspace again, in `root-digests` and `group-archives`, go seven days after they were written.
 
