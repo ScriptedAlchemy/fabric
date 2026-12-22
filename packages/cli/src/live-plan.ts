@@ -19,11 +19,10 @@ interface LiveRequest {
   names: readonly string[];
   primaryOnly: boolean;
   distributed: boolean;
-  span: boolean;
 }
 
 export function planProviders(providers: readonly FleetMember[], primary: string,
-  { request, image, architecture, needs, names, primaryOnly, distributed, span }: LiveRequest, now = Date.now()): ProviderPlan[] {
+  { request, image, architecture, needs, names, primaryOnly, distributed }: LiveRequest, now = Date.now()): ProviderPlan[] {
   const views = providers.map(member => member.view);
   const selected = names.length ? names.map(name => {
     const matches = providers.filter(({ view }) => {
@@ -37,7 +36,7 @@ export function planProviders(providers: readonly FleetMember[], primary: string
   if (new Set(selected).size !== selected.length) throw new UsageError("Select each Span provider once.");
 
   const needsRoot = image !== undefined || request.root !== undefined;
-  const native = needsRoot || span || needs?.backend === "native-vm";
+  const native = needsRoot || needs?.backend === "native-vm";
   const ready = selected.flatMap(({ view }) => view.state === "ready" ? [view] : []);
   const size = distributed && names.length ? spanMemberSize(request.size, ready, needsRoot) : request.size;
   return selected.map(({ home, view }): ProviderPlan => {
