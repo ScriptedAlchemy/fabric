@@ -29,6 +29,8 @@ const template = join(home, "runner");
 // Outside the home directory, which the sandbox closes to the job.
 const jobs = "/Users/Shared/fabric-ci-mac";
 const concurrentJobs = 3;
+// How long launchd lets a stopping service end its jobs.
+const exitSeconds = 30;
 const files = ["mac-runner.mjs", "mac-runner.sb", "mac-job-started.sh", "hook.mjs"];
 const run = promisify(execFile);
 
@@ -124,6 +126,15 @@ export async function buildTemplate(directory, fetchArchive = fetchPinned) {
   await fillDownloads(directory, fetchArchive);
 }
 
+/** launchd refuses a service whose old instance is still retiring, which takes up to `exitSeconds` while its jobs stop. */
+export async function startService(start, pause = setTimeout) {
+  for (let waited = 0; ; waited++) {
+    try { return start(); }
+    catch (error) { if (waited === 2 * exitSeconds) throw error; }
+    await pause(1_000);
+  }
+}
+
 async function install() {
   // Try the new files first. Until they work, the installed service keeps serving with its own.
   const next = join(home, "next");
@@ -139,16 +150,12 @@ async function install() {
   const plist = join(homedir(), "Library/LaunchAgents", `${service}.plist`);
   const log = join(homedir(), "Library/Logs/fabric-ci-mac.log");
   writeFileSync(plist, JSON.stringify({
-    Label: service, RunAtLoad: true, KeepAlive: true, ThrottleInterval: 30, ExitTimeOut: 30,
+    Label: service, RunAtLoad: true, KeepAlive: true, ThrottleInterval: 30, ExitTimeOut: exitSeconds,
     ProgramArguments: [process.execPath, join(home, "mac-runner.mjs"), "serve"],
     EnvironmentVariables: { PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" }, StandardOutPath: log, StandardErrorPath: log,
   }));
   execFileSync("plutil", ["-convert", "xml1", plist]);
-  // launchd can still be retiring the old instance just after bootout.
-  for (let attempt = 0; ; attempt++) {
-    try { execFileSync("launchctl", ["bootstrap", domain, plist], { stdio: "pipe" }); break; }
-    catch (error) { if (attempt === 10) throw error; await setTimeout(1_000); }
-  }
+  await startService(() => execFileSync("launchctl", ["bootstrap", domain, plist], { stdio: "pipe" }));
   console.log(`Started ${service}. Log: ${log}`);
 }
 
