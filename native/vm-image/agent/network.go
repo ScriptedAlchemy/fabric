@@ -62,3 +62,5 @@ func configureResolver() error {
 	}
 	return os.WriteFile("/etc/resolv.conf", []byte(resolver), 0644)
 }
+
+// This line exists only to change the agent, for a test of the kernel cache in CI.
