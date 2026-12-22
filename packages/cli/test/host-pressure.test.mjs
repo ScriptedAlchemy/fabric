@@ -1,5 +1,6 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -120,4 +121,22 @@ test("ordinary Linux providers read PSI and swap activity even without an NVIDIA
   });
   assert.deepEqual(counters, { stalled: 12.26, swapOut: 9876 });
   assert.match(hostPressure()(0, counters), /PSI/);
+});
+
+test("a provider started by a test reads an idle host, and no other process does", () => {
+  const probe = `
+    import { cpus } from "node:os";
+    import { hostCpuSampler } from ${JSON.stringify(new URL("../src/host-cpu.ts", import.meta.url))};
+    import { readPressure } from ${JSON.stringify(new URL("../src/host-pressure.ts", import.meta.url))};
+    let clock = 0;
+    const sample = hostCpuSampler(undefined, () => clock);
+    clock = 1000;
+    console.log(JSON.stringify({ cpu: sample(), linux: await readPressure("linux"), darwin: await readPressure("darwin"),
+      idle: cpus().every(({ times }) => times.user + times.sys === 0) }));`;
+  const read = (...args) => JSON.parse(execFileSync(process.execPath,
+    ["--input-type=module", "--eval", probe, "--", "fabric", ...args], { encoding: "utf8" }));
+  for (const args of [["up"], ["join"], ["service", "run"]]) {
+    assert.deepEqual(read(...args), { cpu: 0, linux: { stalled: 0, swapOut: 0 }, darwin: { level: 1, swapOut: 0 }, idle: true }, args.join(" "));
+  }
+  assert.equal(read("status").idle, false);
 });
