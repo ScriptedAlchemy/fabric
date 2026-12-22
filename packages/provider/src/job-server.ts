@@ -949,5 +949,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     }
   };
   return Object.assign(server, { active, cancelJobs, handlePeer, freeCores, memoryOffer, freeMemoryMiB, freeGuestBudgetMiB, reservedMemoryMiB, watchMemory, held,
+    /** Another build takes this provider's new work. */
+    replaced: () => spans?.replaced(),
     freeSlots: () => closing ? 0 : Math.max(0, config.concurrency - usedSlots()) });
 }

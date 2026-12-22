@@ -173,7 +173,9 @@ Some things still end or fail.
 - `systemctl --user restart fabric.service`, `launchctl bootout`, `fabric service install` over an existing service and a changed `--listen` replace the service's own process, which stops every guest. The service process itself also changes only then.
 - The first update from a version without handovers restarts the provider once.
 - A guest that mounts an export from the updated machine must have mounted it before the handover. A job that published files and was still waiting for a provider fails with `unknown export`.
-- A Span that is still opening on the machine fails to start. An open Span continues.
+- A Span that is still opening on the machine fails at once and can be opened again.
+
+An open Span continues on the old builds of all its members, whatever the new ones run. When a release changes how Span members talk to each other, a new Span opens once every member has the new build, from a client with the same version. Until then it is refused before anything boots.
 
 ## Find a machine on the LAN
 

@@ -777,6 +777,7 @@ async function launch({ command, args, home }: Launch) {
           announcements?.withdraw();
           await Promise.all([authority?.freeze(), localScopes?.freeze()]);
           sessions.retire();
+          serving.replaced();
           retiredControl = await listenRetired(retiredExports, home).catch(error => {
             process.stderr.write(`fabric: ${error.message}\n`);
             return undefined;
@@ -785,6 +786,7 @@ async function launch({ command, args, home }: Launch) {
         async resume(turn) {
           await Promise.all([authority?.thaw(), localScopes?.thaw()]);
           replaced = false;
+          sessions.resume();
           await listenShared(turn);
           await closeListening(retiredExports);
           await retiredControl?.[Symbol.asyncDispose]();

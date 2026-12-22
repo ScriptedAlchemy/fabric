@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
 import { LocalMemberScopes, MemberStore } from "@fabric/provider/membership-store";
+import { spanStreams } from "../packages/provider/src/span-streams.ts";
 import { providerFixture } from "./provider-fixture.mjs";
 
 const id = digit => `SHA256:${digit.repeat(64)}`;
@@ -86,4 +87,19 @@ test("a new build leaves the uploads and root images its older build still uses"
   assert.deepEqual([...roots.offer().cached].sort(), [used, idle, late]);
   await roots.reclaimDisk(1, t.signal);
   assert.deepEqual((await readdir(store)).filter(name => /^\d/.test(name)), [used]);
+});
+
+test("a Span whose members have not linked to a replaced origin fails at once", async t => {
+  const jobs = ["a", "b"].map(digit => ({ provider: id(digit), job: `${digit.repeat(8)}-0000-4000-8000-000000000000` }));
+  const spans = spanStreams(id("a"), () => assert.fail("an origin dials no member"));
+  const opening = new AbortController(), alone = new AbortController();
+  t.after(() => { for (const controller of [opening, alone]) controller.abort(); });
+  spans.add({ agentBytes: 1, jobs, wire: 1 }, jobs[0].job, id("c"), opening, () => {});
+  const single = { ...jobs[0], job: "c".repeat(8) + "-0000-4000-8000-000000000000" };
+  spans.add({ agentBytes: 1, jobs: [single] }, single.job, id("c"), alone, () => {});
+  await new Promise(setImmediate);
+  spans.replaced();
+  assert.equal(opening.signal.aborted, true);
+  assert.match(String(opening.signal.reason), /updated while the Span was opening/);
+  assert.equal(alone.signal.aborted, false, "a Span that is already linked continues");
 });

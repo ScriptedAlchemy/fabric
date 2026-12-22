@@ -420,6 +420,11 @@ class SpanStreams {
     this.fail(new Error("Span provider link to " + peer + " failed: " + errorMessage(cause), { cause }));
   }
 
+  /** The members of an opening Span dial its origin, and from now on they would reach the build that replaces this one. */
+  replaced() {
+    if (this.origin && this.#pairs.size < this.roster.jobs.length - 1) this.fail(new Error("This provider was updated while the Span was opening. Open it again"));
+  }
+
   fail(cause: unknown) {
     if (this.signal.aborted || this.#ended) return;
     this.#failure = cause instanceof Error ? cause : new Error(errorMessage(cause));
@@ -817,5 +822,5 @@ export function spanStreams(self: ProviderId, connect: Connect, routes = maxRout
     return {};
   }
 
-  return { add, handle };
+  return { add, handle, replaced() { for (const member of members.values()) member.replaced(); } };
 }
