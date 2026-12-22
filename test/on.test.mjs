@@ -70,7 +70,7 @@ test("plans hide arguments, never probe hosts and keep the directory private unl
   await using client = createFabric({ home, project: cwd });
   assert.match((await client.plan("echo", [], { placement: "project" })).reason, /arm64, host=linux/);
   assert.equal((await client.plan("echo")).mode, "local");
-  assert.match((await client.task("echo", { requires: ["arm"] }).plan([])).reason, /arm64/);
+  assert.match((await client.plan("echo", [], { placement: "fleet", requires: ["arm"] })).reason, /arm64/);
   await writeFile(join(cwd, "fabric.ts"), 'export const project = { placement: { requires: ["cuda"] } };');
   await assert.rejects(client.plan("echo", [], { placement: "project" }), /approved host workspace/);
 });
