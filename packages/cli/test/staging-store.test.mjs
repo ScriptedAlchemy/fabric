@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
+import { decodeJsonText } from "@fabric/contract";
 import { stagingDirectory, stagingScratch } from "../src/staging.ts";
 import { stagingStore } from "../src/staging-store.ts";
 import { storageCommand, storageOverview } from "../src/storage.ts";
@@ -109,7 +110,9 @@ test("clean previews and removes abandoned staging, and storage counts it as rec
   assert.match(preview, /Apply with fabric clean/);
   assert.ok(await lstat(path));
 
-  const { stores } = JSON.parse(await run("--json"));
+  const result = decodeJsonText(await run("--json"));
+  assert.ok(result.ok);
+  const { stores } = result.value;
   assert.deepEqual(stores.map(({ store, path, action }) => ({ store, path, action })), [{ store: "staging", path, action: "removed" }]);
   assert.deepEqual(await readdir(join(home, "staging", "project-copy")), []);
 });
