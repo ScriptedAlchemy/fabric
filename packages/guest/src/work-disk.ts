@@ -213,7 +213,8 @@ async function preallocate(file: FileHandle, path: string, bytes: number, signal
 /** mkfs.ext4 can discard the file's preallocated blocks unless given nodiscard. */
 async function formatExt4(file: FileHandle, path: string, bytes: number, signal: AbortSignal): Promise<WorkDisk["filesystem"]> {
   const uuid = randomUUID();
-  await runDiskTool("mkfs.ext4", ["-q", "-F", "-b", "4096", "-I", "256", "-i", String(workDiskBytesPerInode), "-m", "0", "-U", uuid, "-E", "nodiscard"],
+  await runDiskTool("mkfs.ext4", ["-q", "-F", "-b", "4096", "-I", "256", "-i", String(workDiskBytesPerInode), "-m", "0", "-U", uuid,
+    "-O", "quota,project", "-E", "nodiscard,quotatype=prjquota"],
     file, path, signal);
   await allocated(file, path, bytes, "formatting");
   const superblock = Buffer.alloc(1024);

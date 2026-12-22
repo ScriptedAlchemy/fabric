@@ -1,8 +1,11 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { nodeFs } from "@fabric/guest/filesystem";
 import { probeNativeJob } from "@fabric/guest/native-job";
@@ -99,13 +102,16 @@ test("a guest that dies fails its jobs, and another one opens", { skip, timeout:
   assert.equal((await second.guest.run(job("again", "echo back"))).stdout, "back\n");
 });
 
-/** Kills the VM whose files are below `directory`. */
-async function killGuest(directory) {
+/** Signals every VM whose files are below `directory`. */
+async function killGuests(directory, signal) {
+  let found = 0;
   for (const pid of (await readdir("/proc")).filter(name => /^\d+$/.test(name))) {
     const command = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "");
-    if (/qemu-system/.test(command.split("\0")[0]) && command.includes(directory)) return process.kill(Number(pid), "SIGKILL");
+    if (!/qemu-system/.test(command.split("\0")[0]) || !command.includes(directory)) continue;
+    process.kill(Number(pid), signal);
+    found++;
   }
-  throw new Error("No VM runs for this provider");
+  assert.ok(found, "No VM runs for this provider");
 }
 
 const native = await checkNative();
@@ -117,7 +123,7 @@ test("jobs sent to a provider run in the one guest it opened", {
   await using fleet = await openFleet({ home: cluster.home, signal: t.signal, roots: true });
   await fleet.attach({ archive: join(directory, "root.tar") });
   const send = async (script, options = {}, io = {}) => {
-    const { outcome } = await fleet.schedule({ command: ["sh", "-c", script], size: { cpus: 1, memoryMiB: 256 }, user: "dev", standing: true, ...options },
+    const { outcome } = await fleet.schedule({ command: ["sh", "-c", script], size: { cpus: 1, memoryMiB: 256 }, user: "dev", standing: "example", ...options },
       { signal: t.signal, ...io });
     return outcome;
   };
@@ -153,10 +159,71 @@ test("jobs sent to a provider run in the one guest it opened", {
   assert.notEqual(read.exitCode, 0);
 
   // Kill the guest under a job. That job is lost and not sent again, and the next one gets another guest.
-  const lost = await send("echo up; sleep 1000", {}, { onEvent: async event => { if (event.type === "output") await killGuest(cluster.directory); } });
+  const lost = await send("echo up; sleep 1000", {}, { onEvent: async event => { if (event.type === "output") await killGuests(cluster.directory, "SIGKILL"); } });
   assert.equal(lost.status, "lost", JSON.stringify(lost));
   const after = await send(boot);
   t.diagnostic(`the job after a killed guest waited ${Math.round(after.receipt.timings.bootMs)} ms`);
   assert.match(after.stdout, /^[0-9a-f-]{36}\ndev\n$/);
   assert.notEqual(after.stdout, first.stdout);
+
+  // Another project's jobs never run in this project's guest.
+  assert.notEqual((await send(boot, { standing: "another" })).stdout, after.stdout);
+
+  // A job sent right after its guest died gets another guest.
+  for (let round = 0; round < 6; round++) {
+    await killGuests(cluster.directory, "SIGKILL");
+    const next = await send(boot);
+    assert.equal(next.status, "done", `round ${round}: ${JSON.stringify(next)}`);
+  }
+
+  // A submitter that dies takes its own job with it, and neither the provider nor the job beside it.
+  const up = Promise.withResolvers();
+  const beside = send("echo up; sleep 4; echo finished", {}, { onEvent: event => { if (event.type === "output") up.resolve(); } });
+  await up.promise;
+  const leaving = spawn(process.execPath, [fileURLToPath(new URL("fixtures/standing-submitter.mjs", import.meta.url)), cluster.home, join(directory, "root.tar")],
+    { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => leaving.kill("SIGKILL"));
+  await once(leaving.stdout, "data");
+  leaving.kill("SIGKILL");
+  const survived = await beside;
+  assert.deepEqual([survived.status, survived.stdout], ["done", "up\nfinished\n"], JSON.stringify(survived));
+
+  // A guest that stops answering is given up: its job ends at its limit and the next one gets another guest.
+  const before = (await send(boot)).stdout;
+  const running = Promise.withResolvers();
+  const hung = send("echo up; sleep 1000", { timeoutMs: 3000 }, { onEvent: event => { if (event.type === "output") running.resolve(); } });
+  await running.promise;
+  await killGuests(cluster.directory, "SIGSTOP");
+  const stopped = await hung;
+  assert.deepEqual([stopped.status, stopped.signal], ["killed", "TimeoutError"], JSON.stringify(stopped));
+  const fresh = await send(boot);
+  assert.equal(fresh.status, "done", JSON.stringify(fresh));
+  assert.notEqual(fresh.stdout, before);
+});
+
+test("one job cannot fill the disk, and an idle guest that holds much of its host's memory is stopped", {
+  skip: unixSocketUnavailable || needsFederationBuild || (native.available ? false : native.reason), timeout: 300_000,
+}, async t => {
+  const size = process.env.FABRIC_WORK_DISK_MIB;
+  process.env.FABRIC_WORK_DISK_MIB = "4096";
+  t.after(() => { process.env.FABRIC_WORK_DISK_MIB = size; });
+  const directory = await rootArchive(t, native.imageDir);
+  await using cluster = await startLoopbackFleet(t.signal);
+  await using fleet = await openFleet({ home: cluster.home, signal: t.signal, roots: true });
+  await fleet.attach({ archive: join(directory, "root.tar") });
+  const send = async script => {
+    const { outcome } = await fleet.schedule({ command: ["sh", "-c", script], size: { cpus: 1, memoryMiB: 3000 }, user: "dev", standing: "example" }, { signal: t.signal });
+    assert.equal(outcome.status, "done", JSON.stringify(outcome));
+    return outcome.stdout;
+  };
+  const boot = "cat /proc/sys/kernel/random/boot_id";
+  const first = await send(boot);
+  assert.equal(await send(boot), first);
+  // The guest keeps the pages of what was written, and its host cannot have them back.
+  // A job may write at most half the disk, so one that fills its share leaves the job beside it room.
+  const beside = send("sleep 3; head -c 100000000 /dev/zero > /tmp/mine && echo wrote");
+  assert.equal(await send("head -c 3000000000 /dev/zero > /tmp/all 2>/dev/null || echo full; head -c 3000000000 /dev/zero > /home/dev/all 2>/dev/null || echo full"), "full\nfull\n");
+  assert.equal(await beside, "wrote\n");
+  await send("head -c 1500000000 /dev/zero > /tmp/big");
+  assert.notEqual(await send(boot), first);
 });

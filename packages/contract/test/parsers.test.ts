@@ -468,7 +468,7 @@ test("a guest job keeps every field it was first sent with, and an unknown field
     { isolation: "guest", where: { kind: "any" }, command: "npm", cwd: "/workspace", root, mounts: [{ export: "out", at: "/out", mode: "rw" }],
       workspaceChanges: ["src"], workspaceEdits: [{ path: "src/a", base64: "YQ==" }] },
     { isolation: "guest", where: { kind: "any" }, command: "npm", root, mounts: [mount], workspaceOverlay: true },
-    { isolation: "guest", where: { kind: "any" }, command: "npm", root, mounts: [mount], standing: true },
+    { isolation: "guest", where: { kind: "any" }, command: "npm", root, mounts: [mount], standing: "example/project" },
   ];
   for (const job of jobs) {
     const parsed = parseJob(job);
@@ -480,11 +480,11 @@ test("a guest job keeps every field it was first sent with, and an unknown field
 
 test("a standing job is a rooted fleet job that only reads its mounts", () => {
   const root = { sha256: "a".repeat(64), archiveBytes: 512, imageBytes: 4096 };
-  const job = { isolation: "guest", where: { kind: "any" }, command: "npm", root, standing: true,
+  const job = { isolation: "guest", where: { kind: "any" }, command: "npm", root, standing: "project",
     mounts: [{ export: "inputs", at: "/fabric/inputs", mode: "ro" }] } as const;
   const parsed = parseJob(job);
-  assert.ok(parsed.ok && parsed.value.isolation === "guest" && parsed.value.standing === true);
-  for (const standing of [false, null, 1, "true", {}]) errorAt(parseJob({ ...job, standing }), "$.standing");
+  assert.ok(parsed.ok && parsed.value.isolation === "guest" && parsed.value.standing === "project");
+  for (const standing of [false, null, 1, true, "", "x".repeat(257), {}]) errorAt(parseJob({ ...job, standing }), "$.standing");
   const { root: _, ...rootless } = job;
   for (const invalid of [rootless, { ...job, mounts: [{ export: "out", at: "/out", mode: "rw" }] },
     { ...job, mounts: [{ export: "checkout", at: "/workspace", mode: "ro" }], workspaceOverlay: true }]) {

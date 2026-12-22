@@ -36,6 +36,7 @@ range of user IDs: its root has no power outside the job.
   --cpus N             run on N of the guest's cores, those the fewest jobs use, so tools plan their work for N;
                        default all of them
   --pids N             processes and threads the job may have at once; default 8192
+  --disk-mib N         what the job may write to the work disk; past it its writes fail. Default no limit of its own
   --user USER          NAME, UID, NAME:GID or UID:GID of the image; default runner
   --bind SRC:DST[:ro]  a file or directory of the guest, or of one of its mounts, at DST; repeatable
   --disk DIR           an empty directory of USER at DIR, directly on the work disk; repeatable. /tmp and /var/tmp are
@@ -60,6 +61,7 @@ type jobSpec struct {
 	MemoryMiB int       `json:"memoryMiB,omitempty"`
 	CPUs      int       `json:"cpus,omitempty"`
 	Pids      int       `json:"pids,omitempty"`
+	DiskMiB   int       `json:"diskMiB,omitempty"`
 	User      string    `json:"user"`
 	Binds     []jobBind `json:"binds,omitempty"`
 	Disks     []string  `json:"disks,omitempty"`
@@ -82,6 +84,7 @@ func parseJob(args []string) (jobSpec, error) {
 	flags.IntVar(&spec.MemoryMiB, "memory-mib", 0, "")
 	flags.IntVar(&spec.CPUs, "cpus", 0, "")
 	flags.IntVar(&spec.Pids, "pids", 8192, "")
+	flags.IntVar(&spec.DiskMiB, "disk-mib", 0, "")
 	flags.StringVar(&spec.User, "user", "runner", "")
 	flags.StringVar(&spec.Cwd, "cwd", "", "")
 	flags.StringVar(&spec.Layer.Store, "layers", "", "")
@@ -208,6 +211,49 @@ func limitCgroup(spec jobSpec) error {
 	return nil
 }
 
+// limitDisk makes everything created below dir count against one limit on the filesystem of device. A job cannot move
+// its files out of the count: ext4 lets only the guest's own user namespace change a file's project.
+func limitDisk(device, dir string, project, mib int) error {
+	file, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	// struct fsxattr, and the ioctls that read and write it.
+	var attributes struct {
+		flags, extentSize, extents, project, cowExtentSize uint32
+		_                                                  [8]byte
+	}
+	const getAttributes, setAttributes, inheritProject = 0x801c581f, 0x401c5820, 0x200
+	call := func(request uintptr) error {
+		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, file.Fd(), request, uintptr(unsafe.Pointer(&attributes))); errno != 0 {
+			return errno
+		}
+		return nil
+	}
+	if err := call(getAttributes); err != nil {
+		return err
+	}
+	attributes.project, attributes.flags = uint32(project), attributes.flags|inheritProject
+	if err := call(setAttributes); err != nil {
+		return err
+	}
+	// struct if_dqblk, with its block limits in KiB.
+	quota := struct {
+		hard, soft, space, inodesHard, inodesSoft, inodes, blockTime, inodeTime uint64
+		valid                                                                   uint32
+	}{hard: uint64(mib) << 10, valid: 1}
+	path, err := syscall.BytePtrFromString(device)
+	if err != nil {
+		return err
+	}
+	const setQuota, projectQuota = 0x800008, 2
+	if _, _, errno := syscall.Syscall6(syscall.SYS_QUOTACTL, setQuota<<8|projectQuota, uintptr(unsafe.Pointer(path)), uintptr(project), uintptr(unsafe.Pointer(&quota)), 0, 0); errno != 0 {
+		return fmt.Errorf("set a project quota on %s: %w", device, errno)
+	}
+	return nil
+}
+
 // diskDevice is this guest's block device with that serial.
 func diskDevice(serial string) (string, error) {
 	paths, _ := filepath.Glob("/sys/block/vd*/serial")
@@ -258,6 +304,11 @@ func jobKeeper(spec jobSpec) int {
 	defer lock.Close()
 	defer removeJob(dir)
 	spec.Dir = dir
+	if spec.DiskMiB > 0 {
+		if err := limitDisk(work, dir, int(ids)/idsPerJob, spec.DiskMiB); err != nil {
+			return jobFailed(fmt.Errorf("limit the job's disk: %w", err))
+		}
+	}
 
 	user, err := layerUser(spec.Tree, spec.User)
 	if err != nil {
