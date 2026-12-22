@@ -104,7 +104,8 @@ export function guestCpuLimit(architecture: GuestArchitecture) {
 }
 
 /** Whether a provider boots a native Span member of this instruction set. */
-export function runsNativeSpan({ architecture, backends }: ReadyProviderView["capabilities"], wanted = arm64) {
+export function runsNativeSpan({ architecture, backends }: Pick<ReadyProviderView["capabilities"], "architecture"> & { backends: readonly { kind: string }[] },
+  wanted = arm64) {
   return architecture === wanted && backends.some(backend => backend.kind === "native-vm");
 }
 
