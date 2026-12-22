@@ -78,7 +78,7 @@ grep -q 'Resource temporarily unavailable' /tmp/pids.out || bad "process limit" 
 echo go >&5; wait "$victim"; same "the first job finishes" "$(cat /tmp/victim.out)" file-canary-7f3
 
 # The whole image is the job's to change, caches included, and the guest's own copy stays as it was.
-cache=$(ls -d /opt/fabric-ci/downloads/npm)
+cache=/opt/fabric-ci/unkernel
 same "cache writes stay private" "$(start --user runner -- sh -c "echo mine > $cache/proof; cat $cache/proof")$(ls "$cache/proof" 2>/dev/null)" mine
 mkdir -p /data/in /data/out; echo given > /data/in/file; chmod 777 /data/out
 same binds "$(start --user runner --bind /data/in:/in:ro --bind /data/out:/deep/out -- sh -c 'cat /in/file; echo x 2>/dev/null > /in/file || echo refused; echo made > /deep/out/file; ls /data 2>/dev/null' | tr '\n' ' ')$(cat /data/out/file)" 'given refused made'
