@@ -257,8 +257,9 @@ if [ -n "$CALLER" ]; then
 fi
 
 # A program that cannot run anywhere, because another process has it open for writing, ends with status 126.
+# The wait stays here: the case before leaves a load that could place it on b, where only the program may count.
 cp /bin/busybox tb.bin
-hub etxtbsy -- /bin/sh -c "(exec 4>> $DIR/tb.bin; /bin/sleep 5) & /bin/sleep 1; FABRIC_SPAN=remote $DIR/tb.bin true; echo rc=\$?; kill \$! 2> /dev/null"
+hub etxtbsy -- /bin/sh -c "(exec 4>> $DIR/tb.bin; /bin/sleep 5) & FABRIC_SPAN=local /bin/sleep 1; FABRIC_SPAN=remote $DIR/tb.bin true; echo rc=\$?; kill \$! 2> /dev/null"
 expect etxtbsy 'grep -qx rc=126 etxtbsy.out && [ "$(tally etxtbsy b spawned)" = 1 ]' "$(tr '\n' ' ' < etxtbsy.out)"
 
 # A member stops when its hub goes, and ends a descendant in its own session that holds the root's output.

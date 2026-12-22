@@ -42,7 +42,7 @@ test("the smoke workflow checks stacked and retargeted pull requests without ski
   for (const name of ["checks", "kernel", "smoke", "linux-helpers", "image"]) {
     const job = workflow.match(new RegExp(`^  ${name}:\\n((?:    .*\\n|\\n)*)`, "m"))?.[1];
     assert.ok(job, `the ${name} job exists`);
-    const guard = { smoke: "${{ !cancelled() && needs.kernel.outputs.wasm == 'success' }}" };
+    const guard = { smoke: "${{ !cancelled() && (needs.kernel.outputs.wasm == 'success' || needs.kernel-build.result == 'success') }}" };
     const trusted = "${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}";
     assert.equal(job.match(/^    if: (.+)$/m)?.[1], name in guard ? guard[name] : trusted, `the ${name} job is not filtered by PR activity`);
   }
@@ -67,7 +67,7 @@ test("the canary builds, boots and verifies the same packages it publishes", () 
   const image = workflow.match(/^  image:\n((?:    .*\n|\n)*)/m)?.[1];
   assert.match(image, /uses: \.\/\.github\/actions\/pr-image\n\s+with:\n\s+variant: \$\{\{ matrix\.variant \}\}\n/);
   assert.match(image, /name: native-image-\$\{\{ matrix\.variant \}\}\n\s+path: native-assets\n/);
-  assert.match(preview, /needs: \[kernel, mac-helper, linux-helpers, image\]/);
+  assert.match(preview, /needs: \[kernel, kernel-build, mac-helper, linux-helpers, image\]/);
   assert.match(preview, /FABRIC_NATIVE_ASSETS: native-assets[\s\S]*pattern: native-\*\n\s+path: native-assets\n\s+merge-multiple: true[\s\S]*npm run test:preview/);
   assert.match(preview, /npm install --global --ignore-scripts --prefix "\$PWD" --no-audit --no-fund "\$cli"\n\s+test -f \S*@fabric\/native-linux-x64\/native-vm\/x86_64\/bzImage/);
   assert.match(preview, /npm run build[\s\S]*npm run test:preview[\s\S]*pack\.mjs preview --preview[\s\S]*pkg-pr-new publish/);

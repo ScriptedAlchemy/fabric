@@ -8,7 +8,7 @@ export type MachineOptions = Pick<JobOptions, "image" | "platform" | "cpus" | "m
   /** A project directory to copy into each job. No files when absent, because every call would copy them again. */
   readonly source?: string | false;
 };
-export type Run = (command: readonly [string, ...string[]], options: MachineOptions & { readonly source: string | false; readonly stdin: string }) => Promise<JobResult>;
+export type Run = (command: readonly [string, ...string[]], options: MachineOptions & { readonly source: string | false; readonly stdin: readonly Uint8Array[] }) => Promise<JobResult>;
 
 export function outcome({ settled, diagnostics }: Pick<CommandResult, "settled" | "diagnostics">): Outcome {
   switch (settled?.state) {

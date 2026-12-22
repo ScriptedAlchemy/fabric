@@ -31,8 +31,10 @@ const (
 	stopAfter    = spanLifetime - finishWithin
 	replaceAfter = stopAfter - 2*spanStartup
 	// A member that came back or found room joins with a new Span, at most this often.
-	rejoinAfter  = 10 * time.Minute
-	reopenAfter  = 10 * time.Second
+	rejoinAfter = 10 * time.Minute
+	reopenAfter = 10 * time.Second
+	// A Span of an older recipe stops taking work when its replacement has waited this long to open beside it.
+	yieldAfter   = 5 * time.Minute
 	liveVariable = "FABRIC_LIVE_SPAN"
 	// GitHub ends a queued job after this, so an older offer is void.
 	offerLifetime = 24 * time.Hour
@@ -367,6 +369,12 @@ func (d *dispatcher) current(held []heldSpan) *heldSpan {
 		}
 	}
 	if opening {
+		// The guests of a replaced build end within the hour. Where theirs is the room the next Span waits for, they
+		// have to finish now.
+		if current != nil && current.Recipe != d.next.Recipe && now.Sub(d.opened) >= yieldAfter {
+			d.retire(*current)
+			return nil
+		}
 		return current
 	}
 	due := current == nil

@@ -192,7 +192,8 @@ test("every command in the docs/tour.md tour runs as written", { skip: unixSocke
   quoted("0 1 2 3 4 5 6 7 8\naarch64 alpha beta\n");
 
   const batch = seen.get("batch");
-  const lines = batch.stdout.trimEnd().split("\n");
+  // A provider short of memory may decline a job that the other one then runs. The batch reports that under the job.
+  const lines = batch.stdout.trimEnd().split("\n").filter(line => !/^ {2}(?:alpha|beta) \(refused\): /.test(line));
   assert.equal(lines.length, 7, batch.stdout);
   assert.equal(batch.stderr, "");
   for (const [index, output] of ["Linux ARCH", "hello from the fleet", "ad2a542c84c7060f1f2ec92f6f7d2d675cf1fc8b47e0c75071d86380efabbb53  -"].entries()) {

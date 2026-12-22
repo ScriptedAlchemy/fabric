@@ -1,7 +1,7 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,4 +74,37 @@ tar -C "$KERNEL_BUILD_FIXTURE" -cf - userland "$@"
   symlinkSync(moved, out);
   assert.notEqual(run().status, 0);
   assert.throws(() => statSync(join(moved, "userland")), { code: "ENOENT" });
+});
+
+test("a host without Docker builds the kernels with buildah and leaves no storage behind", t => {
+  // Catches a kernel build that needs a Docker daemon, which a CI job on Fabric does not have.
+  const dir = mkdtempSync(join(tmpdir(), "fabric-kernel-buildah-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const storage = join(dir, "tmp"), fixture = join(dir, "fixture"), out = join(dir, "output");
+  for (const path of [storage, join(fixture, "userland")]) mkdirSync(path, { recursive: true });
+  const files = ["userland/initrd.cpio.gz", "userland/cmdline.txt", "userland/kwdata.kwsparse.gz", "unkernel.wasm", "unkernel-memory64.wasm"];
+  for (const file of files) writeFileSync(join(fixture, file), file);
+  writeFileSync(join(dir, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  writeFileSync(join(dir, "buildah"), `#!/usr/bin/env bash
+set -euo pipefail
+root="$2"
+while [[ "$1" == --* ]]; do shift 2; done
+case "$1" in
+  unshare) shift; exec "$@" ;;
+  from) mkdir -p "$root/layer"; echo container ;;
+  run)
+    [[ " $* " == *" container bash "* && " $* " == *":/lab:ro "* ]]
+    [ "\${BUILD_STATUS:-0}" = 0 ] || exit "$BUILD_STATUS"
+    tar -C "$KERNEL_BUILD_FIXTURE" -cf - userland unkernel.wasm unkernel-memory64.wasm ;;
+esac
+`, { mode: 0o755 });
+  const run = env => spawnSync("bash", [build], { encoding: "utf8",
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, TMPDIR: storage, KERNEL_OUT: out, KERNEL_BUILD_FIXTURE: fixture, ...env } });
+  const failed = run({ BUILD_STATUS: "7" });
+  assert.notEqual(failed.status, 0);
+  assert.deepEqual([readdirSync(storage), readdirSync(out)], [[], []]);
+  const built = run({});
+  assert.equal(built.status, 0, built.stderr);
+  for (const file of files) assert.equal(readFileSync(join(out, file), "utf8"), file);
+  assert.deepEqual([readdirSync(storage), readdirSync(out).sort()], [[], ["unkernel-memory64.wasm", "unkernel.wasm", "userland"]]);
 });

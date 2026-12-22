@@ -11,7 +11,7 @@ type Functions = typeof import("./fixtures/machine-functions.ts");
 test("a federation host loads a machine's functions as remote modules", async () => {
   const calls: unknown[] = [];
   const run: Run = async (_command, options) => {
-    calls.push(JSON.parse(options.stdin as string));
+    calls.push(JSON.parse(Buffer.from(options.stdin[0]!).toString()));
     return { outcome: "refused", reason: "no machine here", exitCode: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), clipped: { stdout: false, stderr: false } };
   };
   const checks = machineOn(run)<Functions>("./fixtures/machine-functions.ts", import.meta.url);
