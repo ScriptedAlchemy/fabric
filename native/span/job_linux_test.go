@@ -9,13 +9,13 @@ import (
 )
 
 func TestJobArguments(t *testing.T) {
-	got, err := parseJob([]string{"--memory-mib", "512", "--pids", "99", "--overlay", "/opt/a/", "--overlay", "/opt/b", "--cwd", "/work", "--", "npm", "--user", "x"})
-	want := jobSpec{MemoryMiB: 512, Pids: 99, User: "runner", Overlays: []string{"/opt/a", "/opt/b"}, Cwd: "/work", Command: []string{"npm", "--user", "x"}}
+	got, err := parseJob([]string{"--memory-mib", "512", "--pids", "99", "--bind", "/data/in/:/in:ro", "--bind", "/data/out:/out", "--cwd", "/work", "--", "npm", "--user", "x"})
+	want := jobSpec{MemoryMiB: 512, Pids: 99, User: "runner", Binds: []jobBind{{"/data/in", "/in", true}, {"/data/out", "/out", false}}, Cwd: "/work", Command: []string{"npm", "--user", "x"}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	for _, args := range [][]string{{}, {"--"}, {"--memory-mib", "-1", "--", "true"}, {"--pids", "x", "--", "true"}, {"--cwd", "work", "--", "true"},
-		{"--overlay", "cache", "--", "true"}, {"--overlay", "/", "--", "true"}, {"--overlay", "/a:b", "--", "true"}, {"--overlay", "/a,upperdir=/b", "--", "true"}, {"--unknown", "--", "true"}} {
+		{"--bind", "/a", "--", "true"}, {"--bind", "a:/b", "--", "true"}, {"--bind", "/a:/", "--", "true"}, {"--bind", "/a:/b:rw", "--", "true"}, {"--unknown", "--", "true"}} {
 		if spec, err := parseJob(args); err == nil {
 			t.Errorf("accepted %q as %+v", args, spec)
 		}

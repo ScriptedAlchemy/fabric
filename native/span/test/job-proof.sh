@@ -13,7 +13,7 @@ same() { [ "$2" = "$3" ] || bad "$1" "got '$2', want '$3'"; ok "$1"; }
 same status "$(start --user runner -- sh -c 'exit 7' > /dev/null 2>&1; echo $?)" 7
 same "a missing command" "$(start --user runner -- /no/such > /dev/null 2>&1; echo $?)" 127
 same "death by signal" "$(start --user runner -- sh -c 'kill -TERM $$' > /dev/null 2>&1; echo $?)" 143
-same "root is refused" "$(start --user 0:0 -- true > /dev/null 2>&1; echo $?)" 125
+same "root when asked for" "$(start --user 0:0 -- sh -c 'id -u; echo x > /etc/proof; cat /etc/proof; ls /dev | grep -c ^vd' | tr '\n' ' ')$(ls /etc/proof 2>/dev/null)" '0 x 0 '
 same identity "$(start --user runner -- sh -c 'id -u; pwd; echo $HOME; grep -c . /proc/self/cgroup; sed -n "s/^NoNewPrivs:[[:space:]]*//p;s/^CapEff:[[:space:]]*//p" /proc/self/status; ulimit -n' | tr '\n' ' ')" \
   "$(id -u runner) $(getent passwd runner | cut -d: -f6) $(getent passwd runner | cut -d: -f6) 1 0000000000000000 1 65536 "
 same stdin "$(printf 'through a pipe' | start --user runner -- cat)" 'through a pipe'
@@ -30,13 +30,14 @@ for p in /proc/[0-9]*; do tr '\0' '\n' < $p/environ; tr '\0' '\n' < $p/cmdline; 
 cat ~/.credentials /tmp/token /var/tmp/token /dev/shm/token
 find / -xdev -name token -o -xdev -name .credentials | xargs -r cat
 grep -rs canary-7f3 /span-local /tmp /var/tmp /dev/shm /home /run
-for d in /dev/vd*; do head -c 1M $d; done
+for d in /dev/vd* /sys/block/vd*; do head -c 1M $d; done
 mount -t ext4 /dev/vdb /tmp; unshare -Ur mount -t ext4 /dev/vdb /tmp; ls -A /tmp/fabric-jobs | sed "s/^/listed /"
 nsenter -t 1 -m ls /; kill -9 -1; ipcs -a
 echo "saw $(ls -d /proc/[0-9]* | wc -l) processes"
 S
 chmod 755 /usr/local/bin/spy
-start --user runner -- /usr/local/bin/spy > /tmp/spy.out || true
+start --user runner --bind /usr/local/bin/spy:/spy:ro -- /spy > /tmp/spy.out || true
+grep -q '^saw [1-9]' /tmp/spy.out || bad "the spy did not run"
 ! grep -a 'canary-7f3' /tmp/spy.out || bad "another job's secret" "$(grep -a canary-7f3 /tmp/spy.out | head -3)"
 ok "another job's secret stays unreadable"
 ! grep -a '^listed ' /tmp/spy.out || bad "other jobs' directories"; ok "other jobs' directories stay hidden"
@@ -50,9 +51,11 @@ set +e; start --pids 32 --user runner -- bash -c 'for i in $(seq 100); do sleep 
 grep -q 'Resource temporarily unavailable' /tmp/pids.out || bad "process limit" "$(tail -2 /tmp/pids.out)"; ok "the process limit holds"
 echo go >&5; wait "$victim"; same "the first job finishes" "$(cat /tmp/victim.out)" file-canary-7f3
 
-# A private writable layer over a shared cache.
-mkdir -p /opt/cache; echo shared > /opt/cache/file; chown -R runner /opt/cache
-same "cache writes stay private" "$(start --overlay /opt/cache --user runner -- sh -c 'cat /opt/cache/file; echo mine > /opt/cache/file; cat /opt/cache/file' | tr '\n' ' ')$(cat /opt/cache/file)" 'shared mine shared'
+# The whole image is the job's to change, caches included, and the guest's own copy stays as it was.
+cache=$(ls -d /opt/fabric-ci/downloads/npm)
+same "cache writes stay private" "$(start --user runner -- sh -c "echo mine > $cache/proof; cat $cache/proof")$(ls "$cache/proof" 2>/dev/null)" mine
+mkdir -p /data/in /data/out; echo given > /data/in/file; chmod 777 /data/out
+same binds "$(start --user runner --bind /data/in:/in:ro --bind /data/out:/deep/out -- sh -c 'cat /in/file; echo x 2>/dev/null > /in/file || echo refused; echo made > /deep/out/file; ls /data 2>/dev/null' | tr '\n' ' ')$(cat /data/out/file)" 'given refused made'
 # Nothing outlives a job, not its daemons and not its files.
 start --user runner -- sh -c 'setsid sleep 987 > /dev/null 2>&1 & dd if=/dev/zero of=/tmp/big bs=1M count=64 2> /dev/null' > /dev/null
 ! pgrep -f 'sleep 987' > /dev/null || bad "a daemon outlived its job"; ok "a job's daemons end with it"

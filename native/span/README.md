@@ -232,20 +232,20 @@ checks and reserves capacity under the member lock.
 Every native member has the launcher `/usr/local/bin/fabric-job`. It runs one command apart from the other jobs in that guest:
 
 ```sh
-FABRIC_SPAN_COST=cpu:10m fabric-job --memory-mib 8192 --pids 8192 --user runner \
-  --overlay /opt/fabric-ci/downloads --overlay /opt/fabric-ci/unkernel -- /path/to/command </dev/null
+FABRIC_SPAN_COST=cpu:10m fabric-job --memory-mib 8192 --pids 8192 --user runner -- /path/to/command </dev/null
 ```
 
-- The job sees only its own processes. `/tmp`, `/var/tmp`, `/dev/shm` and System V IPC are private.
-- Its home directory and each `--overlay DIR` are the guest's own with a private writable layer on the work disk.
+- The job sees only its own processes, and System V IPC is private.
+- Its root is a private writable copy of the guest's whole image, so it can change shared caches without affecting others. The guest's mounts, disks and scratch directories are not in it.
+- `--bind SRC:DST[:ro]` adds a file or directory of the guest, such as one job's folder on an export.
 - Past `--memory-mib` the kernel ends this job only. `--pids` bounds its processes and threads.
-- It runs as `--user`, by default `runner`, without privileges it could regain. Root is refused.
+- It runs as `--user`, by default `runner`, without privileges it could regain. Root could reach the disks, so give `--user root` to trusted jobs only.
 - Everything it started ends with it, and its files are removed. The next job removes the files of one whose launcher was killed.
 - The exit status is the command's, 128 plus the signal that ended it, 126 or 127 when it cannot start, 125 when the launcher fails and 2 for wrong arguments.
 
 Start it as root, so the Span needs an image whose user is root. Span places the launcher like any other command, and the job stays on that member. The launcher does not separate the network yet: jobs in one guest share its addresses and ports.
 
-`test/job-proof.sh` checks all of this in a native guest with Bash, Python and a `runner` user, including a second job that looks for the first one's secret.
+`test/job-proof.sh` checks all of this in a native guest that runs the CI image, including a second job that looks for the first one's secret.
 
 ## Build and test
 

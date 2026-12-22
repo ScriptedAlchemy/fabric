@@ -10,7 +10,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,25 +19,32 @@ import (
 // path exists on all of them and names no private storage.
 const jobPath = "/usr/local/bin/fabric-job"
 
-const jobUsage = `usage: fabric-job [--memory-mib N] [--pids N] [--user USER] [--overlay DIR]... [--cwd DIR] -- COMMAND [ARG ...]
+const jobUsage = `usage: fabric-job [--memory-mib N] [--pids N] [--user USER] [--bind SRC:DST[:ro]]... [--cwd DIR] -- COMMAND [ARG ...]
 
-Runs COMMAND apart from the other jobs in this guest. It gets its own processes, IPC, /tmp, /var/tmp, /dev/shm and a
-writable copy of its home directory on this machine's disk. All of it is removed when COMMAND ends, along with
-everything COMMAND started.
+Runs COMMAND apart from the other jobs in this guest. It gets its own processes and IPC and a private writable copy of
+the whole guest image, on this machine's disk. All of it is removed when COMMAND ends, along with everything COMMAND
+started. The guest's other mounts are not there unless --bind names them.
 
-  --memory-mib N  memory the job may use, page cache it can drop included; past it only this job is killed
-  --pids N        processes and threads the job may have at once
-  --user USER     NAME, UID, NAME:GID or UID:GID, never root; default runner
-  --overlay DIR   a writable private layer over DIR, such as a shared download cache; repeatable
-  --cwd DIR       where COMMAND starts; default the home directory`
+  --memory-mib N       memory the job may use, page cache it can drop included; past it only this job is killed
+  --pids N             processes and threads the job may have at once
+  --user USER          NAME, UID, NAME:GID or UID:GID; default runner. Root can reach the machine's disk, so give it
+                       to trusted jobs only
+  --bind SRC:DST[:ro]  a file or directory of the guest, or of one of its mounts, at DST; repeatable
+  --cwd DIR            where COMMAND starts; default the home directory`
+
+type jobBind struct {
+	Source   string `json:"source"`
+	Target   string `json:"target"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
+}
 
 type jobSpec struct {
-	MemoryMiB int      `json:"memoryMiB,omitempty"`
-	Pids      int      `json:"pids,omitempty"`
-	User      string   `json:"user"`
-	Overlays  []string `json:"overlays,omitempty"`
-	Cwd       string   `json:"cwd,omitempty"`
-	Command   []string `json:"command"`
+	MemoryMiB int       `json:"memoryMiB,omitempty"`
+	Pids      int       `json:"pids,omitempty"`
+	User      string    `json:"user"`
+	Binds     []jobBind `json:"binds,omitempty"`
+	Cwd       string    `json:"cwd,omitempty"`
+	Command   []string  `json:"command"`
 	// Dir is the job's directory, set once it exists.
 	Dir string `json:"dir,omitempty"`
 }
@@ -51,11 +57,13 @@ func parseJob(args []string) (jobSpec, error) {
 	flags.IntVar(&spec.Pids, "pids", 0, "")
 	flags.StringVar(&spec.User, "user", "runner", "")
 	flags.StringVar(&spec.Cwd, "cwd", "", "")
-	flags.Func("overlay", "", func(dir string) error {
-		if !filepath.IsAbs(dir) || filepath.Clean(dir) == "/" || strings.ContainsAny(dir, ":,\\") {
-			return errors.New("needs an absolute directory below / without a colon, comma or backslash")
+	flags.Func("bind", "", func(value string) error {
+		parts := strings.Split(value, ":")
+		readOnly := len(parts) == 3 && parts[2] == "ro"
+		if len(parts) != 2 && !readOnly || !filepath.IsAbs(parts[0]) || !filepath.IsAbs(parts[1]) || filepath.Clean(parts[1]) == "/" {
+			return errors.New("needs SRC:DST or SRC:DST:ro with absolute paths, and DST below /")
 		}
-		spec.Overlays = append(spec.Overlays, filepath.Clean(dir))
+		spec.Binds = append(spec.Binds, jobBind{filepath.Clean(parts[0]), filepath.Clean(parts[1]), readOnly})
 		return nil
 	})
 	if err := flags.Parse(args); err != nil {
@@ -86,12 +94,8 @@ func runJob(args []string) int {
 		fmt.Fprintf(os.Stderr, "fabric-job: %v\n%s\n", err, jobUsage)
 		return 2
 	}
-	user, err := lookupUser(spec.User)
-	if err != nil {
+	if _, err := lookupUser(spec.User); err != nil {
 		return jobFailed(err)
-	}
-	if user.cred == nil || user.cred.Uid == 0 {
-		return jobFailed(errors.New("a job cannot run as root, because root could reach the other jobs"))
 	}
 	if os.Getuid() != 0 {
 		return jobFailed(errors.New("needs root to separate the job from the others"))
@@ -157,32 +161,33 @@ func limitCgroup(spec jobSpec) error {
 	return nil
 }
 
-// workDevice is the block device of this guest's private work disk, or "" without one.
-func workDevice() string {
-	serials, _ := filepath.Glob("/sys/block/vd*/serial")
-	for _, path := range serials {
-		if serial, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(serial)) == "fabric-work" {
-			return "/dev/" + filepath.Base(filepath.Dir(path))
+// diskDevice is this guest's block device with that serial.
+func diskDevice(serial string) (string, error) {
+	paths, _ := filepath.Glob("/sys/block/vd*/serial")
+	for _, path := range paths {
+		if found, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(found)) == serial {
+			return "/dev/" + filepath.Base(filepath.Dir(path)), nil
 		}
 	}
-	return ""
+	return "", fmt.Errorf("this guest has no %s disk; a job needs a native guest with an image", serial)
 }
 
-// jobKeeper holds the job's directory for as long as the job runs. It sees the work disk itself instead of the overlay
-// the guest's root puts over it, because an overlay cannot hold another overlay's writable layer.
+// jobKeeper holds the job's directory for as long as the job runs. It mounts the guest's disks themselves, because the
+// guest's own root is an overlay of them, and an overlay cannot hold another one's writable layer.
 func jobKeeper(spec jobSpec) int {
 	if err := syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""); err != nil {
 		return jobFailed(fmt.Errorf("make mounts private: %w", err))
 	}
-	jobs := localScratch
-	if device := workDevice(); device != "" {
-		if err := syscall.Mount(device, localScratch, "ext4", syscall.MS_NOATIME, "nodiscard"); err != nil {
-			return jobFailed(fmt.Errorf("mount the work disk: %w", err))
-		}
-		jobs = filepath.Join(localScratch, "fabric-jobs")
-		if err := os.MkdirAll(jobs, 0o700); err != nil {
-			return jobFailed(err)
-		}
+	work, err := diskDevice("fabric-work")
+	if err != nil {
+		return jobFailed(err)
+	}
+	if err := syscall.Mount(work, localScratch, "ext4", syscall.MS_NOATIME, "nodiscard"); err != nil {
+		return jobFailed(fmt.Errorf("mount the work disk: %w", err))
+	}
+	jobs := filepath.Join(localScratch, "fabric-jobs")
+	if err := os.MkdirAll(jobs, 0o700); err != nil {
+		return jobFailed(err)
 	}
 	reapJobs(jobs)
 	dir, lock, err := newJobDir(jobs)
@@ -282,7 +287,7 @@ func jobInit(spec jobSpec) int {
 	if err != nil {
 		return jobFailed(err)
 	}
-	if err := mountJob(spec, user); err != nil {
+	if err := enterJobRoot(spec); err != nil {
 		return jobFailed(err)
 	}
 	// Tools raise their own soft limit only up to the hard one.
@@ -307,66 +312,120 @@ func jobInit(spec jobSpec) int {
 	return superviseJob(child, func(signal os.Signal) { syscall.Kill(-child.Process.Pid, signal.(syscall.Signal)) })
 }
 
-func mountJob(spec jobSpec, user account) error {
-	if err := syscall.Mount("proc", "/proc", "proc", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, ""); err != nil {
-		return fmt.Errorf("mount /proc: %w", err)
-	}
-	overlays := spec.Overlays
-	if user.home != "/" && !slices.Contains(overlays, user.home) {
-		overlays = append([]string{user.home}, overlays...)
-	}
-	for i, dir := range overlays {
-		if err := overlayJobDir(filepath.Join(spec.Dir, "layer"+strconv.Itoa(i)), dir); err != nil {
-			return err
-		}
-	}
-	for name, dir := range map[string]string{"tmp": "/tmp", "var-tmp": "/var/tmp"} {
-		source := filepath.Join(spec.Dir, name)
-		if err := os.Mkdir(source, 0o700); err != nil {
-			return err
-		}
-		if err := os.Chmod(source, 0o777|os.ModeSticky); err != nil {
-			return err
-		}
-		if err := syscall.Mount(source, dir, "", syscall.MS_BIND, ""); err != nil {
-			return fmt.Errorf("bind %s: %w", dir, err)
-		}
-	}
-	if err := syscall.Mount("tmpfs", "/dev/shm", "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV, "mode=1777"); err != nil {
-		return fmt.Errorf("mount /dev/shm: %w", err)
-	}
-	// The directories of the other jobs are under here. The mounts above keep this job's own ones reachable.
-	if err := syscall.Mount("tmpfs", localScratch, "tmpfs", syscall.MS_RDONLY|syscall.MS_NOSUID|syscall.MS_NODEV, "mode=555"); err != nil {
-		return fmt.Errorf("hide %s: %w", localScratch, err)
-	}
-	return nil
-}
+// jobDevices are the device nodes a job sees. The guest's disks are not among them.
+var jobDevices = []string{"null", "zero", "full", "random", "urandom", "tty", "fuse"}
 
-// overlayJobDir puts a private writable layer over dir. The layer's root takes the owner and mode of dir.
-func overlayJobDir(layer, dir string) error {
-	info, err := os.Stat(dir)
+// enterJobRoot makes a writable copy of the guest's image the root of this mount namespace and drops every other mount.
+func enterJobRoot(spec jobSpec) error {
+	image, err := diskDevice("fabric-root")
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("%s is not a directory", dir)
-	}
-	upper, work := filepath.Join(layer, "upper"), filepath.Join(layer, "work")
-	for _, path := range []string{upper, work} {
-		if err := os.MkdirAll(path, 0o700); err != nil {
+	lower, upper, work, root := filepath.Join(spec.Dir, "image"), filepath.Join(spec.Dir, "upper"), filepath.Join(spec.Dir, "work"), filepath.Join(spec.Dir, "root")
+	for _, dir := range []string{lower, upper, work, root} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
 			return err
 		}
 	}
-	owner := info.Sys().(*syscall.Stat_t)
-	if err := os.Chown(upper, int(owner.Uid), int(owner.Gid)); err != nil {
+	if err := syscall.Mount(image, lower, "ext4", syscall.MS_RDONLY|syscall.MS_NOATIME, ""); err != nil {
+		return fmt.Errorf("mount the guest image: %w", err)
+	}
+	// The job's files go when it ends, so nothing needs to reach the disk. Without volatile, unmounting writes back
+	// the whole work disk.
+	if err := syscall.Mount("overlay", root, "overlay", 0, "lowerdir="+lower+",upperdir="+upper+",workdir="+work+",volatile"); err != nil {
+		return fmt.Errorf("mount the job's root: %w", err)
+	}
+	at := func(path string) string { return filepath.Join(root, path) }
+	for _, dir := range []string{"/proc", "/sys", "/dev", "/run", "/tmp", "/var/tmp"} {
+		if err := os.MkdirAll(at(dir), 0o755); err != nil {
+			return err
+		}
+	}
+	for _, dir := range []string{"/tmp", "/var/tmp"} {
+		if err := os.Chmod(at(dir), 0o777|os.ModeSticky); err != nil {
+			return err
+		}
+	}
+	const quiet = syscall.MS_NOSUID | syscall.MS_NOEXEC
+	if err := syscall.Mount("proc", at("/proc"), "proc", quiet|syscall.MS_NODEV, ""); err != nil {
+		return fmt.Errorf("mount /proc: %w", err)
+	}
+	if err := bindJobPath("/sys", at("/sys"), true); err != nil {
 		return err
 	}
-	if err := os.Chmod(upper, info.Mode()); err != nil {
+	if err := syscall.Mount("tmpfs", at("/dev"), "tmpfs", quiet, "mode=755"); err != nil {
+		return fmt.Errorf("mount /dev: %w", err)
+	}
+	for _, name := range jobDevices {
+		if _, err := os.Stat("/dev/" + name); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err := bindJobPath("/dev/"+name, at("/dev/"+name), false); err != nil {
+			return err
+		}
+	}
+	for name, target := range map[string]string{"fd": "/proc/self/fd", "stdin": "fd/0", "stdout": "fd/1", "stderr": "fd/2", "ptmx": "pts/ptmx"} {
+		if err := os.Symlink(target, at("/dev/"+name)); err != nil {
+			return err
+		}
+	}
+	for dir, mount := range map[string][2]string{"/dev/pts": {"devpts", "newinstance,ptmxmode=0666,mode=0620"}, "/dev/shm": {"tmpfs", "mode=1777"}} {
+		if err := os.Mkdir(at(dir), 0o755); err != nil {
+			return err
+		}
+		if err := syscall.Mount(mount[0], at(dir), mount[0], quiet, mount[1]); err != nil {
+			return fmt.Errorf("mount %s: %w", dir, err)
+		}
+	}
+	binds := spec.Binds
+	// The guest's resolver and hosts are not in its image.
+	for _, path := range []string{"/etc/resolv.conf", "/etc/hosts"} {
+		if _, err := os.Stat(path); err == nil {
+			binds = append([]jobBind{{path, path, true}}, binds...)
+		}
+	}
+	for _, bind := range binds {
+		if err := bindJobPath(bind.Source, at(bind.Target), bind.ReadOnly); err != nil {
+			return err
+		}
+	}
+	// The old root goes with every mount that is not under the new one.
+	if err := os.Chdir(root); err != nil {
 		return err
 	}
-	if err := syscall.Mount("overlay", dir, "overlay", syscall.MS_NOSUID|syscall.MS_NODEV,
-		"lowerdir="+dir+",upperdir="+upper+",workdir="+work); err != nil {
-		return fmt.Errorf("overlay %s: %w", dir, err)
+	if err := syscall.PivotRoot(".", "."); err != nil {
+		return fmt.Errorf("enter the job's root: %w", err)
+	}
+	if err := syscall.Unmount(".", syscall.MNT_DETACH); err != nil {
+		return fmt.Errorf("leave the guest's root: %w", err)
+	}
+	return os.Chdir("/")
+}
+
+// bindJobPath shows source at target, which it creates.
+func bindJobPath(source, target string, readOnly bool) error {
+	info, err := os.Stat(source)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		err = os.MkdirAll(target, 0o755)
+	} else if err = os.MkdirAll(filepath.Dir(target), 0o755); err == nil {
+		var file *os.File
+		if file, err = os.OpenFile(target, os.O_CREATE|os.O_RDONLY, 0o644); err == nil {
+			file.Close()
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if err := syscall.Mount(source, target, "", syscall.MS_BIND|syscall.MS_REC, ""); err != nil {
+		return fmt.Errorf("bind %s: %w", source, err)
+	}
+	if readOnly {
+		if err := syscall.Mount("", target, "", syscall.MS_REMOUNT|syscall.MS_BIND|syscall.MS_RDONLY, ""); err != nil {
+			return fmt.Errorf("make %s read-only: %w", target, err)
+		}
 	}
 	return nil
 }
