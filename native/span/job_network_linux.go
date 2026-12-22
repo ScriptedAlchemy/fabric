@@ -18,6 +18,10 @@ import (
 // Nothing translates that address, so Fabric's connection gate on the host tells the jobs apart by it. The guest
 // routes between the pair and its network card. Its routing rules, which the job cannot reach, close private networks,
 // the host, the guest itself and the other jobs.
+//
+// The rules match the job's address, so a job must not be able to forge another. Its network namespace therefore
+// belongs to the guest's user namespace and not to the job's: root in the job has no raw or packet sockets and cannot
+// change addresses or routes.
 
 // QEMU's user network. Its DHCP server gives the guest a low address, so the upper half is free for jobs.
 var (
