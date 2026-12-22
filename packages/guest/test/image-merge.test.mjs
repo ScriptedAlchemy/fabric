@@ -26,7 +26,16 @@ async function image(t, ...layers) {
 }
 
 const threads = () => process.getActiveResourcesInfo().filter(name => name === "Worker" || name === "MessagePort").length;
-const closed = fd => assert.throws(() => fstatSync(fd), { code: "EBADF" });
+/** Checks later that this process closed a file. Another thread may have been given its number since. */
+function closing({ fd }) {
+  const { dev, ino } = fstatSync(fd);
+  return () => {
+    let now;
+    try { now = fstatSync(fd); }
+    catch (error) { assert.equal(error.code, "EBADF"); return; }
+    assert.notDeepEqual([now.dev, now.ino], [dev, ino], "the file is still open");
+  };
+}
 
 test("a merge in its own thread gives the same archive and leaves the provider's thread free", async t => {
   const { layers, output, read } = await image(t, many, [{ path: "d1/.wh.file-1" }, { path: "upper", data: "upper" }]);
@@ -38,12 +47,12 @@ test("a merge in its own thread gives the same archive and leaves the provider's
   const archive = await read();
 
   file = await output();
-  const { fd } = file, own = process.threadCpuUsage(), all = process.cpuUsage();
+  const closed = closing(file), own = process.threadCpuUsage(), all = process.cpuUsage();
   {
     await using merged = await mergeLayers(options);
     assert.deepEqual([merged.archiveBytes, merged.imageBytes], [flat.archiveBytes, flat.imageBytes]);
     assert.deepEqual(await merged.write(file), expected);
-    closed(fd);
+    closed();
   }
   const here = process.threadCpuUsage(own), everywhere = process.cpuUsage(all);
   assert.ok(4 * (here.user + here.system) < everywhere.user + everywhere.system, `${here.user + here.system} of ${everywhere.user + everywhere.system} µs of CPU time in the caller's thread`);
@@ -72,11 +81,11 @@ test("cancelling a merge ends its thread and closes the file it writes", async t
   await assert.rejects(started, error => error === reason);
   assert.equal(threads(), 0);
 
-  const writing = new AbortController(), merged = await start(writing.signal), file = await output(), { fd } = file;
+  const writing = new AbortController(), merged = await start(writing.signal), file = await output(), closed = closing(file);
   const written = merged.write(file);
   writing.abort(reason);
   await assert.rejects(written, error => error === reason);
-  closed(fd);
+  closed();
   assert.equal(threads(), 0);
 
   // A merge that is given up between its two steps, as when the disk has no room for the archive.

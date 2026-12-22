@@ -14,6 +14,7 @@ import { packPackages } from "../scripts/pack.mjs";
 import { root } from "../scripts/package-scope.mjs";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { federationDirectory, needsFederationBuild } from "./built-checkout.mjs";
+import { tar } from "./root-tar.mjs";
 
 // Packing needs the compiled packages and the Node remote from npm run build.
 const needsBuild = needsFederationBuild || (!existsSync(join(root, "packages/cli/dist/cli/main.mjs")) && "needs a built checkout: run npm run build");

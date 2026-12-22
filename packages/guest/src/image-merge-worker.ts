@@ -18,8 +18,10 @@ if (parentPort) {
     const flat = await flattenLayers(layers, { ...options, signal });
     reply({ flat: { archiveBytes: flat.archiveBytes, imageBytes: flat.imageBytes } });
     const file = await output;
-    try { reply({ root: await flat.write(file, signal) }); }
+    let root;
+    try { root = await flat.write(file, signal); }
     finally { await file.close(); }
+    reply({ root });
   } catch (error) {
     // An error loses its class on the way to another thread. Any other failure ends this one and arrives as it is.
     if (!(error instanceof RootArchiveError)) throw error;
