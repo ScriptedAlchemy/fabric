@@ -209,6 +209,8 @@ type Route = {
   terminal?: true;
   pendingExit?: Extract<SpanAgentFrame, { t: "exit" }>;
   killed?: true;
+  /** The caller reported this process lost. No seal follows from a lost pair. */
+  lost?: true;
   wrote?: true;
   stats?: Extract<SpanAgentFrame, { t: "stats" }>;
 };
@@ -268,6 +270,7 @@ class Pair {
   #closed = false;
   #inputEnded = false;
   get inputEnded() { return this.#inputEnded; }
+  get closed() { return this.#closed; }
 
   readonly session: PeerSession;
   readonly member: SpanStreams;
@@ -313,6 +316,7 @@ class Pair {
   }
 
   send(frame: SpanFrame, delivered?: () => void) {
+    if (this.#closed) return;
     this.#writer.push(frame, isStreamData(frame) ? sent => count(this.sent, sent) : delivered);
   }
 
@@ -416,7 +420,14 @@ class SpanStreams {
     this.#caller.push({ t: "links-ready" });
   }
 
+  /** The origin goes on without a lost peer. Any other member has no caller left and ends. */
   linkLost(peer: ProviderId, cause: unknown) {
+    const pair = this.#pairs.get(peer);
+    if (this.origin && this.#ready && !this.#ending && pair) {
+      pair.close(true);
+      for (const [id, placed] of this.#routes) if (placed.pair === pair && placed.lost) this.#terminal(id, placed);
+      return;
+    }
     this.fail(new Error("Span provider link to " + peer + " failed: " + errorMessage(cause), { cause }));
   }
 
@@ -446,8 +457,9 @@ class SpanStreams {
       if (this.#agentBytes) throw new Error("Span agent bootstrap ended early");
       this.#stdin.finish();
       this.#ending = true;
-      if (this.origin) await Promise.all([...this.#pairs.values()].map(pair => pair.end()));
-      for (const pair of this.#pairs.values()) {
+      const linked = [...this.#pairs.values()].filter(pair => !pair.closed);
+      if (this.origin) await Promise.all(linked.map(pair => pair.end()));
+      for (const pair of linked) {
         if (!pair.inputEnded) throw new Error("Span link still open at guest shutdown");
       }
       await this.#guest.idle();
@@ -557,11 +569,11 @@ class SpanStreams {
           const pending = this.#takeSpawn(frame.id);
           if (!pending && !placed) throw new Error("Span loss names an unknown process");
           if (placed) {
-            placed.killed = true;
+            placed.killed = placed.lost = true;
             delete placed.pendingExit;
           }
           this.#guest.push(frame);
-          if (placed?.sealed) this.#terminal(frame.id, placed);
+          if (placed && (placed.sealed || placed.pair.closed)) this.#terminal(frame.id, placed);
           return;
         }
         if (!placed?.sealed || placed.terminal) throw new Error("Span terminal arrived before its output seal");
