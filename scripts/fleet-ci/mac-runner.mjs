@@ -21,14 +21,16 @@ const runnerDigest = "7858ee3f0b31047857e4d2a5ab1858ac57dc585152033cc3c806434376
 export const tools = [
   { name: "node", version: "26.15.1", url: "https://nodejs.org/dist/v26.15.1/node-v26.15.1-darwin-arm64.tar.gz",
     sha256: "61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515" },
-  { name: "go", version: "1.27.4", url: "https://go.dev/dl/go1.27.4.darwin-arm64.tar.gz",
-    sha256: "91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4" },
+  { name: "go", version: "1.27.5", url: "https://go.dev/dl/go1.27.5.darwin-arm64.tar.gz",
+    sha256: "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0" },
 ];
 const home = join(homedir(), ".local/share/fabric-ci-mac");
 const template = join(home, "runner");
 // Outside the home directory, which the sandbox closes to the job.
 const jobs = "/Users/Shared/fabric-ci-mac";
 const concurrentJobs = 3;
+// How long launchd lets a stopping service end its jobs.
+const exitSeconds = 30;
 const files = ["mac-runner.mjs", "mac-runner.sb", "mac-job-started.sh", "hook.mjs"];
 const run = promisify(execFile);
 
@@ -124,6 +126,15 @@ export async function buildTemplate(directory, fetchArchive = fetchPinned) {
   await fillDownloads(directory, fetchArchive);
 }
 
+/** launchd refuses a service whose old instance is still retiring, which takes up to `exitSeconds` while its jobs stop. */
+export async function startService(start, pause = setTimeout) {
+  for (let waited = 0; ; waited++) {
+    try { return start(); }
+    catch (error) { if (waited === 2 * exitSeconds) throw error; }
+    await pause(1_000);
+  }
+}
+
 async function install() {
   // Try the new files first. Until they work, the installed service keeps serving with its own.
   const next = join(home, "next");
@@ -139,16 +150,12 @@ async function install() {
   const plist = join(homedir(), "Library/LaunchAgents", `${service}.plist`);
   const log = join(homedir(), "Library/Logs/fabric-ci-mac.log");
   writeFileSync(plist, JSON.stringify({
-    Label: service, RunAtLoad: true, KeepAlive: true, ThrottleInterval: 30, ExitTimeOut: 30,
+    Label: service, RunAtLoad: true, KeepAlive: true, ThrottleInterval: 30, ExitTimeOut: exitSeconds,
     ProgramArguments: [process.execPath, join(home, "mac-runner.mjs"), "serve"],
     EnvironmentVariables: { PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" }, StandardOutPath: log, StandardErrorPath: log,
   }));
   execFileSync("plutil", ["-convert", "xml1", plist]);
-  // launchd can still be retiring the old instance just after bootout.
-  for (let attempt = 0; ; attempt++) {
-    try { execFileSync("launchctl", ["bootstrap", domain, plist], { stdio: "pipe" }); break; }
-    catch (error) { if (attempt === 10) throw error; await setTimeout(1_000); }
-  }
+  await startService(() => execFileSync("launchctl", ["bootstrap", domain, plist], { stdio: "pipe" }));
   console.log(`Started ${service}. Log: ${log}`);
 }
 

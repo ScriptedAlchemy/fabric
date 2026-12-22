@@ -66,6 +66,8 @@ A walk of `/proc/PID/task/*/children` cannot do this: `setsid` forks when its ca
 
 Each streamed descriptor, fd 0 toward a root that accepts input and fds 1 and 2 from every process, has an allowance that starts at 1 MiB. Its sender reads only while the allowance lasts, and its receiver grants bytes back with `credit` as they leave it onward. A remote process writing to a reader that does not keep up blocks in `write`, as on a full pipe, and no member or stub holds more than about 1 MiB of a stream. The allowance counts payload bytes, so while a provider's queue waits it joins the queued `in`, `out` and `credit` frames of each stream. Tiny writes then take few queue entries, and a process's other frames keep their place. When a stub cannot write a remote process's output because its reader is gone, it sends `closed`, and the member closes that descriptor of the process. Its next write fails with `EPIPE`, or kills it with `SIGPIPE`, as it would locally.
 
+A member sends a stream's first eight chunks of output as it reads them. After that it gathers a steady stream of small writes for up to 5 ms, or 32 KiB, into one `out` frame, because every frame wakes each hop between the members. It keeps reading meanwhile, so the writer does not wait. It holds output of only one of a process's stdout and stderr at a time and sends it before anything it reads from the other, so the two go in the order they were read. Input for the process sends what is gathered and starts the count of eight again, as does a pause of 5 ms or a window whose second half was silent. Replies to input therefore go at once, and a process that waits for an answer by another way waits for a window at most once in nine chunks.
+
 ## Placement rule
 
 An exec stays local when any of these hold:
@@ -184,7 +186,7 @@ would keep it local: stdin that is not `/dev/null` or a drained pipe, an inherit
 terminal, a path shorter than `/.s`, `/dev/shm` or `/span-local`, credentials or a frame the wire cannot
 carry. An output pipe does not refuse it, as with `FABRIC_SPAN=remote`. A pinned process whose member
 could not start it ends with status 126 and the member's error on stderr. Its stub does not run it in the
-origin. A pinned process lost with its member dies by `SIGKILL` and is not placed again.
+origin. A process lost with its member dies by `SIGKILL` and is not placed again, pinned or not.
 
 A path that names no executable file is left to the kernel, so a shell that tries each `PATH` directory
 reads one refusal, at the program it finds. The pin stays in the environment the process passes on. On
@@ -219,7 +221,7 @@ until its process exits. One placed elsewhere counts until its exit arrives, whi
 The `reasons=` line names the outcomes `declared-local` and `declared-remote`. Every fact in the list
 above, `FABRIC_SPAN=local`, `FABRIC_SPAN=remote` and `FABRIC_SPAN_COST=io` still decide first. The hub gives
 a placed process to the member with the most free vCPUs, counting the load that member last reported and what
-the hub has sent it since, so declared jobs sent away in a row go to different members when several are free.
+the hub has sent it since, so declared jobs sent away in a row go to different members when several are free. A placed process that sleeps is not part of that load, so when more placed processes are alive on a member than its load shows, the hub counts those instead.
 
 Each member inspects at most four exec notifications at a time across its roots.
 Before substituting the stub path it checks the notification is still valid and

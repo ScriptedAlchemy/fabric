@@ -124,12 +124,13 @@ test("the engine's records follow removals and stay bounded", async t => {
   const native = {
     newLockOwner: () => 1n, releaseFileLocks() {}, fileLock() { throw new Error("unexpected lock"); },
     newFileOwners: () => 4n, setDefaultFileOwner() {}, releaseFileOwners() { recorded.clear(); },
-    setFileOwner(table: bigint, _device: bigint, inode: bigint, birth: bigint, uid: number, gid: number) {
+    setFileOwner(table: bigint, device: bigint, inode: bigint, birth: bigint, uid: number, gid: number) {
       assert.equal(table, 4n);
       assert.equal(typeof birth, "bigint");
-      recorded.set(String(inode), [uid, gid]);
+      // A fresh disk gives real files the small inode numbers this test makes up for device 99.
+      recorded.set(`${device}:${inode}`, [uid, gid]);
     },
-    removeFileOwner(_table: bigint, _device: bigint, inode: bigint) { removed.push(String(inode)); recorded.delete(String(inode)); },
+    removeFileOwner(_table: bigint, device: bigint, inode: bigint) { removed.push(`${device}:${inode}`); recorded.delete(`${device}:${inode}`); },
     beginFileCreation(_table: bigint, since: bigint) { assert.equal(typeof since, "bigint"); return ++begun; },
     endFileCreation(_table: bigint, creation: bigint) { ended.push(creation); },
   };

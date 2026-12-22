@@ -209,6 +209,8 @@ type Route = {
   terminal?: true;
   pendingExit?: Extract<SpanAgentFrame, { t: "exit" }>;
   killed?: true;
+  /** The caller reported this process lost. No seal follows from a lost pair. */
+  lost?: true;
   wrote?: true;
   stats?: Extract<SpanAgentFrame, { t: "stats" }>;
 };
@@ -268,6 +270,7 @@ class Pair {
   #closed = false;
   #inputEnded = false;
   get inputEnded() { return this.#inputEnded; }
+  get closed() { return this.#closed; }
 
   readonly session: PeerSession;
   readonly member: SpanStreams;
@@ -307,12 +310,14 @@ class Pair {
       throw new Error("Invalid Span link sequence");
     }
     this.reader.push(body, frame => {
+      if (this.#closed) return false;
       this.member.fromPeer(this, frame);
       count(this.received, frame);
     });
   }
 
   send(frame: SpanFrame, delivered?: () => void) {
+    if (this.#closed) return;
     this.#writer.push(frame, isStreamData(frame) ? sent => count(this.sent, sent) : delivered);
   }
 
@@ -416,8 +421,22 @@ class SpanStreams {
     this.#caller.push({ t: "links-ready" });
   }
 
+  /** The origin goes on without a lost peer once every link is up. Any other member has only the origin and ends. */
   linkLost(peer: ProviderId, cause: unknown) {
-    this.fail(new Error("Span provider link to " + peer + " failed: " + errorMessage(cause), { cause }));
+    const error = "Span provider link to " + peer + " failed: " + errorMessage(cause);
+    const pair = this.#pairs.get(peer);
+    if (!this.origin || !this.#ready || !pair) return this.fail(new Error(error, { cause }));
+    if (pair.closed) return;
+    this.#dropPair(pair);
+    // A link that had already finished lost nothing. Otherwise the hub ends the member's processes as lost and places
+    // nothing more there.
+    if (!pair.inputEnded && !this.signal.aborted && !this.#ended) this.#caller.push({ t: "member-lost", provider: peer, error });
+  }
+
+  /** Closes a lost peer's link. A route the hub already ended as lost waits for no seal from it. */
+  #dropPair(pair: Pair) {
+    pair.close(true);
+    for (const [id, placed] of this.#routes) if (placed.pair === pair && placed.lost) this.#terminal(id, placed);
   }
 
   fail(cause: unknown) {
@@ -446,8 +465,10 @@ class SpanStreams {
       if (this.#agentBytes) throw new Error("Span agent bootstrap ended early");
       this.#stdin.finish();
       this.#ending = true;
-      if (this.origin) await Promise.all([...this.#pairs.values()].map(pair => pair.end()));
-      for (const pair of this.#pairs.values()) {
+      if (this.origin) {
+        await Promise.all([...this.#pairs].filter(([, pair]) => !pair.closed).map(([peer, pair]) =>
+          pair.end().catch(cause => this.linkLost(peer, cause))));
+      } else for (const pair of this.#pairs.values()) {
         if (!pair.inputEnded) throw new Error("Span link still open at guest shutdown");
       }
       await this.#guest.idle();
@@ -525,6 +546,12 @@ class SpanStreams {
         this.#guest.push(frame);
         return;
       case "capacity": this.#guest.push(frame); return;
+      case "member-lost": {
+        const pair = this.#pairs.get(frame.provider);
+        if (!pair) throw new Error("Span loss names an unknown member");
+        this.#dropPair(pair);
+        return;
+      }
       case "placed": {
         const pending = this.#takeSpawn(frame.id);
         const pair = this.#pairs.get(frame.provider);
@@ -557,11 +584,11 @@ class SpanStreams {
           const pending = this.#takeSpawn(frame.id);
           if (!pending && !placed) throw new Error("Span loss names an unknown process");
           if (placed) {
-            placed.killed = true;
+            placed.killed = placed.lost = true;
             delete placed.pendingExit;
           }
           this.#guest.push(frame);
-          if (placed?.sealed) this.#terminal(frame.id, placed);
+          if (placed && (placed.sealed || placed.pair.closed)) this.#terminal(frame.id, placed);
           return;
         }
         if (!placed?.sealed || placed.terminal) throw new Error("Span terminal arrived before its output seal");

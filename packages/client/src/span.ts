@@ -98,6 +98,10 @@ interface Member {
   receipt?: GuestReceipt;
   backend?: GuestReceipt["backend"];
   ended: boolean;
+  /** Set when the span went on without this member. */
+  lost?: true;
+  /** Ends this member's guest alone. */
+  cancelled: AbortController;
   rootStagingMs?: number;
   prepared?: true;
   admissionMs?: number;
@@ -164,7 +168,7 @@ export type SpanSubmit = (provider: SpanProvider, io: {
   onStdin(writer: PeerJobWriter): void;
   stdout(bytes: Buffer): Promise<void>;
   stderr(bytes: Buffer): Promise<void>;
-}) => Promise<{ receipt: GuestReceipt } | { error: string; outcome?: "lost" | "unknown" }>;
+}) => Promise<{ receipt?: GuestReceipt } | { error: string; outcome?: "lost" | "unknown" }>;
 
 export interface SpanOptions {
   providers: readonly SpanProvider[];
@@ -245,7 +249,7 @@ export function startSpan(options: SpanOptions): Span {
   const signal = AbortSignal.any([options.signal, cancelled.signal]);
   signal.throwIfAborted();
   const members = new Map(providers.map((provider): [ProviderId, Member] =>
-    [provider.id, { provider, outstanding: 0, running: 0, dispatched: 0, unreported: new Set(), frames: new SpanFrameReader(), sending: Promise.resolve(), writes: new Set(), writeBytes: 0, ended: false }]));
+    [provider.id, { provider, outstanding: 0, running: 0, dispatched: 0, unreported: new Set(), frames: new SpanFrameReader(), sending: Promise.resolve(), writes: new Set(), writeBytes: 0, ended: false, cancelled: new AbortController() }]));
   const selectedOrigin = members.get(options.origin);
   if (!selectedOrigin || members.size !== providers.length) throw new Error("Span needs distinct providers and an origin among them");
   const origin = selectedOrigin;
@@ -262,7 +266,7 @@ export function startSpan(options: SpanOptions): Span {
   const pending = new Set<Root>();
   const ready = Promise.withResolvers<void>();
   const failing = Promise.withResolvers<SpanStatus>();
-  let failure: Promise<SpanStatus> | undefined;
+  let failure: { error: string } | undefined;
   let draining: Promise<void> | undefined;
   let closing = false;
   const active = new Map<string, Root>();
@@ -284,6 +288,9 @@ export function startSpan(options: SpanOptions): Span {
     stopTimers();
     startupStderr.clear();
   }, { once: true });
+
+  /** The members other than the origin that the span still has. */
+  const peers = () => [...members.values()].filter(member => member !== origin && !member.lost);
 
   function observeRouting() {
     options.routingObserver?.({ activeProcesses: processes.size, rootOwners: rootOwners.size });
@@ -452,26 +459,53 @@ export function startSpan(options: SpanOptions): Span {
   function drain() {
     if (phase !== "running") return;
     phase = "draining";
-    drainTimer = setTimeout(() => fail(undefined, "Span members did not stop after the span closed"), 60_000);
+    drainTimer = setTimeout(() => {
+      const error = "Span members did not stop after the span closed";
+      if (!origin.ended) return fail(undefined, error);
+      for (const member of members.values()) if (!member.ended) fail(member, error);
+    }, 60_000);
     const end = (peer: Member) => write(peer, writer => writer.end()).catch(error => {
       fail(peer, "Span link shutdown failed: " + errorMessage(error));
     });
     draining = (async () => {
       await end(origin);
-      if (!failure) await Promise.all([...members.values()].filter(peer => peer !== origin).map(end));
+      if (!failure) await Promise.all(peers().map(end));
     })();
   }
 
   function endRunning(error: string, member?: Member) {
+    const ended: string[] = [];
     for (const [id, process] of [...processes]) {
       if (process.state !== "running" || (member && process.target !== member)) continue;
       end(id, process, { error });
       retireProcess(id, process);
+      ended.push(id);
     }
+    return ended;
   }
 
+  /** Go on without a member. Its processes end as lost, and new ones go to the members that are left. */
+  function lose(member: Member, detail: string) {
+    const error = `Span ${label(member)}: ${detail}`;
+    member.lost = true;
+    member.warning = error;
+    const lost = endRunning(error, member);
+    if (phase === "running") {
+      // A dispatch without an exit may already have run. Only a member can confirm it could not start.
+      for (const id of lost) relay(origin, { t: "exit", id, signal: 9, lost: true });
+      relay(origin, { t: "member-lost", provider: member.provider.id });
+      relay(origin, capacity());
+    }
+    member.cancelled.abort(new Error(error));
+    // Said now, because a standing span may not report for hours. The receipt keeps the whole detail, such as a console tail.
+    const notice = `fabric-span: this member was lost. Processes ended with it: ${lost.length}. ${detail.split("\n", 1)[0]}\n`;
+    void (async () => diagnostic?.(member.provider, Buffer.from(notice)))().catch(() => {});
+  }
+
+  /** Ends the span, or only this member when the span is up and it is not the origin. Root commands run in the origin. */
   function fail(member: Member | undefined, detail: string) {
-    if (phase === "failed" || signal.aborted) return;
+    if (phase === "failed" || signal.aborted || member?.lost) return;
+    if (phase !== "starting" && member && member !== origin) return lose(member, detail);
     const tail = phase === "starting" && member ? startupStderr.get(member) : undefined;
     let error = member ? `Span ${label(member)}: ${detail}` : detail;
     if (tail) {
@@ -480,30 +514,14 @@ export function startSpan(options: SpanOptions): Span {
     }
     phase = "failed";
     for (const root of pending) root.input.abort();
-    const notices: Promise<void>[] = [];
-    for (const [id, process] of [...processes]) {
-      if (process.state !== "running" || process.target !== member) continue;
-      const exit = { error };
-      end(id, process, exit);
-      retireProcess(id, process);
-      if (!process.supervised && !origin.ended) {
-        // A dispatch without an exit may already have run. Only a member can confirm it could not start.
-        notices.push(send(origin, { t: "exit", id, signal: 9, lost: true }));
-      }
-    }
-    // Give the origin a chance to unblock its stubs before cancelling their guest.
-    failure = (async () => {
-      if (notices.length) {
-        await untilAbort(() => Promise.all(notices), AbortSignal.any([signal, AbortSignal.timeout(1000)])).catch(() => {});
-      }
-      cancelled.abort(new Error(error));
-      endRunning(error);
-      return { error };
-    })();
+    failure = { error };
+    cancelled.abort(new Error(error));
+    endRunning(error);
     failing.resolve(failure);
   }
 
   function memberEndedWithError(member: Member, detail: string, lost = false) {
+    if (member.lost) return;
     if (phase !== "draining" || lost) return fail(member, detail);
     const error = `Span ${label(member)}: ${detail}`;
     member.warning = error;
@@ -518,8 +536,7 @@ export function startSpan(options: SpanOptions): Span {
   function capacity(): SpanFrame {
     let remote = 0, running = 0;
     const names: string[] = [];
-    for (const peer of members.values()) {
-      if (peer === origin) continue;
+    for (const peer of peers()) {
       remote += peer.hello!.cpus;
       running += peer.running + peer.unreported.size;
       names.push(peer.hello!.member);
@@ -528,7 +545,12 @@ export function startSpan(options: SpanOptions): Span {
   }
 
   function deliver(member: Member, frame: SpanFrame) {
-    if (phase === "failed") return;
+    if (phase === "failed" || member.lost) return;
+    if (frame.t === "member-lost") {
+      const lost = members.get(frame.provider);
+      if (member !== origin || !lost || lost === origin) throw new Error("unexpected member loss");
+      return fail(lost, frame.error ?? "provider link lost");
+    }
     if (frame.t === "links-ready") {
       if (member.linksReady) throw new Error("duplicate provider link readiness");
       member.linksReady = true;
@@ -575,12 +597,11 @@ export function startSpan(options: SpanOptions): Span {
         relay(origin, { t: "exit", id: frame.id, signal: 9, lost: true });
         return;
       }
-      const peers = [...members.values()].filter(peer => peer !== origin);
       let target: Member | undefined;
       if (frame.target !== undefined) {
         // A pinned process runs on the one other member that advertised the name, or nowhere. The origin checked the name
         // against the same list, so a mismatch here is never answered by another member.
-        const named = peers.filter(peer => peer.hello!.member === frame.target);
+        const named = peers().filter(peer => peer.hello!.member === frame.target);
         if (named.length !== 1) {
           relay(origin, { t: "exit", id: frame.id, signal: 9, lost: true });
           return;
@@ -588,12 +609,18 @@ export function startSpan(options: SpanOptions): Span {
         target = named[0]!;
       } else {
         // The member with the most free vCPUs takes the process, counting the load it last reported and what the hub has sent
-        // it since. A burst may take a member past its vCPUs; its kernel shares them.
-        const free = (peer: Member) => peer.hello!.cpus - peer.running - peer.unreported.size;
-        for (const peer of peers) if (!target || free(peer) > free(target)) target = peer;
+        // it since. A placed process that sleeps is not in that load, but it can wake up, so each one alive counts too.
+        // A burst may take a member past its vCPUs; its kernel shares them.
+        const free = (peer: Member) => peer.hello!.cpus - Math.max(peer.running + peer.unreported.size, peer.outstanding);
+        for (const peer of peers()) if (!target || free(peer) > free(target)) target = peer;
       }
-      if (!target) throw new Error("spawn without another member");
-      void start(frame, target, owner).catch(error => { if (phase !== "draining") fail(target, errorMessage(error)); });
+      if (!target) {
+        if (members.size === 1) throw new Error("spawn without another member");
+        // The origin asked before it heard that the last other member was lost.
+        relay(origin, { t: "exit", id: frame.id, signal: 9, lost: true });
+        return;
+      }
+      void start(frame, target, owner).catch(error => { if (phase !== "draining") fail(origin, errorMessage(error)); });
       return;
     }
 
@@ -660,7 +687,7 @@ export function startSpan(options: SpanOptions): Span {
       const submittedAt = now();
       const binary = agent(member.provider);
       const result = await submit(member.provider, {
-        signal, agent: binary, span: { jobs: roster, agentBytes: binary.byteLength, ...(roster.length > 1 && { wire: spanWire }) },
+        signal: AbortSignal.any([signal, member.cancelled.signal]), agent: binary, span: { jobs: roster, agentBytes: binary.byteLength, ...(roster.length > 1 && { wire: spanWire }) },
         stagingRoot() { delete member.prepared; member.rootStagingMs ??= now() - submittedAt; },
         prepared() { member.prepared = true; },
         admitted() { member.admissionMs = now() - submittedAt; },
@@ -677,7 +704,7 @@ export function startSpan(options: SpanOptions): Span {
           try {
             member.frames.push(bytes, frame => {
               deliver(member, frame);
-              if (signal.aborted) return false;
+              if (signal.aborted || member.lost) return false;
             });
           } catch (error) { fail(member, errorMessage(error)); }
         },
@@ -697,11 +724,11 @@ export function startSpan(options: SpanOptions): Span {
           }
           if (!diagnostic) return;
           try { await untilAbort(() => diagnostic(member.provider, bytes), signal); }
-          catch (error) { if (!signal.aborted) fail(member, errorMessage(error)); }
+          catch (error) { if (!signal.aborted) fail(undefined, `Span ${label(member)}: ${errorMessage(error)}`); }
         },
       });
       member.ended = true;
-      if ("receipt" in result) member.receipt = result.receipt;
+      if ("receipt" in result && result.receipt) member.receipt = result.receipt;
       if ("error" in result) memberEndedWithError(member, result.error, result.outcome === "lost" || result.outcome === "unknown");
       else {
         try { member.frames.finish(); }
@@ -754,7 +781,7 @@ export function startSpan(options: SpanOptions): Span {
       const waiting = io.signal ? AbortSignal.any([options.signal, io.signal]) : options.signal;
       await untilAbort(() => previous, waiting);
       await startup(waiting);
-      if (phase !== "running") return { exit: await failure!, records: [] };
+      if (phase !== "running") return { exit: failure!, records: [] };
       io.onDispatch?.();
       active.set(root.id, root);
       const started = start(spawn, origin, root);
@@ -807,7 +834,7 @@ export function startSpan(options: SpanOptions): Span {
         await untilAbort(() => root.quiet.promise, options.signal);
         throw root.killed.reason;
       }
-      return { exit: failure ? await failure : await root.exit.promise, records: root.records };
+      return { exit: failure ?? await root.exit.promise, records: root.records };
     } finally {
       try {
         io.signal?.removeEventListener("abort", abort);
@@ -842,8 +869,7 @@ export function startSpan(options: SpanOptions): Span {
         if (!failure) throw error;
         await Promise.all(jobs);
       }
-      const failed = failure && await failure;
-      return { ...(failed && "error" in failed && { error: failed.error }), records, members: [...members.values()].map(member => {
+      return { ...failure, records, members: [...members.values()].map(member => {
         const used = records.filter(record => record.provider.id === member.provider.id);
         const receipt = member.receipt;
         const backend = member.receipt?.backend ?? member.backend;
@@ -868,10 +894,7 @@ export function startSpan(options: SpanOptions): Span {
 
   async function started() {
     await startup();
-    if (failure) {
-      const failed = await failure;
-      return { error: "error" in failed ? failed.error : "The span failed" };
-    }
+    if (failure) return failure;
     return [...members.values()].map(({ provider, hello }) => {
       const { t: _, ...rest } = hello!;
       return { provider, ...rest };

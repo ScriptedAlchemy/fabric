@@ -13,7 +13,7 @@ import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
 import slotLimits from "../scripts/fleet-ci/coordinator/slots.json" with { type: "json" };
-import { advertiser, buildTemplate, prepareJob, serveSlots, tools, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
+import { advertiser, buildTemplate, prepareJob, serveSlots, startService, tools, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
 import { downloadGoModules } from "../scripts/go-download.mjs";
 import { lockedPackages, lockOf } from "../scripts/fleet-ci/npm-cache.mjs";
 import { chooseRunners, kernelRunner, placesTaken } from "../scripts/fleet-ci/routing.mjs";
@@ -149,7 +149,7 @@ test("every CI job fetches its Go modules with retries before a step can need th
     assert.ok(download >= 0 && download < Math.min(...needs(body)), name);
   }
   // The coordinator pins a toolchain, which Go also downloads.
-  assert.match(jobs.checks, /go-download\.mjs native\/bazel native\/vz\/network scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.4\n/);
+  assert.match(jobs.checks, /go-download\.mjs native\/bazel native\/vz\/network scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.5\n/);
 });
 
 test("a pull request keeps its checked guest images in the cache and uploads none", () => {
@@ -317,6 +317,14 @@ test("the Mac runner stays advertised while any slot is online, and updates appl
   gates[2].resolve();
   await retried;
   assert.deepEqual(calls, [true, false, false]);
+});
+
+test("a Mac install outlasts the old service's shutdown, and reports a service that never starts", async () => {
+  let attempts = 0, waited = 0;
+  const pause = async milliseconds => { waited += milliseconds; };
+  await startService(() => { if (++attempts <= 31) throw new Error("Bootstrap failed: 5"); }, pause);
+  assert.equal(waited, 31_000);
+  await assert.rejects(startService(() => { throw new Error("Bootstrap failed: 5"); }, pause), /Bootstrap failed/);
 });
 
 test("a Mac runner counts as working only once it listens for jobs", async t => {
@@ -569,6 +577,16 @@ test("a job that can run on a Fabric runner stops within the 35-minute job limit
   }
 });
 
+test("the runner reaches QEMU's DNS forwarder only behind QEMU", () => {
+  const start = readFileSync(new URL("../scripts/fleet-ci/start.sh", import.meta.url), "utf8");
+  const line = start.split("\n").find(line => line.includes("10.0.2.3/32"));
+  const routes = route => spawnSync("bash", ["-c", `ip() { if [[ $* == "-4 route show default" ]]; then echo "${route}"; else echo "ran ip $*"; fi; }\nset -euo pipefail\n${line}`],
+    { encoding: "utf8" });
+  assert.equal(routes("default via 10.0.2.2 dev eth0 ").stdout, "ran ip route add 10.0.2.3/32 dev eth0\n");
+  const mac = routes("default via 192.0.2.1 dev eth0 ");
+  assert.deepEqual([mac.status, mac.stdout, mac.stderr], [0, "", ""]);
+});
+
 test("the demo smokes keep their Fabric home on the runner's work disk", () => {
   const start = readFileSync(new URL("../scripts/fleet-ci/start.sh", import.meta.url), "utf8");
   assert.match(start, /\n    mount --bind \/mnt\/jobs \/home\/runner\/_work\n/);
@@ -619,7 +637,7 @@ test("PR checks keep independent failure results and recheck the smoke labels af
   assert.match(workflow, /needs\.route\.outputs\.checks \|\| 'ubuntu-26\.04'/);
   assert.match(workflow, /needs\.route\.outputs\.helpers \|\| 'ubuntu-26\.04-arm'/);
   assert.match(workflow, /MAIN_FLEET: .*github\.event_name == 'push' .*github\.event_name == 'workflow_dispatch'.*refs\/heads\/main/);
-  assert.match(workflow, /working-directory: scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.4\n +run: go test -mod=readonly -race/);
+  assert.match(workflow, /working-directory: scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.5\n +run: go test -mod=readonly -race/);
   assert.match(fleet, /needs\.route\.outputs\.fleet \|\| 'ubuntu-24\.04-arm'/);
 });
 

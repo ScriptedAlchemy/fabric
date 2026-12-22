@@ -111,7 +111,7 @@ jobs:
         with:
           node-version: '26'
           package-manager-cache: false
-      - run: npm ci
+      - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         if: runner.environment == 'github-hosted'
@@ -120,7 +120,7 @@ jobs:
           cache: false
       - run: node scripts/go-download.mjs native/bazel native/vz/network scripts/fleet-ci/coordinator
         env:
-          GOTOOLCHAIN: go1.27.4
+          GOTOOLCHAIN: go1.27.5
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: runner.environment == 'github-hosted'
         with:
@@ -134,7 +134,7 @@ jobs:
       - name: Test the Fabric CI coordinator with the race detector
         working-directory: scripts/fleet-ci/coordinator
         env:
-          GOTOOLCHAIN: go1.27.4
+          GOTOOLCHAIN: go1.27.5
         run: go test -mod=readonly -race ./...
 
   fleet:
@@ -233,7 +233,7 @@ jobs:
             echo "::error::The kernel cache disappeared after lookup. Rerun to select a Docker builder."
             exit 1
           fi
-          npm ci
+          npm ci --no-audit --no-fund
           JOBS="$(nproc)" scripts/build-kernel.sh
       - if: steps.sources.outputs.seed != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -292,7 +292,7 @@ jobs:
         with:
           node-version: '26'
           package-manager-cache: false
-      - run: npm ci
+      - run: npm ci --no-audit --no-fund
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: subtree-kernel
@@ -414,7 +414,7 @@ jobs:
         with:
           node-version: '26'
           package-manager-cache: false
-      - run: npm ci
+      - run: npm ci --no-audit --no-fund
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: subtree-kernel

@@ -18,6 +18,7 @@ parser.add_argument("stub", type=Path)
 parser.add_argument("start", type=Path)
 parser.add_argument("wrapped_stub", type=Path)
 parser.add_argument("wrapped_start", type=Path)
+parser.add_argument("socket")
 parser.add_argument("--case")
 args = parser.parse_args()
 
@@ -62,7 +63,7 @@ def await_reply(reader, kind, fd=None, value=None):
 @contextmanager
 def running_stub(*, wrapped=False, stdin=None, stdout=None, stderr=None, stack=None, preexec=None, env=None, pass_fds=()):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
-        server.bind("\0fabric-span.stub")
+        server.bind("\0" + args.socket)
         server.listen()
 
         def child_options():
@@ -409,10 +410,7 @@ def test_real_start():
     assert run_start(line(spawn(path="/no-such-span-program")), wrapped=False) == (126, b"2\n", b"")
 
 
-# The actual stub uses one fixed Linux abstract socket in its network namespace.
-with open(Path(tempfile.gettempdir()) / f"fabric-span-shim-{os.getuid()}.lock", "w") as lock:
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    for name, case in list(globals().items()):
-        if name.startswith("test_") and (args.case is None or name == args.case):
-            print(name, flush=True)
-            case()
+for name, case in list(globals().items()):
+    if name.startswith("test_") and (args.case is None or name == args.case):
+        print(name, flush=True)
+        case()

@@ -1,0 +1,291 @@
+{
+  "date": "2026-12-21",
+  "scope": "Coherent ARM64 Linux guests opened with fabric.session({ memory: 'coherent' }) on two physical GB10 hosts, both ASUS GX10, paused in Fabric with no other guests. One process verified 8 GiB with 6 GiB from each host. A 128 GiB attempt, larger than either host's 121.6 GiB, was stopped by its memory-pressure limit before the working set was filled. So this does not show capacity beyond one host. Each result is one run, except the cost rounds. The RoCEv2 figures describe the cable only: the guest's memory travels over TLS on TCP.",
+  "method": [
+    "At commit 521c7b66 plus the probe and benchmark changes committed in 6cba241f, one vCPU per host. A guard sampled both hosts and stopped a run on a Fabric guest, memory pressure (some avg10 above 1) or low available memory.",
+    "Session: node scripts/coherent-session.mjs HOME 270, with 512 MiB per host.",
+    "Cost: coherent-guest-bench 0 0 1 5, with 512 MiB per host. With one vCPU per host there is no same-host handoff case.",
+    "8 GiB: coherent-guest-probe 0 1 4096, with 6144 MiB per host.",
+    "128 GiB: coherent-guest-probe 0 1 65536, with 69632 MiB per host and a 40 GiB reserve.",
+    "Controller loss: SIGKILL or SIGTERM to the launcher's process group while the guest ran sleep, then count workers on both hosts for 20 seconds. controllerLoss.workerSha256 names the fixed worker. The session and member-loss proofs were not repeated with it, because inference started on both hosts.",
+    "RoCEv2: perftest between the hosts on rocep1s0f1, one direction, one queue pair, with port counters read before and after."
+  ],
+  "kernelSha256": "347e6d9a6e92dd0ae76e45fb607543d25fa4547d256b71915ffa71e22e3898bf",
+  "workerSha256": "f563be9ae9cd237ad93ea42f424a1a93149674120c9b1985b2119e5d8da41f3c",
+  "hosts": [
+    {
+      "hostname": "gx10-dd3d",
+      "role": "primary",
+      "memTotalKiB": 127533160
+    },
+    {
+      "hostname": "gx10-6a8d",
+      "role": "peer",
+      "memTotalKiB": 127533228
+    }
+  ],
+  "session": {
+    "backingLimitBytesPerHost": 536870912,
+    "guestWorkingBytes": 566231040,
+    "steps": [
+      {
+        "atMs": 4264,
+        "step": "opening"
+      },
+      {
+        "atMs": 7383,
+        "step": "open",
+        "workspace": "/workspace",
+        "members": [
+          {
+            "provider": {
+              "id": "SHA256:ecd5e371bdec5b78d37933a5562b8a37596601c107e794040a4b09c059f0731b",
+              "name": "coherent-memory"
+            },
+            "member": "coherent",
+            "cpus": 2,
+            "kernel": "7.3.10",
+            "arch": "aarch64"
+          }
+        ]
+      },
+      {
+        "atMs": 7906,
+        "step": "program",
+        "boot": "25a4fd05-fb87-4ca1-994d-2c373fd5114d",
+        "cpus": "2"
+      },
+      {
+        "atMs": 14335,
+        "step": "probe",
+        "stdout": "coherent pass boot=25a4fd05-fb87-4ca1-994d-2c373fd5114d cpus=0,1 atomic=2048 futex=ok file=ok workingBytes=566231040"
+      },
+      {
+        "atMs": 25339,
+        "step": "import",
+        "platform": "linux",
+        "boot": "25a4fd05-fb87-4ca1-994d-2c373fd5114d",
+        "pid": 77,
+        "workspace": "/workspace",
+        "asset": "coherent asset"
+      },
+      {
+        "atMs": 26163,
+        "step": "cancelled"
+      },
+      {
+        "atMs": 27539,
+        "step": "closed",
+        "processes": 7
+      }
+    ],
+    "pagers": [
+      "primary pager: pageBytes=4096 faults=195590 requests=34194 upgrades=34106 sent=44479 received=34194 discarded=33809 payloadBytes=182185984 peakBackingBytes=448241664",
+      "peer pager: pageBytes=4096 faults=157508 requests=44479 upgrades=30614 sent=34194 received=44479 discarded=36973 payloadBytes=140058624 peakBackingBytes=321978368"
+    ]
+  },
+  "cost": {
+    "handoffUs": {
+      "crossHost": {
+        "median": 567.276,
+        "min": 522.94,
+        "max": 705.983
+      }
+    },
+    "pass32MiBMs": {
+      "owned": {
+        "median": 0.939,
+        "min": 0.912,
+        "max": 1.116
+      },
+      "moved": {
+        "median": 1884.43,
+        "min": 1440.034,
+        "max": 2560.5
+      }
+    },
+    "rounds": [
+      {
+        "round": 0,
+        "handoffUs": {
+          "crossHost": 567.276
+        },
+        "pass32MiBMs": {
+          "owned": 0.912,
+          "moved": 1884.43
+        }
+      },
+      {
+        "round": 1,
+        "handoffUs": {
+          "crossHost": 522.94
+        },
+        "pass32MiBMs": {
+          "owned": 0.929,
+          "moved": 1820.556
+        }
+      },
+      {
+        "round": 2,
+        "handoffUs": {
+          "crossHost": 652.338
+        },
+        "pass32MiBMs": {
+          "owned": 1.055,
+          "moved": 2560.5
+        }
+      },
+      {
+        "round": 3,
+        "handoffUs": {
+          "crossHost": 705.983
+        },
+        "pass32MiBMs": {
+          "owned": 0.939,
+          "moved": 1440.034
+        }
+      },
+      {
+        "round": 4,
+        "handoffUs": {
+          "crossHost": 528.742
+        },
+        "pass32MiBMs": {
+          "owned": 1.116,
+          "moved": 2134.281
+        }
+      }
+    ],
+    "pagers": [
+      "primary pager: pageBytes=4096 faults=197425 requests=63467 upgrades=66761 sent=68674 received=63467 discarded=62259 payloadBytes=281288704 peakBackingBytes=208183296",
+      "peer pager: pageBytes=4096 faults=142596 requests=68674 upgrades=61405 sent=63467 received=68674 discarded=67773 payloadBytes=259960832 peakBackingBytes=36687872"
+    ]
+  },
+  "workingSet8GiB": {
+    "backingLimitBytesPerHost": 6442450944,
+    "probeStartedMs": 5382,
+    "probeFinishedMs": 151516,
+    "stdout": "coherent pass boot=bfef62d9-6fbf-4f70-8c45-00095bc0e786 cpus=0,1 atomic=2048 futex=ok file=ok workingBytes=8589934592",
+    "pagers": [
+      "primary pager: pageBytes=4096 faults=1655288 requests=243905 upgrades=221125 sent=258479 received=243905 discarded=233544 payloadBytes=1058729984 peakBackingBytes=4517920768",
+      "peer pager: pageBytes=4096 faults=1583892 requests=258479 upgrades=202668 sent=243905 received=258479 discarded=256980 payloadBytes=999034880 peakBackingBytes=4336156672"
+    ]
+  },
+  "workingSet128GiB": {
+    "completed": false,
+    "stoppedBy": "gx10-dd3d is under memory pressure",
+    "seconds": 494.7,
+    "guestMemTotalKiB": 142376512,
+    "lowestAvailableMiB": {
+      "gx10-dd3d": 103496,
+      "gx10-6a8d": 102585
+    },
+    "availableMiB": {
+      "columns": [
+        "seconds",
+        "gx10-dd3d",
+        "gx10-6a8d"
+      ],
+      "samples": [
+        [
+          1,
+          117575,
+          117160
+        ],
+        [
+          46,
+          116263,
+          116382
+        ],
+        [
+          92,
+          115041,
+          115021
+        ],
+        [
+          136,
+          113894,
+          113514
+        ],
+        [
+          180,
+          112421,
+          111746
+        ],
+        [
+          224,
+          111229,
+          110646
+        ],
+        [
+          269,
+          110184,
+          109363
+        ],
+        [
+          315,
+          109013,
+          107977
+        ],
+        [
+          362,
+          107806,
+          106515
+        ],
+        [
+          406,
+          106499,
+          105428
+        ]
+      ]
+    },
+    "afterwards": "MemAvailable counted 95417 MiB on gx10-dd3d and 84621 MiB on gx10-6a8d of kernel misc-reclaimable memory. MemFree was 19399 and 27888 MiB. The NVIDIA driver probably owns that memory; its owner was not confirmed."
+  },
+  "controllerLoss": {
+    "workerSha256": "6efd7c4af0e84fa268543155a98d06f92958327f56bb811de8e6380ce398e563",
+    "before": [
+      {
+        "signal": "SIGKILL",
+        "workersLeftAfter20s": 2
+      },
+      {
+        "signal": "SIGKILL",
+        "workersLeftAfter20s": 2
+      },
+      {
+        "signal": "SIGTERM",
+        "workersLeftAfter20s": 2
+      }
+    ],
+    "after": [
+      {
+        "signal": "SIGKILL",
+        "workersLeft": 0,
+        "seconds": 0.4
+      },
+      {
+        "signal": "SIGTERM",
+        "workersLeft": 0,
+        "seconds": 0.3
+      }
+    ]
+  },
+  "roceLink": {
+    "device": "rocep1s0f1",
+    "addresses": [
+      "10.77.0.2",
+      "10.77.0.1"
+    ],
+    "rateGbps": 200,
+    "read4KiBUs": {
+      "typical": 4.0,
+      "p99": 4.1
+    },
+    "read1MiBGbps": 109.19,
+    "write1MiBGbps": 109.12,
+    "retransmits": 0,
+    "timeouts": 0,
+    "outOfSequence": 0,
+    "readRequestsServed": 70211
+  }
+}

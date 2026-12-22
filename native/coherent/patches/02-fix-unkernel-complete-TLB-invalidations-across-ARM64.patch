@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ScriptedAlchemy <25274700+ScriptedAlchemy@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 14:46:26 -0800
+Subject: [PATCH] fix(unkernel): complete TLB invalidations across ARM64
+ providers
+
+Handshake with remote KVM domains at the guest stage-1 synchronization barrier before returning to Linux.
+---
+ arch/arm64/include/asm/tlbflush.h | 13 +++++++++++
+ arch/arm64/mm/flush.c             | 36 +++++++++++++++++++++++++++++++
+ 2 files changed, 49 insertions(+)
+
+diff --git a/arch/arm64/include/asm/tlbflush.h b/arch/arm64/include/asm/tlbflush.h
+--- a/arch/arm64/include/asm/tlbflush.h
++++ b/arch/arm64/include/asm/tlbflush.h
+@@ -11,6 +11,7 @@
+ #ifndef __ASSEMBLER__
+ 
+ #include <linux/bitfield.h>
++#include <linux/jump_label.h>
+ #include <linux/mm_types.h>
+ #include <linux/sched.h>
+ #include <linux/mmu_notifier.h>
+@@ -246,11 +247,21 @@ do {										\
+  * Complete broadcast TLB maintenance issued by the host which invalidates
+  * stage 1 information in the host's own translation regime.
+  */
++DECLARE_STATIC_KEY_FALSE(fabric_tlb_broadcast);
++void fabric_tlb_sync_peers(void);
++
++static __always_inline void fabric_tlb_sync(void)
++{
++	if (static_branch_unlikely(&fabric_tlb_broadcast))
++		fabric_tlb_sync_peers();
++}
++
+ static inline void __tlbi_sync_s1ish(struct mm_struct *mm)
+ {
+ 	dsb(ish);
+ 	__repeat_tlbi_sync(vale1is, 0);
+ 	sme_dvmsync(mm);
++	fabric_tlb_sync();
+ }
+ 
+ static inline void __tlbi_sync_s1ish_batch(void)
+@@ -258,12 +269,14 @@ static inline void __tlbi_sync_s1ish_batch(void)
+ 	dsb(ish);
+ 	__repeat_tlbi_sync(vale1is, 0);
+ 	sme_dvmsync_batch();
++	fabric_tlb_sync();
+ }
+ 
+ static inline void __tlbi_sync_s1ish_kernel(void)
+ {
+ 	dsb(ish);
+ 	__repeat_tlbi_sync(vale1is, 0);
++	fabric_tlb_sync();
+ }
+ 
+ /*
+diff --git a/arch/arm64/mm/flush.c b/arch/arm64/mm/flush.c
+--- a/arch/arm64/mm/flush.c
++++ b/arch/arm64/mm/flush.c
+@@ -8,6 +8,9 @@
+ 
+ #include <linux/export.h>
+ #include <linux/mm.h>
++#include <linux/io.h>
++#include <linux/of.h>
++#include <linux/init.h>
+ #include <linux/libnvdimm.h>
+ #include <linux/pagemap.h>
+ 
+@@ -15,6 +18,39 @@
+ #include <asm/cache.h>
+ #include <asm/tlbflush.h>
+ 
++DEFINE_STATIC_KEY_FALSE(fabric_tlb_broadcast);
++EXPORT_SYMBOL_GPL(fabric_tlb_broadcast);
++static void __iomem *fabric_tlb_doorbell __ro_after_init;
++
++void fabric_tlb_sync_peers(void)
++{
++	/* An MMIO read exits synchronously, including on posted-write interconnects. */
++	readl(fabric_tlb_doorbell + 0x10);
++}
++EXPORT_SYMBOL_GPL(fabric_tlb_sync_peers);
++
++static int __init fabric_tlb_init(void)
++{
++	struct device_node *np;
++	u64 addr;
++	int ret;
++
++	np = of_find_compatible_node(NULL, NULL, "arm,gic-v3");
++	if (!np)
++		return 0;
++	ret = of_property_read_u64(np, "fabric,sgi-doorbell", &addr);
++	of_node_put(np);
++	if (ret)
++		return 0;
++	fabric_tlb_doorbell = ioremap(addr, 0x1000);
++	if (!fabric_tlb_doorbell)
++		panic("Cannot map fabric TLB synchronization doorbell");
++	static_branch_enable(&fabric_tlb_broadcast);
++	writel(0x46420102, fabric_tlb_doorbell + 0x18);
++	return 0;
++}
++early_initcall(fabric_tlb_init);
++
+ void sync_icache_aliases(unsigned long start, unsigned long end)
+ {
+ 	if (icache_is_aliasing()) {
