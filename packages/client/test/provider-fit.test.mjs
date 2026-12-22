@@ -196,3 +196,13 @@ test("only the provider decides whether a Span member's cores fit", () => {
   assert.equal(placeFleetJob({ ...wide, spanMember: true }, [busy])?.cpus, 4);
   assert.equal(placeFleetJob({ ...wide, spanMember: true, memoryMiB: busy.offer.freeMemoryMiB + 1 }, [busy]), undefined);
 });
+
+test("the pool submits a Span member to a provider that offers fewer free cores", async () => {
+  const busy = healthy();
+  busy.offer.freeCores = 1;
+  const { pool, dispatched, stop } = standInPool([busy]);
+  const member = pinned(busy, { cpus: 4 });
+  const span = { jobs: [{ provider: id(busy), job: "00000000-0000-4000-8000-000000000001" }], agentBytes: 1 };
+  await assert.rejects(pool.schedule([member], { signal: stop.signal, span, onStdin() {} }), stopped);
+  assert.deepEqual(dispatched, [[id(busy), "guest-jobs"]]);
+});
