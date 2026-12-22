@@ -311,7 +311,7 @@ export class EnrolledProviderPool {
    * could be a second publisher, and counts as one only if it answers within `secondPublisherMs`, as an unreachable
    * provider never does.
    */
-  async #findExports(names: readonly ExportName[], key: IdentityKey, stop: AbortSignal) {
+  async #findExports(names: readonly ExportName[], stop: AbortSignal) {
     const found = new Map(names.map((name): [ExportName, Exporter[]] => [name, []]));
     const silent: { name: string; error: unknown }[] = [];
     const answered = Promise.withResolvers<void>();
@@ -321,7 +321,7 @@ export class EnrolledProviderPool {
       const target = this.registry.target(id);
       if (!target) return;
       try {
-        for (const item of await listFileExports(target, key, signal)) {
+        for (const item of await listFileExports(target, this.#key, signal)) {
           found.get(item.name)?.push({ target, allow: item.allow, snapshot: item.snapshot });
         }
         if ([...found.values()].every(exporters => exporters.length)) answered.resolve();
@@ -344,20 +344,17 @@ export class EnrolledProviderPool {
   }
 
   #exports(names: readonly ExportName[]) {
-    return Effect.suspend(() => {
-      const key = this.#key;
-      return Effect.map(request(stop => this.#findExports(names, key, stop)), exports => ({ key, exports }));
-    });
+    return request(stop => this.#findExports(names, stop));
   }
 
   #mountGrants(mounts: readonly Mount[], audience: ProviderId, job: JobId, local?: ReadonlySet<ExportName>) {
     const names = mounts.map(mount => mount.export).filter(name => !local?.has(name));
-    return Effect.flatMap(this.#exports(names), ({ key, exports }) => Effect.forEach(mounts, mount => {
+    return Effect.flatMap(this.#exports(names), exports => Effect.forEach(mounts, mount => {
       const exporter = exports.get(mount.export);
       if (exporter instanceof Error) return Effect.fail(unavailable(exporter));
       const target = local?.has(mount.export) ? this.self : exporter?.target;
       if (!target) return Effect.fail(unavailable(new Error(`unknown export ${mount.export}`)));
-      return request(stop => requestFileGrant(target, key, { export: mount.export, audience, job, mode: mount.mode,
+      return request(stop => requestFileGrant(target, this.#key, { export: mount.export, audience, job, mode: mount.mode,
         ...(mount.snapshot && { snapshot: mount.snapshot }) }, stop));
     }));
   }
@@ -374,7 +371,7 @@ export class EnrolledProviderPool {
     const names = [...new Set(jobs.flatMap(job => job.mounts?.map(mount => mount.export) ?? []))];
     const published = request(() => this.registry.refresh({ waitForUnreachable: false })).pipe(
       Effect.andThen(this.#exports(names)),
-      Effect.match({ onSuccess: found => found.exports, onFailure: error => errorMessage(error.cause) }),
+      Effect.match({ onSuccess: found => found, onFailure: error => errorMessage(error.cause) }),
     );
     return Effect.map(published, exports => {
       const known = new Map(this.registry.list().map(view => {
