@@ -45,6 +45,7 @@ range of user IDs: its root has no power outside the job.
 A project's setup runs once, as root in a job of its own, and COMMAND starts on the image with what the setup changed.
   --setup SCRIPT       an executable of the project; it sees only itself and the files below, in /fabric/setup, and the network
   --setup-file FILE    a file of the project the setup depends on, such as a lockfile; repeatable
+  --setup-timeout T    how long the setup may run, such as 10m; default 30m
   --project DIR        the directory SCRIPT and FILE are in
   --base ID            identifies the guest's image; the same ID, script and files never run twice
   --layers DIR         where finished setups are kept, on storage that outlives this guest`
@@ -68,6 +69,8 @@ type jobSpec struct {
 	// Setup marks the job that makes a layer. Tree is the unpacked layer a job starts from.
 	Setup bool   `json:"setup,omitempty"`
 	Tree  string `json:"tree,omitempty"`
+	// Environment is what the layer's setup changed in /etc/environment.
+	Environment []string `json:"environment,omitempty"`
 	// Dir is the job's directory, set once it exists.
 	Dir string `json:"dir,omitempty"`
 }
@@ -85,6 +88,7 @@ func parseJob(args []string) (jobSpec, error) {
 	flags.StringVar(&spec.Layer.Base, "base", "", "")
 	flags.StringVar(&spec.Layer.Project, "project", "", "")
 	flags.StringVar(&spec.Layer.Script, "setup", "", "")
+	flags.DurationVar(&spec.Layer.Timeout, "setup-timeout", 0, "")
 	flags.Func("setup-file", "", func(name string) error { spec.Layer.Files = append(spec.Layer.Files, name); return nil })
 	flags.Func("bind", "", func(value string) error {
 		parts := strings.Split(value, ":")
@@ -142,6 +146,11 @@ func runJob(args []string) int {
 	}
 	if err := limitCgroup(spec); err != nil {
 		return jobFailed(err)
+	}
+	// Written by the guest's root, this is also the lowest score the job may give itself. Lower, and the kernel could
+	// not end it at its memory limit.
+	if err := os.WriteFile("/proc/self/oom_score_adj", []byte("0"), 0); err != nil {
+		return jobFailed(fmt.Errorf("let the job run out of memory: %w", err))
 	}
 	// Tools raise their own soft limit only up to the hard one.
 	files := syscall.Rlimit{Cur: 65536, Max: 65536}
@@ -254,6 +263,7 @@ func jobKeeper(spec jobSpec) int {
 	if err != nil {
 		return jobFailed(err)
 	}
+	spec.Environment = layerEnvironment(spec.Tree)
 	if err := prepareJob(spec, user.cred, ids); err != nil {
 		return jobFailed(err)
 	}
@@ -280,8 +290,11 @@ func initCommand(spec jobSpec, ids jobIDs) *exec.Cmd {
 }
 
 // superviseInit returns the job's exit status and the last signal passed on to it.
-func superviseInit(child *exec.Cmd) (code int, received os.Signal) {
+func superviseInit(child *exec.Cmd, started ...func()) (code int, received os.Signal) {
 	code = superviseJob(child, func(signal os.Signal) { received = signal; child.Process.Signal(signal) }, func() syscall.WaitStatus {
+		for _, then := range started {
+			then()
+		}
 		child.Wait()
 		return child.ProcessState.Sys().(syscall.WaitStatus)
 	})
@@ -569,6 +582,13 @@ func superviseJob(child *exec.Cmd, forward func(os.Signal), wait func() syscall.
 // is left there when it exits.
 func jobInit(spec jobSpec) int {
 	runtime.LockOSThread()
+	if spec.Setup {
+		// Whatever the job that asked for the setup had open stays with that job. The setup can take any file this
+		// process still holds.
+		if err := closeInherited(); err != nil {
+			return jobFailed(fmt.Errorf("close inherited files: %w", err))
+		}
+	}
 	// A keyring inherited from the guest would be common to all jobs.
 	const joinSessionKeyring = 1
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_KEYCTL, joinSessionKeyring, 0, 0); errno != 0 && errno != syscall.ENOSYS {
@@ -587,20 +607,10 @@ func jobInit(spec jobSpec) int {
 	}
 	os.Setenv("HOME", user.home)
 	os.Unsetenv("TMPDIR")
-	if spec.Tree != "" || spec.Setup {
+	if spec.Setup {
 		loadEnvironment()
 	}
-	if spec.Setup {
-		// The launcher is spared when memory runs out. The setup is not.
-		if err := os.WriteFile("/proc/self/oom_score_adj", []byte("0"), 0); err != nil {
-			return jobFailed(fmt.Errorf("let the setup run out of memory: %w", err))
-		}
-		// Whatever the job that asked for the setup had open stays with that job.
-		const closeRange, closeOnExec = 436, 4
-		if _, _, errno := syscall.RawSyscall(closeRange, 3, uintptr(^uint32(0)), closeOnExec); errno != 0 {
-			return jobFailed(fmt.Errorf("close inherited files: %w", errno))
-		}
-	}
+	applyEnvironment(spec.Environment)
 	child := exec.Command(spec.Command[0], spec.Command[1:]...)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	child.Dir = spec.Cwd
@@ -621,6 +631,28 @@ func jobInit(spec jobSpec) int {
 			}
 		}
 	})
+}
+
+// closeInherited closes the files this process was started with beyond its standard three. The runtime's own are all
+// closed on exec, which is how it tells them apart.
+func closeInherited() error {
+	open, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return err
+	}
+	for _, entry := range open {
+		fd, err := strconv.Atoi(entry.Name())
+		if err != nil || fd < 3 {
+			continue
+		}
+		flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0)
+		if errno == 0 && flags&syscall.FD_CLOEXEC == 0 {
+			if err := syscall.Close(fd); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // jobDevices are the device nodes a job sees. The guest's disks are not among them.

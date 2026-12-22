@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bufio"
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -18,6 +19,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -48,7 +50,11 @@ type layerSpec struct {
 	Project string   `json:"project"`
 	Script  string   `json:"script"`
 	Files   []string `json:"files,omitempty"`
+	// Timeout ends a setup that takes longer. It is not part of the key.
+	Timeout time.Duration `json:"timeout,omitempty"`
 }
+
+const setupTimeout = 30 * time.Minute
 
 func (l layerSpec) check() error {
 	if l.Store == "" && l.Base == "" && l.Project == "" && l.Script == "" && len(l.Files) == 0 {
@@ -333,17 +339,18 @@ func lastFailure(store layerStore, key, tree string) string {
 
 var errCancelled = errors.New("the setup was cancelled")
 
-// spareLauncher makes the kernel end the setup, not this launcher, when they run out of memory. ranOut reports whether
-// that happened since. Without it nobody could tell the jobs that wait.
-func spareLauncher() (ranOut func() bool, restore func(), err error) {
+// spareLauncher makes the kernel end the setup, not this launcher, when they run out of memory. spare is for after the
+// setup has started: a child inherits the lowest score its parent may have, and the setup must not have this one. ranOut
+// reports whether memory ran out. Without it nobody could tell the jobs that wait.
+func spareLauncher() (spare func(), ranOut func() bool, restore func(), err error) {
 	dir, err := ownCgroup()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	const score = "/proc/self/oom_score_adj"
 	was, err := os.ReadFile(score)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	set := func(whole, own string) error {
 		return errors.Join(os.WriteFile(filepath.Join(dir, "memory.oom.group"), []byte(whole), 0), os.WriteFile(score, []byte(own), 0))
@@ -355,7 +362,8 @@ func spareLauncher() (ranOut func() bool, restore func(), err error) {
 		return count
 	}
 	before := kills()
-	return func() bool { return kills() != before }, func() { set("1", strings.TrimSpace(string(was))) }, set("0", "-1000")
+	spare = func() { os.WriteFile(score, []byte("-1000"), 0) }
+	return spare, func() bool { return kills() != before }, func() { set("1", strings.TrimSpace(string(was))) }, set("0", "0")
 }
 
 // runSetup runs the setup as a job of its own, on the image alone. It sees its files and the network, and nothing of the
@@ -406,7 +414,7 @@ func runSetup(jobs string, limits jobSpec, files []setupFile, output io.Writer) 
 		io.Copy(output, reader)
 		close(copied)
 	}()
-	ranOut, restore, err := spareLauncher()
+	spare, ranOut, restore, err := spareLauncher()
 	if err != nil {
 		return fail(fmt.Errorf("spare the launcher: %w", err))
 	}
@@ -414,11 +422,23 @@ func runSetup(jobs string, limits jobSpec, files []setupFile, output io.Writer) 
 	child := initCommand(spec, ids)
 	child.Stdout, child.Stderr = writer, writer
 	child.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "DEBIAN_FRONTEND=noninteractive"}
-	code, cancelled := superviseInit(child)
+	timeout := cmp.Or(limits.Layer.Timeout, setupTimeout)
+	var late atomic.Bool
+	var timer *time.Timer
+	code, cancelled := superviseInit(child, spare, func() {
+		// Ending the first process of its PID namespace ends all of the setup.
+		timer = time.AfterFunc(timeout, func() { late.Store(true); child.Process.Kill() })
+	})
+	if timer != nil {
+		timer.Stop()
+	}
 	writer.Close()
 	<-copied
 	if cancelled != nil {
 		return fail(fmt.Errorf("%w: %s", errCancelled, cancelled))
+	}
+	if late.Load() {
+		return fail(fmt.Errorf("the setup ran longer than %s", timeout))
 	}
 	if ranOut() {
 		return fail(fmt.Errorf("the setup ran out of its %d MiB of memory", limits.MemoryMiB))
@@ -828,18 +848,80 @@ func layerUser(tree, name string) (account, error) {
 	return lookupUser(name)
 }
 
-// loadEnvironment applies the root's /etc/environment, where a setup leaves variables such as PATH for later jobs.
-// A variable the caller set stays, except PATH, which every caller has and a setup's tools need. HOME is the user's.
-func loadEnvironment() {
-	for _, line := range strings.Split(readRegular("/etc/environment"), "\n") {
+// environment is the variables of an /etc/environment file.
+func environment(text string) map[string]string {
+	variables := map[string]string{}
+	for _, line := range strings.Split(text, "\n") {
 		name, value, ok := strings.Cut(strings.TrimPrefix(strings.TrimSpace(line), "export "), "=")
-		if !ok || strings.HasPrefix(name, "#") {
+		if !ok || name == "" || strings.HasPrefix(name, "#") {
 			continue
 		}
 		if n := len(value); n >= 2 && value[0] == value[n-1] && (value[0] == '"' || value[0] == '\'') {
 			value = value[1 : n-1]
 		}
+		variables[name] = value
+	}
+	return variables
+}
+
+// loadEnvironment gives a setup the image's /etc/environment. A variable it already has stays, except PATH.
+func loadEnvironment() {
+	for name, value := range environment(readRegular("/etc/environment")) {
 		if _, set := os.LookupEnv(name); !set || name == "PATH" {
+			os.Setenv(name, value)
+		}
+	}
+}
+
+// layerEnvironment is what the setup changed in /etc/environment, as NAME=VALUE: where later jobs' tools are and how to
+// use them. A layer holds the file only if the setup wrote it.
+func layerEnvironment(tree string) []string {
+	root, err := os.OpenRoot(tree)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	if info, err := root.Lstat("etc/environment"); err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return nil
+	}
+	text, err := root.ReadFile("etc/environment")
+	if err != nil {
+		return nil
+	}
+	return changedEnvironment(readRegular("/etc/environment"), string(text))
+}
+
+func changedEnvironment(before, after string) []string {
+	image := environment(before)
+	var changed []string
+	for name, value := range environment(after) {
+		if was, ok := image[name]; !ok || was != value {
+			if name == "PATH" {
+				// Only the directories the setup added.
+				had := filepath.SplitList(was)
+				value = strings.Join(slices.DeleteFunc(filepath.SplitList(value), func(dir string) bool { return slices.Contains(had, dir) }), ":")
+			}
+			if value != "" || name != "PATH" {
+				changed = append(changed, name+"="+value)
+			}
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
+
+// applyEnvironment adds what a setup changed to the job's variables. A variable the caller set stays. The setup's
+// directories go before the caller's PATH, and none of the caller's is dropped.
+func applyEnvironment(changed []string) {
+	for _, entry := range changed {
+		name, value, _ := strings.Cut(entry, "=")
+		current, set := os.LookupEnv(name)
+		switch {
+		case name == "PATH" && current != "":
+			have := filepath.SplitList(current)
+			added := slices.DeleteFunc(filepath.SplitList(value), func(dir string) bool { return slices.Contains(have, dir) })
+			os.Setenv(name, strings.Join(append(added, have...), ":"))
+		case !set:
 			os.Setenv(name, value)
 		}
 	}

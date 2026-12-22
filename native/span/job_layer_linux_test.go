@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -151,15 +152,20 @@ func TestStoreKeepsRecentLayersWithinItsBudget(t *testing.T) {
 func TestAnAlteredLayerStaysInItsDirectory(t *testing.T) {
 	uid, gid := os.Getuid(), os.Getgid()
 	outside := t.TempDir()
+	// The unpacked trees are made beside outside, so this file is just outside them.
+	if err := os.WriteFile(filepath.Join(filepath.Dir(outside), "neighbour"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	entry := func(kind byte, name, link string) *tar.Header {
 		return &tar.Header{Typeflag: kind, Name: name, Linkname: link, Mode: 0o4755, Uid: uid, Gid: gid, Format: tar.FormatPAX}
 	}
 	for what, headers := range map[string][]*tar.Header{
-		"a file below a link":      {entry(tar.TypeSymlink, "out", outside), entry(tar.TypeReg, "out/planted", "")},
-		"a file over a link":       {entry(tar.TypeSymlink, "planted", filepath.Join(outside, "planted")), entry(tar.TypeReg, "planted", "")},
-		"a directory over a link":  {entry(tar.TypeSymlink, "out", outside), entry(tar.TypeDir, "out", ""), entry(tar.TypeReg, "out/planted", "")},
-		"a relative link":          {entry(tar.TypeDir, "a", ""), entry(tar.TypeSymlink, "a/out", "../../"+filepath.Base(outside)), entry(tar.TypeReg, "a/out/planted", "")},
-		"a hard link below a link": {entry(tar.TypeReg, "file", ""), entry(tar.TypeSymlink, "out", outside), entry(tar.TypeLink, "out/planted", "file")},
+		"a file below a link":           {entry(tar.TypeSymlink, "out", outside), entry(tar.TypeReg, "out/planted", "")},
+		"a file over a link":            {entry(tar.TypeSymlink, "planted", filepath.Join(outside, "planted")), entry(tar.TypeReg, "planted", "")},
+		"a directory over a link":       {entry(tar.TypeSymlink, "out", outside), entry(tar.TypeDir, "out", ""), entry(tar.TypeReg, "out/planted", "")},
+		"a relative link":               {entry(tar.TypeDir, "a", ""), entry(tar.TypeSymlink, "a/out", "../../"+filepath.Base(outside)), entry(tar.TypeReg, "a/out/planted", "")},
+		"a hard link to a file outside": {entry(tar.TypeLink, "planted", "../neighbour")},
+		"a hard link below a link":      {entry(tar.TypeReg, "file", ""), entry(tar.TypeSymlink, "out", outside), entry(tar.TypeLink, "out/planted", "file")},
 	} {
 		var archive bytes.Buffer
 		out := tar.NewWriter(&archive)
@@ -291,5 +297,27 @@ func TestJobsThatWaitedShareOneFailureAndTheNextTriesAgain(t *testing.T) {
 	useLayer(spec, local, run)
 	if got := runs.Load(); got != 2 {
 		t.Errorf("the next job left the setup at %d runs, want 2", got)
+	}
+}
+
+func TestOnlyWhatASetupChangedInTheEnvironmentReachesAJob(t *testing.T) {
+	image := "PATH=/usr/bin:/bin\nLANG=C\n"
+	if changed := changedEnvironment(image, image); len(changed) != 0 {
+		t.Fatalf("a setup that changed nothing gave %q", changed)
+	}
+	changed := changedEnvironment(image, "PATH=/opt/tool/bin:/usr/bin:/bin\nLANG=C\nCACHE=\"/opt/cache\"\nMINE=setup\n")
+	if want := []string{"CACHE=/opt/cache", "MINE=setup", "PATH=/opt/tool/bin"}; !slices.Equal(changed, want) {
+		t.Fatalf("got %q, want %q", changed, want)
+	}
+	// The image's file does not name where the caller's tools are, and the caller's own values win.
+	t.Setenv("PATH", "/usr/local/go/bin:/usr/bin")
+	t.Setenv("MINE", "caller")
+	t.Setenv("CACHE", "")
+	os.Unsetenv("CACHE")
+	applyEnvironment(changed)
+	for name, want := range map[string]string{"PATH": "/opt/tool/bin:/usr/local/go/bin:/usr/bin", "MINE": "caller", "CACHE": "/opt/cache"} {
+		if got := os.Getenv(name); got != want {
+			t.Errorf("%s is %q, want %q", name, got, want)
+		}
 	}
 }
