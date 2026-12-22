@@ -506,6 +506,33 @@ func TestASpanOpensOnTheMachinesWithRoom(t *testing.T) {
 	}
 }
 
+func TestAnOldSpanMakesRoomForANewRecipe(t *testing.T) {
+	f := opened(t, 20, 60000)
+	c := f.next.Config
+	c.Image = "second"
+	f.restart(c, f.dir)
+	f.step(reopenAfter, nil)
+	if len(f.fake.held) != 2 {
+		t.Fatalf("%d Spans after the recipe changed", len(f.fake.held))
+	}
+	// The new Span finds no room, and a restarted dispatcher still knows since when.
+	f.step(yieldAfter-liveTick, nil)
+	if len(f.fake.drained) != 0 {
+		t.Fatalf("drained %v too early", f.fake.drained)
+	}
+	f.restart(c, f.dir)
+	f.step(liveTick, jobAvailable(1))
+	if !slices.Equal(f.fake.drained, []string{"span-1"}) || len(f.fake.started) != 0 {
+		t.Fatalf("drained %v, started %v", f.fake.drained, f.fake.started)
+	}
+	f.fake.end("span-1")
+	f.fake.measure("span-2", 20, 60000)
+	f.step(liveTick, nil)
+	if !f.up() || len(f.fake.started) != 1 {
+		t.Fatalf("after the hand-over: up %t, started %v", f.up(), f.fake.started)
+	}
+}
+
 func TestASpanTakesNoJobItsProvidersMightEnd(t *testing.T) {
 	f := opened(t, 20, 60000)
 	f.step(replaceAfter, nil)
