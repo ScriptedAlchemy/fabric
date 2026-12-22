@@ -26,7 +26,7 @@ import { spanWirePath } from "@fabric/contract/span";
 import { PeerJobClient } from "./peer-jobs.ts";
 import { encodePeerJobStart, peerBulkBytes } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
-import { errorMessage } from "@fabric/contract/wire";
+import { errorMessage, field } from "@fabric/contract/wire";
 import { listFileExports, requestFileGrant } from "./file-grants.ts";
 
 interface Reservation {
@@ -332,7 +332,7 @@ export class EnrolledProviderPool {
         }
         if ([...found.values()].every(exporters => exporters.length)) answered.resolve();
       } catch (error) {
-        if (!errorMessage(error).includes("HTTP 404")) silent.push({ name, error });
+        if (!errorMessage(error).includes("HTTP 404")) silent.push({ name: `${name} at ${target.url}`, error });
       }
     });
     await Promise.race([Promise.all(asked), Promise.all([answered.promise, delay(secondPublisherMs, undefined, { signal }).catch(() => {})])]);
@@ -361,7 +361,9 @@ export class EnrolledProviderPool {
       const target = local?.has(mount.export) ? this.self : exporter?.target;
       if (!target) return Effect.fail(unavailable(new Error(`unknown export ${mount.export}`)));
       return request(stop => requestFileGrant(target, this.#key, { export: mount.export, audience, job, mode: mount.mode,
-        ...(mount.snapshot && { snapshot: mount.snapshot }) }, stop));
+        ...(mount.snapshot && { snapshot: mount.snapshot }) }, stop).catch((error: Error) => {
+        throw Object.assign(error, { exporter: target.url });
+      }));
     }));
   }
 
@@ -525,13 +527,17 @@ export class EnrolledProviderPool {
         if (remaining() <= 0) return park();
         if (Result.isFailure(granted)) {
           const error = granted.failure.cause;
-          const description = requested.length === 1 ? `a grant for ${named.export}` : "mount grants";
+          // The request goes to the export's publisher, not to the provider this attempt is for. Without one, the
+          // error names the providers that did not say what they publish.
+          const exporter = field(error, "exporter");
+          const description = (requested.length === 1 ? `a grant for ${named.export}` : "mount grants") + (exporter ? ` from ${exporter}` : "");
+          const unlisted = exporter ? "" : `: ${errorMessage(error)}`;
           if (requestTimedOut(error)) {
-            return retry("pre-dispatch", `Timed out requesting ${description}`);
+            return retry("pre-dispatch", `Timed out requesting ${description}${unlisted}`);
           }
           // The exporter may have received the grant request. No guest has been submitted yet.
           if (connectionReset(error)) {
-            return retry("pre-dispatch", `Connection reset while requesting ${description} (ECONNRESET)`);
+            return retry("pre-dispatch", `Connection reset while requesting ${description} (ECONNRESET)${unlisted}`);
           }
           return finish({ status: "refused", reason: { kind: "mount-denied", export: named.export, why: errorMessage(error) } });
         }
