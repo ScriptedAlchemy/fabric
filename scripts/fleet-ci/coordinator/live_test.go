@@ -134,7 +134,7 @@ func (f *fakeSpans) measure(name string, idle float64, availableMiB int) {
 	}
 	s.status.Loads = map[string]MemberLoad{}
 	for _, member := range s.Members {
-		s.status.Loads[member] = MemberLoad{Name: member, CPUs: 20, Idle: idle, MemoryMiB: 65536, AvailableMiB: availableMiB, At: f.now()}
+		s.status.Loads[member] = MemberLoad{Name: member, CPUs: max(20, int(idle)), Idle: idle, MemoryMiB: 65536, AvailableMiB: availableMiB, At: f.now()}
 	}
 }
 
@@ -265,11 +265,18 @@ func TestMeasuredRoomDecidesHowManyRunnersStart(t *testing.T) {
 	if len(f.fake.started) != 10 {
 		t.Fatalf("started %d runners without room", len(f.fake.started))
 	}
-	f.fake.measure("span-1", 39, 60000)
+	f.fake.measure("span-1", 40, 60000)
+	f.step(liveTick, nil)
+	if len(f.fake.started) != 10 {
+		t.Fatalf("started %d runners while idle ones still had a claim to every core", len(f.fake.started))
+	}
+	for _, r := range f.fake.started[:2] {
+		f.fake.span("span-1").status.Jobs[r.ID] = SpanJob{Member: r.Member, Done: true}
+	}
 	f.step(liveTick, nil)
 	f.step(liveTick, nil)
 	if len(f.fake.started) != 12 {
-		t.Fatalf("started %d runners with idle members, want every job running", len(f.fake.started))
+		t.Fatalf("started %d runners after two ended, want every job running", len(f.fake.started))
 	}
 }
 
@@ -521,12 +528,12 @@ func TestAMemberThatWaitsForItsDiskTakesNoRunner(t *testing.T) {
 			f.fake.span("span-1").status.Loads[name] = load
 		}
 	}
-	slow(3)
+	slow(6)
 	f.step(0, jobAvailable(1, 2))
 	if len(f.fake.started) != 0 {
-		t.Fatalf("started %d runners on members with 3 of 20 CPUs waiting for the disk", len(f.fake.started))
+		t.Fatalf("started %d runners on members with 6 of 40 CPUs waiting for the disk", len(f.fake.started))
 	}
-	slow(2)
+	slow(5)
 	f.step(0, nil)
 	if len(f.fake.started) != 2 {
 		t.Fatalf("started %d runners once the disk kept up, want 2", len(f.fake.started))
