@@ -7,11 +7,17 @@ import { promisify } from "node:util";
 import { certificateIdentity } from "@fabric/contract/membership-tls";
 import { decodeJsonText } from "@fabric/contract";
 import { field } from "@fabric/contract/wire";
+import { cacheDirectory } from "@fabric/guest/native";
 
 const execute = promisify(execFile);
 
 export function fabricHome() {
   return resolve(process.env.FABRIC_HOME || join(homedir(), ".fabric"));
+}
+
+/** What this user's providers on this machine keep for jobs, whichever Fabric home they run from. */
+export function machineDirectory() {
+  return resolve(process.env.FABRIC_MACHINE_DIR || join(cacheDirectory(), "machine"));
 }
 
 export async function privateDirectory(directory: string) {
