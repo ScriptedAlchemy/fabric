@@ -11,18 +11,31 @@ type Load = () => Promise<Record<string, unknown>>;
 function encode(reply: Reply) {
   const encoded = JSON.stringify(reply);
   if (Buffer.byteLength(encoded) <= replyLimit) return encoded;
-  const what = reply.type === "return" ? "The function's result" : "The function's error";
+  const what = `The function's ${{ return: "result", yield: "item", throw: "error" }[reply.type]}`;
   return JSON.stringify({ type: "throw", thrown: encodeThrown(new RangeError(`${what} is larger than ${replyLimit} bytes.`)) } satisfies Reply);
 }
 
 /** Run the function in a process of its own, so that neither its output nor its exit can be taken for the reply. */
 async function callFunction(load: Load) {
   const [{ name, args }] = await once(process, "message") as [Call];
+  // Nothing hears the answer once the parent is gone.
+  process.once("disconnect", () => { process.kill(-process.pid, "SIGKILL"); });
   let reply: Reply;
   try {
     const run = (await load())[name];
     if (typeof run !== "function") throw new TypeError(`The machine's module exports no function named ${name}.`);
-    const value: unknown = await run(...args);
+    let value: unknown = await run(...args);
+    if (typeof value === "object" && value !== null && Symbol.asyncIterator in value) {
+      let index = 0;
+      for await (const item of value as AsyncIterable<unknown>) {
+        requireJson(item, `Item ${index++} of ${name}`);
+        // The caller sets the pace: the next item waits until this one is on its way.
+        const taken = once(process, "message");
+        process.send!(encode({ type: "yield", value: item }));
+        await taken;
+      }
+      value = undefined;
+    }
     if (value !== undefined) requireJson(value, `The result of ${name}`);
     reply = { type: "return", ...(value !== undefined && { value }) };
   } catch (error) {
@@ -39,13 +52,18 @@ async function serveCall(bundle: string) {
   child.stdout!.pipe(process.stdout, { end: false });
   child.stderr!.pipe(process.stderr, { end: false });
   let reply: string | undefined;
-  child.on("message", message => { reply = message as string; });
+  const answer = (text: string, written?: () => void) => process.stdout.write(replyStart(call.nonce) + text + replyEnd, written);
+  child.on("message", message => {
+    const text = message as string;
+    if (text.startsWith('{"type":"yield"')) answer(text, () => { if (child.connected) child.send("next"); });
+    else reply = text;
+  });
   // Processes the function left behind would hold its output open.
   child.once("exit", () => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* It left none. */ } });
   child.send(call);
   const [code, signal] = await once(child, "close") as [number | null, NodeJS.Signals | null];
   if (reply !== undefined) {
-    process.stdout.write(replyStart(call.nonce) + reply + replyEnd);
+    answer(reply);
     process.exitCode = reply.startsWith('{"type":"return"') ? 0 : 1;
     return;
   }

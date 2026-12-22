@@ -33,4 +33,15 @@ export function fail(kind: string) {
 export function bad() { return { when: new Date(0) }; }
 export function large() { return "x".repeat(5 << 20); }
 export function quit(status: number) { process.exit(status); }
-export async function wait() { console.log("waiting"); await delay(600_000); }
+export async function wait() { console.log(process.pid); await delay(600_000); }
+export async function* build(target: string) {
+  for (let step = 0; step < 3; step++) yield { step, target };
+}
+export async function* breaks() { yield 1; throw new TypeError("after one"); }
+export async function* stops() { yield 1; process.exit(0); }
+export async function* endless(size: number) {
+  for (;;) {
+    console.error("made");
+    yield "x".repeat(size);
+  }
+}
