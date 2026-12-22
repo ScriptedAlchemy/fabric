@@ -6,7 +6,7 @@ import type { GuestNetwork } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { openFleet, prepareFleetGuest, spanGuest } from "./fleet.ts";
 import { openCoherentSpan } from "./coherent-span.ts";
-import { openFleetSpan, prepareSpanMembers, readAgent, selectSpanAdmission, selectSpanProviders, spanRootFits, type SpanWorkspace } from "./span.ts";
+import { openFleetSpan, prepareSpanMembers, selectSpanAdmission, selectSpanProviders, spanRootFits, type SpanWorkspace } from "./span.ts";
 import { assertMembersBoot } from "./placement.ts";
 import type { SpanScratchOwner } from "./span-scratch.ts";
 import { guestAdmissionMs } from "./usage.ts";
@@ -80,7 +80,8 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
   if (image !== undefined && root !== undefined) throw new TypeError("Pass an image or a root, not both.");
   if (options.memory) {
     if (scratchOwner) throw new TypeError('A named environment cannot use memory: "coherent".');
-    return openCoherentSpan(options, agent ?? await readAgent());
+    if (!agent) throw new TypeError('memory: "coherent" needs the fabric-span agent the SDK supplies.');
+    return openCoherentSpan(options, agent);
   }
   const native = image !== undefined || root !== undefined;
   const deadlineAt = performance.now() + (options.deadlineMs ?? guestAdmissionMs(native));

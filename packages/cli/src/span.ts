@@ -100,7 +100,7 @@ export function spanRootFits(selected: readonly ReadyProviderView[], architectur
   }
 }
 
-export async function readAgent() {
+async function readAgent() {
   // Loaded on first use, so a program that supplies its own agent never locates a build directory.
   const { buildDir } = await import("./build-dir.ts");
   const path = join(buildDir, "span", "linux-arm64", "fabric-span");
