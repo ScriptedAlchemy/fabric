@@ -180,7 +180,7 @@ async function watched(t, disk) {
   return guest;
 }
 
-test("space promised to a root upload is not a growing guest's to take", { skip }, async t => {
+test("space promised to a root upload is not a growing guest's to take", { skip, timeout: 20_000 }, async t => {
   const { directory } = await store(t);
   const GiB = 2 ** 30;
   let pending = 0;
@@ -192,7 +192,7 @@ test("space promised to a root upload is not a growing guest's to take", { skip 
   assert.notEqual(disks.growthRefusal(), undefined);
 });
 
-test("a work disk directory removed under a growing guest ends neither the guest nor its provider", { skip }, async t => {
+test("a work disk directory removed under a growing guest ends neither the guest nor its provider", { skip, timeout: 20_000 }, async t => {
   const { directory } = await store(t);
   const disks = await openWorkDisks(directory);
   const disk = await disks.allocate(1024, t.signal, { grows: true });
