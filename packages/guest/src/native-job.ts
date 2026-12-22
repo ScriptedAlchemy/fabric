@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
@@ -131,7 +131,7 @@ export interface NativeJobOptions extends ProbeOptions, PayloadOptions {
   onStdout?: (data: Buffer) => unknown;
   onStderr?: (data: Buffer) => unknown;
   onConsole?: (data: Buffer) => void;
-  onResidentMemory?: (readMiB: () => number) => void;
+  onResidentMemory?: (read: () => GuestMemory | undefined) => void;
   onEvent?: (event: GuestEvent) => void;
 }
 
@@ -383,6 +383,9 @@ export function jobPayload(command: JobBytes, args: readonly JobBytes[], { env =
   }));
 }
 
+/** Host memory behind a guest: pages in RAM and pages the host swapped out. */
+export interface GuestMemory { readonly residentMiB: number; readonly swappedMiB: number }
+
 export type DirectNetworkMountPath = string | { readonly guest: string } | { readonly at: string };
 
 /**
@@ -629,15 +632,22 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
     if (vz) gateRequests(out!, guestConnections());
     else gateFrames(out!, back!, guestConnections());
   }
-  if (!vz && child.pid) options.onResidentMemory?.(() => {
-    if (child.exitCode !== null || child.signalCode !== null) return 0;
-    try {
-      const status = readFileSync(`/proc/${child.pid}/status`, "utf8");
-      return Math.floor(Number(/^RssAnon:\s+(\d+) kB$/m.exec(status)?.[1] ?? 0) / 1024);
-    } catch {
-      return 0;
-    }
-  });
+  if (!vz && child.pid) {
+    // When the host runs out of memory the kernel ends a guest before the provider or anything else on the host.
+    try { writeFileSync(`/proc/${child.pid}/oom_score_adj`, "1000"); }
+    catch { /* The VM has already exited. */ }
+    options.onResidentMemory?.(() => {
+      if (child.exitCode !== null || child.signalCode !== null) return undefined;
+      try {
+        const status = readFileSync(`/proc/${child.pid}/status`, "utf8");
+        const mib = (field: string) => Math.floor(Number(new RegExp(`^${field}:\\s+(\\d+) kB$`, "m").exec(status)?.[1]) / 1024);
+        const residentMiB = mib("RssAnon"), swappedMiB = mib("VmSwap");
+        return residentMiB > 0 && swappedMiB >= 0 ? { residentMiB, swappedMiB } : undefined;
+      } catch {
+        return undefined;
+      }
+    });
+  }
   return driveNativeJob(child as NativeVmProcess, { command, args, payload, hypervisor, imageDigest, exports, start }, { ...options,
     onEvent(event) {
       if (!vz && event.type === "booted") void releaseWorkDisk(work);

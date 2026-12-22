@@ -483,7 +483,7 @@ test("concurrent guests retain uncommitted growth after boot and pressure leaves
     admissionRefusal: () => pressure,
     cleanup: () => done.resolve(),
     startGuest: async (_, context) => {
-      context.onResidentMemory(() => resident);
+      context.onResidentMemory(() => resident ? { residentMiB: resident, swappedMiB: 0 } : undefined);
       await context.onEvent({ type: "booted", backend: "wasm" });
       booted.resolve();
       await done.promise;
@@ -511,4 +511,181 @@ test("concurrent guests retain uncommitted growth after boot and pressure leaves
   done.resolve();
   assert.equal((await events(replies.find(r => r.status === 200))).at(-1).status, "done");
   assert.equal(provider.server.reservedMemoryMiB(), 0);
+});
+
+/** A provider whose guests hold what `use` says and whose host has `total` MiB, on a clock the test moves. */
+async function measuredProvider(t, { total, floor = 1024, budget, reading = () => true }) {
+  let clock = Math.ceil(performance.now()), other = 0;
+  t.mock.method(performance, "now", () => clock);
+  const use = new Map(), swapped = new Map(), gates = new Map(), streams = new Map();
+  const available = () => total - other - [...use].reduce((sum, [name, mib]) => sum + mib - (swapped.get(name) ?? 0), 0);
+  const provider = await providerFixture(t, {
+    limits: { maxCpus: 1, cpuBudget: 64, concurrency: 64, maxMemoryMiB: budget, memoryBudgetMiB: budget, memoryFloorMiB: floor },
+    guestBackends: [{ kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "a".repeat(64) }],
+    readAvailableMemoryMiB: () => reading() ? available() : undefined,
+    cleanup: () => { for (const gate of gates.values()) gate.resolve(); },
+    startGuest: async ({ command }, { signal, onResidentMemory }) => {
+      const gate = Promise.withResolvers();
+      gates.set(command, gate);
+      use.set(command, 256);
+      onResidentMemory(() => {
+        const swappedMiB = swapped.get(command) ?? 0;
+        return reading(command) && use.has(command) ? { residentMiB: use.get(command) - swappedMiB, swappedMiB } : undefined;
+      });
+      signal.addEventListener("abort", () => gate.reject(signal.reason), { once: true });
+      try { await gate.promise; } finally { use.delete(command); }
+      return {};
+    },
+  });
+  const watch = seconds => {
+    for (let i = 0; i < seconds; i++) { clock += 1000; provider.server.watchMemory(); }
+  };
+  return { ...provider, use, swapped, available, watch, setOther: mib => { other = mib; },
+    free: () => provider.server.memoryOffer(),
+    async start(command, memoryMiB) {
+      const response = await provider.submit({ command, memoryMiB, cpus: 1 });
+      if (response.status === 200) {
+        streams.set(command, events(response));
+        while (!use.has(command)) await new Promise(resolve => setImmediate(resolve));
+      }
+      return response;
+    },
+    ended: command => streams.get(command).then(stream => stream.at(-1)),
+    end: command => gates.get(command).resolve(),
+    async finish() {
+      for (const gate of gates.values()) gate.resolve();
+      await Promise.all(streams.values());
+    } };
+}
+
+test("a standing guest counts by its recent peak, so ordinary guests fit beside it", { timeout: 10_000 }, async t => {
+  const host = await measuredProvider(t, { total: 121_000, budget: 112_000, floor: 6_000 });
+  assert.equal((await host.start("standing", 96_000)).status, 200);
+  host.use.set("standing", 20_000);
+  host.watch(299);
+  assert.equal(host.free().freeGuestBudgetMiB, 16_000, "it counts in full for its first five minutes");
+  assert.equal((await host.start("early", 24_576)).status, 429);
+  host.watch(2);
+  // 20,000 MiB of peak and a quarter of its declaration.
+  assert.equal(host.free().freeGuestBudgetMiB, 112_000 - 44_000);
+  assert.equal((await host.start("beside", 24_576)).status, 200);
+  assert.equal((await host.start("second", 24_576)).status, 200);
+  assert.match((await host.start("third", 24_576)).refusal.message, /unreserved guest memory/);
+  host.use.set("standing", 40_000);
+  host.watch(1);
+  assert.equal(host.free().freeMemoryMiB, 0, "growth counts at its first reading");
+  host.use.set("standing", 5_000);
+  host.watch(299);
+  assert.equal(host.free().freeMemoryMiB, 0, "the peak holds for five minutes");
+  host.watch(2);
+  assert.ok(host.free().freeMemoryMiB > 24_576);
+  await host.finish();
+});
+
+test("page cache a guest never gives back keeps counting", { timeout: 10_000 }, async t => {
+  const host = await measuredProvider(t, { total: 60_000, budget: 50_000 });
+  assert.equal((await host.start("caches", 40_000)).status, 200);
+  host.use.set("caches", 39_000);
+  host.watch(1_200);
+  assert.equal(host.free().freeGuestBudgetMiB, 10_000);
+  await host.finish();
+});
+
+test("memory the host swapped out still counts as the guest's", { timeout: 10_000 }, async t => {
+  const host = await measuredProvider(t, { total: 60_000, budget: 50_000 });
+  assert.equal((await host.start("swapped", 40_000)).status, 200);
+  host.use.set("swapped", 20_000);
+  host.swapped.set("swapped", 15_000);
+  host.watch(301);
+  assert.equal(host.free().freeGuestBudgetMiB, 50_000 - 30_000);
+  // 5,000 MiB are resident. The other 15,000 and the headroom can still come back.
+  assert.equal(host.free().freeMemoryMiB, Math.min(20_000, host.available() - 25_000 - 1_024));
+  await host.finish();
+});
+
+test("a borrower stops being one when every declaration fits again", { timeout: 10_000 }, async t => {
+  const host = await measuredProvider(t, { total: 60_000, budget: 50_000, floor: 4_000 });
+  assert.equal((await host.start("standing", 40_000)).status, 200);
+  host.watch(301);
+  assert.equal((await host.start("borrows", 16_000)).status, 200);
+  host.end("standing");
+  await host.ended("standing");
+  host.watch(1);
+  host.setOther(58_500);
+  host.watch(30);
+  assert.equal(host.use.has("borrows"), true);
+  await host.finish();
+});
+
+test("declarations stop at twice the memory budget", { timeout: 10_000 }, async t => {
+  const host = await measuredProvider(t, { total: 60_000, budget: 20_000 });
+  for (let i = 0; i < 4; i++) {
+    assert.equal((await host.start(`idle ${i}`, 10_000)).status, 200, `guest ${i}`);
+    host.watch(301);
+  }
+  assert.equal(host.server.reservedMemoryMiB(), 40_000);
+  assert.equal(host.free().freeGuestBudgetMiB, 0);
+  await host.finish();
+});
+
+test("a missing or late reading counts the guest in full, and needs a new window", { timeout: 10_000 }, async t => {
+  let readable = true;
+  const host = await measuredProvider(t, { total: 60_000, budget: 40_000, reading: command => command === undefined || readable });
+  assert.equal((await host.start("guest", 32_000)).status, 200);
+  host.watch(301);
+  assert.equal(host.free().freeGuestBudgetMiB, 40_000 - 8_256);
+  readable = false;
+  host.watch(1);
+  assert.equal(host.free().freeGuestBudgetMiB, 8_000);
+  readable = true;
+  host.watch(299);
+  assert.equal(host.free().freeGuestBudgetMiB, 8_000);
+  host.watch(2);
+  assert.equal(host.free().freeGuestBudgetMiB, 31_744);
+  t.mock.method(performance, "now", (now => () => now + 6_000)(performance.now()));
+  assert.equal(host.free().freeGuestBudgetMiB, 8_000, "the provider stopped reading");
+  await host.finish();
+});
+
+test("when guests grow together the newest borrower goes first, one at a time, and a guest that fitted stays", { timeout: 10_000 }, async t => {
+  const host = await measuredProvider(t, { total: 60_000, budget: 50_000, floor: 4_000 });
+  assert.equal((await host.start("standing", 40_000)).status, 200);
+  host.watch(301);
+  for (const name of ["older", "newer"]) assert.equal((await host.start(name, 16_000)).status, 200, name);
+  host.use.set("standing", 30_000);
+  host.use.set("older", 14_000);
+  host.use.set("newer", 13_900);
+  assert.equal(host.available(), 2_100);
+  host.watch(1);
+  assert.equal(host.server.active.size, 3, "nothing ends above half the floor");
+  host.use.set("standing", 30_200);
+  host.watch(1);
+  const lost = await host.ended("newer");
+  assert.equal(lost.status, "lost");
+  assert.match(lost.reason, /host had 1900 MiB of memory left/);
+  assert.equal(host.use.has("older"), true, "one guest gave enough back");
+  host.use.set("standing", 40_000);
+  host.setOther(5_000);
+  host.watch(1);
+  assert.equal(host.use.has("older"), true, "the last one gets five seconds to give its memory back");
+  host.watch(5);
+  assert.match((await host.ended("older")).reason, /1000 MiB of memory left/);
+  host.setOther(19_500);
+  host.watch(30);
+  assert.equal(host.use.has("standing"), true, "other work on the host cannot end a guest whose declaration fitted");
+  assert.equal((await host.start("refused", 256)).status, 429);
+  await host.finish();
+});
+
+test("an unreadable host admits nothing and ends nothing", { timeout: 10_000 }, async t => {
+  let readable = true;
+  const host = await measuredProvider(t, { total: 60_000, budget: 50_000, reading: command => command !== undefined || readable });
+  assert.equal((await host.start("standing", 40_000)).status, 200);
+  host.watch(301);
+  assert.equal((await host.start("borrows", 20_000)).status, 200);
+  readable = false;
+  host.watch(10);
+  assert.equal(host.server.active.size, 2);
+  assert.match((await host.start("blind", 256)).refusal.message, /Unknown available host memory/);
+  await host.finish();
 });
