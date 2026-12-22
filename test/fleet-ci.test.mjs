@@ -288,7 +288,7 @@ test("each initial PR route consumes one slot from a fresh capacity snapshot", (
   const now = 1_000_000;
   const internal = { internal: true };
   for (const input of [undefined, "broken", "null", "{}", snapshot(now - 180_000, 4, 2), snapshot(now + 1, 4, 2),
-    snapshot(now, slotLimits[armLabel] + 1, 1), snapshot(now, 1, slotLimits[x64Label] + 1), snapshot(now, 1, -1), snapshot(now, 1.5, 2), snapshot(now, "1", 2), snapshot(now, null, 2),
+    snapshot(now, 1, -1), snapshot(now, 1.5, 2), snapshot(now, "1", 2), snapshot(now, null, 2),
     JSON.stringify({ at: now, free: { [armLabel]: 1, unknown: 0 } }),
     JSON.stringify({ at: now, free: { [armLabel]: 1, [x64Label]: 2, unknown: 0 } }),
     JSON.stringify({ at: now, free: { [armLabel]: 1, [x64Label]: 2 }, extra: true })]) {
@@ -297,6 +297,12 @@ test("each initial PR route consumes one slot from a fresh capacity snapshot", (
   assert.deepEqual(chooseRunners(snapshot(now, slotLimits[armLabel], slotLimits[x64Label]), internal, now), {
     fleet: armLabel, helpers: armLabel, checks: x64Label, warmKernel: armLabel,
   });
+  // A coordinator with higher limits than this script knows offers the limit, not nothing.
+  const { [armLabel]: arm, [x64Label]: x64 } = slotLimits;
+  for (const more of [[arm + 1, 1], [1, x64 + 1], [arm + 9, x64 + 9]]) {
+    assert.deepEqual(chooseRunners(snapshot(now, ...more), internal, now),
+      chooseRunners(snapshot(now, Math.min(more[0], arm), Math.min(more[1], x64)), internal, now));
+  }
   assert.deepEqual(chooseRunners(snapshot(now, 1, 1), internal, now), { ...hosted, helpers: armLabel, checks: x64Label });
   assert.deepEqual(chooseRunners(snapshot(now, 1, 0), internal, now), { ...hosted, checks: armLabel });
   assert.deepEqual(chooseRunners(snapshot(now, 0, 2), internal, now), { ...hosted, checks: x64Label, fleet: x64Label });
@@ -327,8 +333,7 @@ test("with no free slot a job waits for a place, only while the count is fresh, 
   // An unusable free count does not hide good places.
   assert.deepEqual(route(undefined, snapshot(now, 2, 2)), allFleet);
   for (const missing of [undefined, "", "broken", "null", full]) assert.deepEqual(route(full, missing), hosted);
-  for (const unusable of [snapshot(now - 180_000, 2, 2), snapshot(now + 1, 2, 2), snapshot(now, slotLimits[armLabel] + 1, 1),
-    snapshot(now, 1, slotLimits[x64Label] + 1), snapshot(now, -1, 2), snapshot(now, 1.5, 2)]) {
+  for (const unusable of [snapshot(now - 180_000, 2, 2), snapshot(now + 1, 2, 2), snapshot(now, -1, 2), snapshot(now, 1.5, 2)]) {
     assert.deepEqual(route(full, unusable), hosted);
   }
   assert.deepEqual(route(full, snapshot(now, 2, 2), {}), hosted);
@@ -487,8 +492,7 @@ test("the router emits fresh smoke outputs and keeps fork and main smoke jobs ho
   assert.deepEqual(run({}, fresh, "--smoke"), smoke);
   assert.deepEqual(run(main, fresh, "--smoke"), smoke);
   assert.deepEqual(run(internal, snapshot(0, 4, 2), "--smoke"), smoke);
-  assert.deepEqual(run(internal, snapshot(Date.now(), 1, slotLimits[x64Label] + 1), "--smoke"), smoke);
-  assert.deepEqual(run(internal, snapshot(Date.now(), slotLimits[armLabel] + 1, 1), "--smoke"), smoke);
+  assert.deepEqual(run(internal, snapshot(Date.now(), slotLimits[armLabel] + 1, slotLimits[x64Label] + 1), "--smoke"), { arm: armLabel, x64: x64Label });
   assert.deepEqual(run(internal, fresh), { fleet: hosted.fleet, helpers: hosted.helpers, checks: x64Label, kernel: hosted.warmKernel });
 });
 
