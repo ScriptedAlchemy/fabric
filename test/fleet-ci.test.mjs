@@ -186,6 +186,14 @@ test("a pull request keeps its checked guest images in the cache and uploads non
   assert.match(workflow.split("\n  image:\n")[1], /- if: github\.event_name != 'pull_request'\n +uses: actions\/upload-artifact@.*\n +with:\n +name: native-image-/);
 });
 
+test("an image build in CI takes the agent's Go modules from the runner and retries a missing one before it starts", () => {
+  // Catches a build that fails because the module proxy did not answer once.
+  const action = readFileSync(new URL("../.github/actions/pr-image/action.yml", import.meta.url), "utf8");
+  assert.match(action, /node scripts\/go-download\.mjs native\/vm-image\/agent\n +export NATIVE_VM_GO_MODULES="\$\(go env GOMODCACHE\)\/cache\/download"\n.*scripts\/build-native-vm-image\.sh/);
+  const recipe = readFileSync(new URL("../native/vm-image/Dockerfile", import.meta.url), "utf8");
+  assert.match(recipe, /^RUN --mount=type=bind,from=modules,target=\/modules \\\n +export GOPROXY=file:\/\/\/modules,https:/m);
+});
+
 test("CI rebuilds a guest image, and its kernel, only for files that can change them", t => {
   // Catches an agent edit that compiles three kernels, and a kernel kept although its build arguments or patch names changed.
   const checkout = fileURLToPath(new URL("../", import.meta.url));
