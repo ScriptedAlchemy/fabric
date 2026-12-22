@@ -399,7 +399,7 @@ test("update moves an installed service from a private copy to the updated insta
   const result = update();
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, new RegExp(`now runs ${installDir} instead of ${previous.cli}`));
-  assert.match(result.stdout, /fabric service restart when its provider is idle/);
+  assert.match(result.stdout, /Run fabric service restart to start the new version. It takes new work at once/);
   const record = JSON.parse(await readFile(layout.recordPath, "utf8"));
   assert.deepEqual(record, {
     schema: 1, command: "join", args: previous.args, home, cwd: root, logPath: previous.logPath,

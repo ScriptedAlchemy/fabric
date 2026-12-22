@@ -1,5 +1,5 @@
-// A provider updating itself at a fleet owner's request. The provider stages the release and drains; a helper outside
-// the service swaps the installation, restarts the service, verifies the new provider and rolls back on failure.
+// A provider updating itself at a fleet owner's request. The provider stages the release; a helper outside the service
+// swaps the installation, starts the new build beside this one, verifies it and rolls back on failure.
 import { spawn } from "node:child_process";
 import { openSync, closeSync } from "node:fs";
 import { readFile, realpath, rm } from "node:fs/promises";
@@ -19,7 +19,6 @@ import { mainModule, version } from "./build-dir.ts";
 import { requestControl } from "./control-socket.ts";
 import { managedInstall, managedInstallAt } from "./managed-install.ts";
 import type { ManagedInstall } from "./managed-install.ts";
-import { updateQuietFile } from "./quiet.ts";
 import { adoptManagedInstall, existingService, managedProgram, restartService, restoreService, serviceLayout } from "./service.ts";
 import type { ServiceRecord } from "./service.ts";
 import { claimStaging, stagePreview, swapInstall } from "./update.ts";
@@ -28,8 +27,6 @@ import { claimStaging, stagePreview, swapInstall } from "./update.ts";
 const abandonedMs = 15 * 60_000;
 /** How long a restarted provider has to answer with its new version. */
 const restartMs = 120_000;
-/** The quiet state outlasts the drain deadline by this much, which covers the swap, restart and verification. */
-const quietMarginMs = 15 * 60_000;
 
 const stateFile = (home: string) => join(home, savedState.update.file);
 const stagingOf = (install: Pick<ManagedInstall, "prefix">) => join(install.prefix, "lib", ".fabric-update");
@@ -50,9 +47,9 @@ async function writeState(home: string, state: ProviderUpdateState, phase: Provi
   return next;
 }
 
-/** The managed installation an update replaces: the one this provider runs, or the one in the default prefix. */
-async function updateTarget() {
-  const current = await managedInstall(mainModule);
+/** The managed installation an update replaces: the one the service runs, or the one in the default prefix. */
+async function updateTarget(record: ServiceRecord) {
+  const current = await managedInstall(record.cli);
   if (current) return current;
   const prefix = process.env.FABRIC_INSTALL_PREFIX ?? join(homedir(), ".local");
   return managedInstallAt(join(prefix, "bin", "fabric")).catch(error => {
@@ -69,7 +66,6 @@ async function serviceFor(home: string) {
 }
 
 async function finish(home: string, state: ProviderUpdateState, phase: ProviderUpdatePhase, why?: string) {
-  await rm(join(home, updateQuietFile), { force: true });
   const install = await managedInstallAt(state.launcher).catch(() => undefined);
   if (install) await rm(stagingOf(install), { recursive: true, force: true });
   return writeState(home, state, phase, why);
@@ -80,8 +76,6 @@ export interface ProviderUpdateHost {
   readonly self: ProviderId;
   /** The fabric's seed, which owns the fleet. Undefined while the provider is joining. */
   readonly seed: () => ProviderId | undefined;
-  /** Why the provider cannot restart now, or undefined when it has no jobs and no busy peer sessions. */
-  readonly busy: () => string | undefined;
   readonly signal: AbortSignal;
 }
 
@@ -98,7 +92,10 @@ export async function providerUpdates(host: ProviderUpdateHost) {
       return { refused: `Update ${existing.id} to ${existing.commit} is ${existing.phase}.` };
     }
     let install: ManagedInstall, record: ServiceRecord;
-    try { [install, record] = await Promise.all([updateTarget(), serviceFor(home)]); }
+    try {
+      record = await serviceFor(home);
+      install = await updateTarget(record);
+    }
     catch (error) { return { refused: errorMessage(error) }; }
     const to = previewVersion(commit);
     const base = { schema: 1 as const, id, commit, requester, from: version, to, deadline: Date.now() + drainMs, launcher: install.launcher, provider: process.pid };
@@ -128,20 +125,8 @@ export async function providerUpdates(host: ProviderUpdateHost) {
       return finish(home, state, "failed", `The release did not pass its checks. ${errorMessage(error)}`);
     }
     if (signal.aborted) return stopped();
-    const quietUntil = new Date(Math.max(Date.now(), state.deadline) + quietMarginMs).toISOString();
-    await privateWrite(join(home, updateQuietFile), quietUntil);
-    state = await writeState(home, { ...state, quietUntil }, "draining");
-    if (running?.state.id === state.id) running.state = state;
-    for (;;) {
-      if (signal.aborted) return stopped();
-      const busy = host.busy();
-      if (!busy) break;
-      if (Date.now() >= state.deadline) return finish(home, state, "busy", `Still busy at the drain deadline: ${busy}.`);
-      await delay(250, undefined, { signal }).catch(() => {});
-    }
     state = await writeState(home, state, "swapping");
     if (signal.aborted) return stopped();
-    if (Date.now() >= Date.parse(quietUntil)) return finish(home, state, "failed", "The update pause expired before the swap.");
     running = undefined;
     try { await spawnHelper(home, state.id); }
     catch (error) { return finish(home, state, "failed", `Could not start the update helper. ${errorMessage(error)}`); }
@@ -249,10 +234,13 @@ async function smoke(install: ManagedInstall, home: string, id: string, native: 
   }
 }
 
-/** `fabric service apply-update`: the swap, restart, verification and rollback of a drained provider. */
+/**
+ * `fabric service apply-update`: the swap, handover, verification and rollback of a staged release. The build it replaces
+ * keeps its jobs until the update's deadline.
+ */
 export async function applyProviderUpdate(home: string) {
   let state = await readUpdateState(home);
-  if (state?.phase !== "swapping") throw new Error(`No drained update is waiting in ${home}.`);
+  if (state?.phase !== "swapping") throw new Error(`No staged update is waiting in ${home}.`);
   const install = await managedInstallAt(state.launcher);
   const never = new AbortController().signal;
   let nativeWorkedBeforeSwap: boolean;
@@ -260,12 +248,13 @@ export async function applyProviderUpdate(home: string) {
     nativeWorkedBeforeSwap = (await (await import("./local.ts")).checkNative()).available;
     await swapInstall(install, stagedOf(install), never);
   } catch (error) { return finish(home, state, "failed", errorMessage(error)); }
+  const handover = () => restartService({}, Math.max(0, state!.deadline - Date.now()));
   let replaced: ServiceRecord | undefined;
   let running = state.provider;
   try {
     replaced = (await adoptManagedInstall(install))?.replaced;
     state = await writeState(home, state, "restarting");
-    await restartService();
+    await handover();
     state = await writeState(home, state, "verifying");
     running = await awaitProvider(home, state.to, running);
     await smoke(install, home, state.id, nativeWorkedBeforeSwap);
@@ -276,8 +265,11 @@ export async function applyProviderUpdate(home: string) {
     try {
       await swapInstall(install, stagedOf(install), never);
       if (replaced) await restoreService(replaced);
-      await restartService();
-      await awaitProvider(home, state.from, running);
+      // A release that never took over left the previous build serving.
+      if ((await runningProvider(home).catch(() => undefined))?.version !== state.from) {
+        await handover();
+        await awaitProvider(home, state.from, running);
+      }
       return await finish(home, state, "rolled-back", why);
     } catch (rollback) {
       return finish(home, state, "failed", `${why} Rolling back also failed: ${errorMessage(rollback)}`);

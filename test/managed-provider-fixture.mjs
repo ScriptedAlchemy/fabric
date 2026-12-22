@@ -19,9 +19,12 @@ const installer = fileURLToPath(new URL("../packages/cli/install.sh", import.met
 const manager = fileURLToPath(new URL("./fixtures/fake-service-manager.mjs", import.meta.url));
 export const previewVersion = sha => `0.0.0-preview.${sha}`;
 
-function stub(broken) {
+/** `crashes` fails the provider build "at start", or "after listening" on the sockets, before it reports that it serves. */
+function stub(broken, crashes) {
+  const crash = crashes === "at start" ? 'if (process.argv[2] === "join") process.exit(3);\n'
+    : crashes ? 'if (process.argv[2] === "join") { const { send } = process; process.send = (message, ...rest) => message.type === "serving" ? process.exit(4) : send.call(process, message, ...rest); }\n' : "";
   return `if (process.argv[2] === "doctor") { console.log("doctor ok"); process.exit(0); }
-${broken ? 'if (process.argv[2] === "run") { console.error("broken release"); process.exit(1); }\n' : ""}await import("./bundle.mjs");
+${crash}${broken ? 'if (process.argv[2] === "run") { console.error("broken release"); process.exit(1); }\n' : ""}await import("./bundle.mjs");
 `;
 }
 
@@ -107,7 +110,7 @@ export async function managedProviderFixture(t) {
     await rm(root, { recursive: true, force: true });
   });
 
-  async function release(sha, { packageVersions = {}, broken = false, signed } = {}) {
+  async function release(sha, { packageVersions = {}, broken = false, crashes, signed } = {}) {
     const directory = join(releases, sha);
     await mkdir(directory, { recursive: true });
     for (const key of Object.keys(nativePlatforms)) {
@@ -127,7 +130,7 @@ export async function managedProviderFixture(t) {
       else {
         await mkdir(join(source, "dist", "cli"), { recursive: true });
         await copyFile(installer, join(source, "install.sh"));
-        await writeFile(join(source, "dist", "cli", "main.mjs"), stub(broken));
+        await writeFile(join(source, "dist", "cli", "main.mjs"), stub(broken, crashes));
         await copyFile(bin, join(source, "dist", "cli", "bundle.mjs"));
         await symlink(buildDir, join(source, "remote"));
       }

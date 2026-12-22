@@ -12,10 +12,11 @@ import { PeerSessions } from "@fabric/peer";
 import { fabricHome, providerIdentity } from "@fabric/provider/provider-identity";
 import { errorMessage } from "@fabric/contract/wire";
 import { discoverMembership } from "./enrollment.ts";
+import { defaultRetireMs } from "./supervised.ts";
 import { duration, fleetUpdateUsage, UsageError } from "./usage.ts";
 
-/** How long a provider may take to swap, restart, verify and, if needed, roll back after it drains. */
-const settleMs = 10 * 60_000;
+/** How long a provider may take to download, verify, swap, hand over and, if needed, roll back. */
+const settleMs = 30 * 60_000;
 const pollMs = 1_000;
 
 type Result = { name: string; phase: string; from?: string; to?: string; why?: string };
@@ -29,7 +30,7 @@ export async function fleetCommand(args: string[], signal: AbortSignal) {
   if (positionals.length !== 1 || !commit || !/^[a-f0-9]{40}$/.test(commit)) {
     throw new UsageError(`Use ${fleetUpdateUsage} with a full 40-character commit SHA.`);
   }
-  const drainMs = values.deadline === undefined ? 30 * 60_000 : duration("deadline", values.deadline);
+  const drainMs = values.deadline === undefined ? defaultRetireMs : duration("deadline", values.deadline);
   if (drainMs > maxUpdateDrainMs) throw new UsageError("--deadline allows at most 7d.");
   const home = fabricHome();
   const { registry, self, local } = await discoverMembership(home);
@@ -84,7 +85,7 @@ async function updateProvider(sessions: PeerSessions, target: ProviderAddress, n
   signal: AbortSignal): Promise<Result> {
   if (signal.aborted) return { name, phase: "skipped", why: "The update was cancelled before it started." };
   const id = randomUUID();
-  const until = Date.now() + drainMs + settleMs;
+  const until = Date.now() + settleMs;
   let state: ProviderUpdateState | undefined;
   let lastError = "";
   const report = (next: ProviderUpdateState) => {
@@ -108,7 +109,7 @@ async function updateProvider(sessions: PeerSessions, target: ProviderAddress, n
       }
       if (request.kind === "start") request = { kind: "status", id };
     } catch (error) {
-      // The provider restarts during its update, which ends this session.
+      // The new build takes over during the update, and this session can end with the old one.
       lastError = errorMessage(error);
       if (request.kind === "cancel" && state === undefined) return { name, phase: "unknown", why: lastError };
     }

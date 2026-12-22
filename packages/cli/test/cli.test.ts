@@ -101,7 +101,7 @@ test("each subcommand's help prints only its own usage and notes", () => {
     [["init", "--help"], [/signed release/, /FABRIC_HOME\/service/, /fabric up/]],
     [["add", "--help"], [/trusted SSH alias/, /same release/, /fabric status/]],
     [["update", "--help"], [/40-character commit SHA/, /signed preview/, /global npm CLI/]],
-    [["fleet", "--help"], [/--providers beta,gamma/, /one at a time/, /busy provider/, /rolls back/]],
+    [["fleet", "--help"], [/--providers beta,gamma/, /one at a time/, /beside the old one/, /rolls back/]],
     [["open", "-h"], [/^fabric open serves/m, /--no-browser/]],
     [["share", "--help"], [/^fabric share exports DIR/m, /^--mode is rw/m, /--snapshot publishes a read-only copy/,
       /Keep the source unchanged until the snapshot ID is printed/, /--ttl sets how long each job has to bind a mount/]],
