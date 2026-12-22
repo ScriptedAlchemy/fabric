@@ -153,6 +153,7 @@ test("the checkout packer takes CLI assets from the configured output directory"
     fixture.write(`packages/${name}/package.json`, "{}");
   }
   fixture.write("packages/cli/dist/cli/main.mjs");
+  fixture.write("packages/cli/dist/session/host.mjs");
   const result = fixture.run(["scripts/pack.mjs"]);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Missing custom-output\/node\/mf-manifest\.json/);

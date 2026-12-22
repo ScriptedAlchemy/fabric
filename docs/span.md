@@ -151,7 +151,7 @@ ln -s /Volumes/data/fabric/span-scratch ~/.fabric/span-scratch
 - `fabric clean` and the automatic sweep check both locations for scratch whose owner died.
 - The directory must belong to you and be writable only by you. On Linux it must be on a [verified disk](reference.md#work-disks).
 - If the link points at a directory that is missing, such as an unmounted volume, new spans fail and name the link. They do not fall back to the home's disk.
-- Before you change or remove the link, close the spans that use it and run `fabric clean`. Fabric does not remove scratch from a directory it no longer points at.
+- A closing span releases its original directory even if the link now points elsewhere. If its volume is unavailable, Fabric can withdraw the export and reports that it could not remove the directory. Run `fabric clean` with the original volume mounted and linked to reclaim abandoned scratch.
 - `fabric storage` lists the linked directory and its size. The other parts of `FABRIC_HOME/staging` stay in the home.
 
 This moves files. It does not shorten the network round trip a remote member pays for each small write.

@@ -296,3 +296,59 @@ test("an unusable span-scratch location is refused without falling back to the h
   await chmod(volume, 0o777);
   await refused(/writable only by you/);
 });
+
+test("release uses the original scratch after the placement link is retargeted", async t => {
+  const home = await makeHome(t), original = await makeHome(t), next = await makeHome(t);
+  const placed = join(home, "span-scratch");
+  await symlink(original, placed);
+  const { name, scratch } = await createSpanScratch(home);
+  await rm(placed);
+  await symlink(next, placed);
+  const replacement = join(next, basename(scratch.directory));
+  await mkdir(replacement, { mode: 0o700 });
+  const provider = startProvider(home, t);
+
+  await releaseSpanScratch(home, scratch);
+  assert.deepEqual(provider.calls, [{ method: "DELETE", url: `/exports/${name}`, publication: scratch.publicationId }]);
+  await assert.rejects(lstat(scratch.directory), { code: "ENOENT" });
+  assert.ok((await lstat(replacement)).isDirectory());
+});
+
+test("release withdraws its export while the volume is missing and preserves its replacement", async t => {
+  const home = await makeHome(t), volume = await makeHome(t);
+  const parent = join(volume, "scratch");
+  const offline = join(volume, "offline");
+  await mkdir(parent, { mode: 0o700 });
+  await symlink(parent, join(home, "span-scratch"));
+  const { name, scratch } = await createSpanScratch(home);
+  const provider = startProvider(home, t);
+  await rename(parent, offline);
+
+  await assert.rejects(releaseSpanScratch(home, scratch), { code: "ENOENT" });
+  assert.deepEqual(provider.calls, [{ method: "DELETE", url: `/exports/${name}`, publication: scratch.publicationId }]);
+  await mkdir(parent, { mode: 0o700 });
+  await mkdir(scratch.directory, { mode: 0o700 });
+  await assert.rejects(releaseSpanScratch(home, scratch), /scratch staging changed/);
+  assert.ok((await lstat(scratch.directory)).isDirectory());
+  await rm(parent, { recursive: true });
+  await rename(offline, parent);
+  await releaseSpanScratch(home, scratch);
+  await assert.rejects(lstat(scratch.directory), { code: "ENOENT" });
+});
+
+test("cleanup does not inspect a writable scratch target", async t => {
+  const home = await makeHome(t), volume = await makeHome(t);
+  const placed = join(home, "span-scratch");
+  await symlink(volume, placed);
+  const old = await makeCandidate(home, { pid: await deadPid(), staging: volume });
+  await chmod(volume, 0o777);
+  const provider = startProvider(home, t);
+
+  const [action] = await cleanSpanScratch(home, false);
+  assert.equal(action.path, placed);
+  assert.equal(action.action, "skipped");
+  assert.match(action.reason, /writable only by you/);
+  await assert.rejects(createSpanScratch(home), /writable only by you/);
+  assert.ok((await lstat(old.directory)).isDirectory());
+  assert.deepEqual(provider.calls, []);
+});

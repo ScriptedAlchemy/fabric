@@ -1,0 +1,19 @@
+(version 1)
+; One CI job on a trusted Mac. It may write only its own directory. It cannot read the owner's home,
+; other volumes or shared temporary files, which closes the login keychain too, or reach local services.
+; The runner itself needs com.apple.SecurityServer to verify TLS certificates.
+(allow default)
+(deny file-write*)
+(deny file-read-data file-read-xattr
+  (subpath (param "HOME")) (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders"))
+(allow file-read* file-write* (subpath (param "ROOT")))
+(allow file-write* (subpath "/dev"))
+(deny network-outbound (remote unix-socket))
+(deny network-outbound (remote ip "localhost:*"))
+(allow network-outbound (literal "/private/var/run/mDNSResponder"))
+(deny mach-lookup (global-name "com.apple.securityd.xpc"))
+(deny appleevent-send)
+(deny job-creation)
+(deny lsopen)
+(deny signal)
+(allow signal (target same-sandbox))
