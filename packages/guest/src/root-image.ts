@@ -55,19 +55,19 @@ interface ArchiveScan {
   symlinks: Map<string, string>;
 }
 
-const block = 512;
+export const block = 512;
 const imageBlock = 4096;
 const inodeBytes = 256;
 const compressed: [magic: number[], name: string][] = [[[0x1f, 0x8b], "gzip"], [[0x42, 0x5a, 0x68], "bzip2"],
   [[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00], "xz"], [[0x28, 0xb5, 0x2f, 0xfd], "zstd"]];
 
-function text(header: Buffer, start: number, length: number) {
+export function text(header: Buffer, start: number, length: number) {
   const end = header.indexOf(0, start);
   return header.toString("latin1", start, end === -1 || end > start + length ? start + length : end);
 }
 
 /** A tar number is octal text, or base-256 when the first byte has its high bit set. */
-function number(header: Buffer, start: number, length: number) {
+export function number(header: Buffer, start: number, length: number) {
   if (header[start]! & 0x80) {
     let value = header[start]! & 0x7f;
     for (let index = start + 1; index < start + length; index++) value = value * 256 + header[index]!;
@@ -77,14 +77,14 @@ function number(header: Buffer, start: number, length: number) {
   return Number.isNaN(value) ? -1 : value;
 }
 
-function checksumMatches(header: Buffer) {
+export function checksumMatches(header: Buffer) {
   let sum = 8 * 32;
   for (let index = 0; index < block; index++) if (index < 148 || index >= 156) sum += header[index]!;
   return sum === number(header, 148, 8);
 }
 
 /** The records of a pax extended header: `LENGTH KEY=VALUE\n`, where LENGTH counts the whole record. */
-function paxRecords(data: Buffer) {
+export function paxRecords(data: Buffer) {
   const records = new Map<string, string>();
   for (let offset = 0; offset < data.length;) {
     const space = data.indexOf(0x20, offset);
@@ -511,6 +511,13 @@ async function recordDigest(record: string, value: { format: 1; path: string; ve
     await unlink(staged).catch(() => {});
     throw error;
   }
+}
+
+/** What a provider needs to know of an archive before it stages it. */
+export function archiveRoot(sha256: string, archiveBytes: number, entries: number): GuestRoot {
+  const root = parseGuestRoot({ sha256, archiveBytes, imageBytes: imageSize(archiveBytes, entries).bytes });
+  if (!root.ok) throw new RootArchiveError(root.error.message);
+  return root.value;
 }
 
 /** Build a staged fleet root. The upload owns these paths and publishes the image after this returns. */
