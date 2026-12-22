@@ -19,9 +19,8 @@ The [workflow](../../.github/workflows/unkernel.yml) sends every job to a Fabric
 | Linux helpers | `fabric-live-arm64` |
 | Wasm kernel, and the `arm64` and `arm64-64k` guest images | `fabric-live-arm64` |
 | `x86_64` guest image | `fabric-live-x64` |
+| Signed preview on `main` | `fabric-live-x64` |
 | macOS helper | `fabric-macos-arm64`, or `fabric-macos-arm64-main` for `main` |
-
-Only the `preview` job on `main` still uses one of GitHub's runners.
 
 A guest image without a cached result is built in its job. A job has no Docker, so [`buildah`](../../native/vm-image/container-build.sh) builds the same recipes there. `buildah` calls `newuidmap` first, which a job may not use, and logs that it falls back to a single mapping. That is expected.
 
