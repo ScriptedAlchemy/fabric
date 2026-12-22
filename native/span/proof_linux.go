@@ -42,7 +42,8 @@ func forwardProofStdin(to *outbox[Frame], allow *allowance, rootID string) {
 
 func init() {
 	proofCommands = map[string]func([]string) int{"hub-local": runHubLocal, "wait-status": runWaitStatus,
-		"spawn-loop": runSpawnLoop, "listen-unix": runListenUnix, "socket-stdin": runSocketStdin, "dial": runDial}
+		"spawn-loop": runSpawnLoop, "listen-unix": runListenUnix, "socket-stdin": runSocketStdin, "dial": runDial,
+		"stand-in": runStandIn, "watch": runWatch, "attack": runAttack}
 }
 
 // runDial prints what a TCP listener says, or why it cannot be reached. With a second argument the socket is bound to

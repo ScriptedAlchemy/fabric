@@ -152,6 +152,25 @@ export interface JobMembership {
   authorize(peer: ProviderId | undefined, token: string, scope: JobScope): ProviderId | Promise<ProviderId>;
 }
 
+/** What a provider's jobs hold of its machine. */
+export interface HeldResources {
+  readonly jobs: number;
+  readonly cpus: number;
+  /** Guest memory that admission holds: measured use once it is known, and what the guest declared before that. */
+  readonly memoryMiB: number;
+  readonly declaredMiB: number;
+  /** The part of each that is not resident yet, so the host still counts it as available. */
+  readonly growthMiB: number;
+  readonly declaredGrowthMiB: number;
+}
+
+export const nothingHeld: HeldResources = { jobs: 0, cpus: 0, memoryMiB: 0, declaredMiB: 0, growthMiB: 0, declaredGrowthMiB: 0 };
+
+export function addHeld(a: HeldResources, b: HeldResources): HeldResources {
+  return { jobs: a.jobs + b.jobs, cpus: a.cpus + b.cpus, memoryMiB: a.memoryMiB + b.memoryMiB, declaredMiB: a.declaredMiB + b.declaredMiB,
+    growthMiB: a.growthMiB + b.growthMiB, declaredGrowthMiB: a.declaredGrowthMiB + b.declaredGrowthMiB };
+}
+
 export interface JobServerOptions {
   membership: JobMembership;
   providerId: string;
@@ -160,6 +179,8 @@ export interface JobServerOptions {
   limits?: Partial<ProviderLimits>;
   /** Cores the host measured idle over its recent past. Without it, guests share only unreserved cores. */
   idleCores?: () => number;
+  /** What older builds of this provider still hold while they finish their jobs. */
+  heldElsewhere?: () => HeldResources;
   protectedMemoryMiB?: () => { current: number; peak: number };
   admissionLog?: (message: string) => void;
   readAvailableMemoryMiB?: () => number | undefined;
@@ -404,7 +425,8 @@ export function wasmUnsupported(job: { readonly memoryMiB?: number | undefined; 
 /** Serve the provider's TLS routes and its peer job calls, authenticated by enrolled membership. */
 export function createJobServer({ membership, providerId, startGuest, limits, tls, log = () => {},
   host = {}, workspaceStream, guestBackends, allowGuestNetwork, nativeDirectNetwork, nativeDirectNetworkReason,
-  files, roots, workDisks, readAvailableMemoryMiB, idleCores, protectedMemoryMiB, admissionLog, connectSpanPeer }: JobServerOptions) {
+  files, roots, workDisks, readAvailableMemoryMiB, idleCores, protectedMemoryMiB, admissionLog, connectSpanPeer,
+  heldElsewhere = () => nothingHeld }: JobServerOptions) {
   if (!membership || !tls) throw new TypeError("A provider needs enrolled membership and TLS");
   const identity = parseProviderId(providerId);
   if (!identity.ok) throw new TypeError(`Invalid provider identity: ${identity.error.message}`);
@@ -434,7 +456,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   const usableCores = Math.min(host.cores ?? cpuBudget, cpuBudget);
   const maxJobCpus = Math.min(maxGuestCpus, usableCores);
   let closing = false;
-  const busy = () => closing || active.size >= config.concurrency;
+  const usedSlots = () => active.size + heldElsewhere().jobs;
+  const busy = () => closing || usedSlots() >= config.concurrency;
   /**
    * Unreserved cores, or the cores measured idle when guests leave more of their reservation unused.
    * Reservations never pass `cpuOvercommit` times the cores, and a new guest counts in full until its
@@ -443,7 +466,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
    */
   function freeCores(spanMember = false) {
     if (busy()) return 0;
-    let reserved = 0, starting = 0;
+    let reserved = heldElsewhere().cpus, starting = 0;
     for (const { cpus, admittedAt } of active.values()) {
       reserved += cpus;
       if (performance.now() - admittedAt < cpuSettleMs) starting += cpus;
@@ -452,28 +475,35 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     const idle = Math.min(idleCores?.() ?? 0, usableCores) - starting;
     return Math.max(0, usableCores - reserved, Math.min(cpuOvercommit * usableCores - reserved, idle));
   }
-  const reservedMemoryMiB = () => [...active.values()].reduce((sum, slot) => sum + slot.memoryMiB, 0);
   /** What admission holds for a guest: its recent peak and headroom, or all it declared without a full window of readings. */
   function heldMiB({ memoryMiB, use }: Slot) {
     const now = performance.now();
     if (!use || now - use.at > memoryStaleMs || now - use.since < memoryWindowMs) return memoryMiB;
     return Math.min(memoryMiB, use.peaks[0]!.mib + guestHeadroomMiB(memoryMiB));
   }
-  const heldMemoryMiB = () => [...active.values()].reduce((sum, slot) => sum + heldMiB(slot), 0);
+  /** What this process's own jobs hold. */
+  function held(): HeldResources {
+    // Only credit resident pages against a fresh availability sample. An unknown
+    // footprint keeps the entire reservation, including after the guest boots.
+    const pinnedMiB = roots?.pinnedMiB() ?? 0;
+    let sum: HeldResources = { ...nothingHeld, growthMiB: pinnedMiB, declaredGrowthMiB: pinnedMiB };
+    for (const slot of active.values()) {
+      const resident = slot.memory?.()?.residentMiB ?? 0, memoryMiB = heldMiB(slot);
+      sum = addHeld(sum, { jobs: 1, cpus: slot.cpus, memoryMiB, declaredMiB: slot.memoryMiB,
+        growthMiB: Math.max(0, memoryMiB - resident), declaredGrowthMiB: Math.max(0, slot.memoryMiB - resident) });
+    }
+    return sum;
+  }
+  const allHeld = () => addHeld(held(), heldElsewhere());
+  const reservedMemoryMiB = () => allHeld().declaredMiB;
+  const heldMemoryMiB = () => allHeld().memoryMiB;
   const hostLimit = hostMemoryLimitMiB();
   const remainingBudget = () => closing ? 0 : Math.max(0, Math.min(config.memoryBudgetMiB! - heldMemoryMiB(),
     memoryOvercommit * config.memoryBudgetMiB! - reservedMemoryMiB()));
   const availableMemory = readAvailableMemoryMiB ?? readHostAvailableMemoryMiB;
 
   function liveMemory() {
-    // Only credit resident pages against a fresh availability sample. An unknown
-    // footprint keeps the entire reservation, including after the guest boots.
-    let growthMiB = roots?.pinnedMiB() ?? 0, declaredGrowthMiB = growthMiB;
-    for (const slot of active.values()) {
-      const resident = slot.memory?.()?.residentMiB ?? 0;
-      growthMiB += Math.max(0, heldMiB(slot) - resident);
-      declaredGrowthMiB += Math.max(0, slot.memoryMiB - resident);
-    }
+    const { memoryMiB, declaredMiB, growthMiB, declaredGrowthMiB } = allHeld();
     const availableMiB = availableMemory();
     const gpu = protectedMemoryMiB?.();
     const gpuGrowthMiB = gpu ? Math.max(0, gpu.peak - gpu.current) : 0;
@@ -481,9 +511,9 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       const live = (availableMiB !== undefined && Number.isSafeInteger(availableMiB) ? availableMiB : 0) - growth - gpuGrowthMiB;
       return (gpu ? Math.min(live, hostLimit - gpu.peak - guests) : live) - memoryFloorMiB;
     };
-    return { availableMiB, growthMiB: growthMiB + gpuGrowthMiB, protectedMiB: gpu?.peak, headroomMiB: Math.max(0, headroom(growthMiB, heldMemoryMiB())),
+    return { availableMiB, growthMiB: growthMiB + gpuGrowthMiB, protectedMiB: gpu?.peak, headroomMiB: Math.max(0, headroom(growthMiB, memoryMiB)),
       /** Headroom if every guest grew to all it declared. A guest that needs more than this borrows. */
-      declaredHeadroomMiB: Math.min(config.memoryBudgetMiB! - reservedMemoryMiB(), headroom(declaredGrowthMiB, reservedMemoryMiB())) };
+      declaredHeadroomMiB: Math.min(config.memoryBudgetMiB! - declaredMiB, headroom(declaredGrowthMiB, declaredMiB)) };
   }
 
   /**
@@ -922,6 +952,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       controller.abort(new DOMException("Provider is shutting down", "AbortError"));
     }
   };
-  return Object.assign(server, { active, cancelJobs, handlePeer, freeCores: () => freeCores(), memoryOffer, freeMemoryMiB, freeGuestBudgetMiB, reservedMemoryMiB, watchMemory,
-    freeSlots: () => closing ? 0 : config.concurrency - active.size });
+  return Object.assign(server, { active, cancelJobs, handlePeer, freeCores: () => freeCores(), memoryOffer, freeMemoryMiB, freeGuestBudgetMiB, reservedMemoryMiB, watchMemory, held,
+    /** Another build takes this provider's new work. */
+    replaced: () => spans?.replaced(),
+    freeSlots: () => closing ? 0 : Math.max(0, config.concurrency - usedSlots()) });
 }

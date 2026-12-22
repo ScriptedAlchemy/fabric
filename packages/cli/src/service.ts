@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
 import { createPrivateKey, X509Certificate } from "node:crypto";
 import { existsSync } from "node:fs";
-import { access, chmod, link, lstat, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, link, lstat, mkdir, mkdtemp, open, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual, parseArgs, promisify } from "node:util";
 import { decodeJsonText } from "@fabric/contract";
-import { certificateIdentity } from "@fabric/contract/membership-tls";
+import { membershipBodyLimit } from "@fabric/contract/membership";
+import { certificateIdentity, readMembershipBody } from "@fabric/contract/membership-tls";
 import { fabricHome, privateRead } from "@fabric/provider/provider-identity";
 import { savedState, unreadableSavedState } from "@fabric/provider/saved-state";
 import { errorMessage } from "@fabric/contract/wire";
@@ -14,6 +15,9 @@ import { shellQuote } from "./shell-quote.ts";
 import { buildDir, installed, mainModule, nativeImageDir, nodeBuildDir } from "./build-dir.ts";
 import { managedInstall, type ManagedInstall } from "./managed-install.ts";
 import { parseProviderOptions } from "./provider-options.ts";
+import { requestControl } from "./control-socket.ts";
+import { defaultRetireMs } from "./supervised.ts";
+import type { HandoverResult } from "./supervised.ts";
 import { serviceUsage, UsageError } from "./usage.ts";
 
 const execute = promisify(execFile);
@@ -355,6 +359,23 @@ async function writeText(path: string, data: string, mode: number) {
   await chmod(path, mode);
 }
 
+/**
+ * Guests are children of the service. By default systemd stops a whole service when the kernel kills one of its processes
+ * for memory, which would end every other guest. This is a drop-in because builds refuse a unit file that differs from the
+ * one they would write, and an update or a rollback leaves both versions working with the same files.
+ */
+const oomPolicy = "[Service]\nOOMPolicy=continue\n";
+const oomPolicyPath = (layout: LinuxLayout) => join(`${layout.unitPath}.d`, "10-fabric-oom.conf");
+
+/** Whether the drop-in changed. It reaches a running service at the manager's next daemon-reload, without a restart. */
+async function writeOomPolicy(layout: ServiceLayout) {
+  if (layout.platform !== "linux") return false;
+  const path = oomPolicyPath(layout);
+  if (await readFile(path, "utf8").catch(() => undefined) === oomPolicy) return false;
+  await writeText(path, oomPolicy, 0o644);
+  return true;
+}
+
 async function createServiceFiles(files: readonly { path: string; data: string; mode: number }[]) {
   const created = [];
   await using temps = new AsyncDisposableStack();
@@ -623,6 +644,7 @@ export async function installService(args: readonly string[], deps: ServiceDeps 
   const [saved, definition] = serviceFileContents(layout, record);
   if (!previous?.complete) await createServiceFiles(previous ? [definition] : [saved, definition]);
   else await saveService(layout, record);
+  await writeOomPolicy(layout);
   return activateService(layout, record, run, deps, Boolean(previous?.complete)).catch(error => {
     if (previous?.complete) throw error;
     throw new Error(`${error instanceof Error ? error.message : error}\nThe service files were saved. ${serviceRecovery(layout)}`, { cause: error });
@@ -645,7 +667,7 @@ export async function saveService(layout: ServiceLayout, record: ServiceRecord, 
 /**
  * Points an installed service at the managed installation, keeping its command, arguments, home and log.
  * Returns undefined when no service is installed, and the replaced record when the service ran something else.
- * A provider keeps running its previous code until the service restarts.
+ * A provider keeps running its previous build until a handover or a restart.
  */
 export async function adoptManagedInstall(install: Pick<ManagedInstall, "installDir">, deps: ServiceDeps = {}) {
   const layout = layoutOf(deps);
@@ -653,7 +675,11 @@ export async function adoptManagedInstall(install: Pick<ManagedInstall, "install
   if (!files?.complete) return undefined;
   const { buildDir: _build, nativeImageDir: _image, execPath: _node, cli: _cli, ...kept } = files.record;
   const record: ServiceRecord = { ...kept, ...managedProgram(install) };
-  if (isDeepStrictEqual(record, files.record)) return { record };
+  const protectedNow = await writeOomPolicy(layout);
+  if (isDeepStrictEqual(record, files.record)) {
+    if (protectedNow) await must(runnerOf(deps), "systemctl", ["--user", "daemon-reload"]);
+    return { record };
+  }
   await saveService(layout, record, runnerOf(deps));
   return { record, replaced: files.record };
 }
@@ -663,10 +689,34 @@ export async function restoreService(record: ServiceRecord, deps: ServiceDeps = 
   await saveService(layoutOf(deps), record, runnerOf(deps));
 }
 
-/** Restarts the installed service through its manager, loading its current definition. Active jobs on it stop. */
-export async function restartService(deps: ServiceDeps = {}) {
+/**
+ * Asks the running provider's service to start the installed build beside it. The new build takes all new work, and the
+ * old one exits when its jobs end or after `retireMs`. Undefined when no supervised provider answers in `home`.
+ */
+export async function handOver(home: string, retireMs = defaultRetireMs): Promise<HandoverResult | undefined> {
+  let response;
+  try {
+    response = await requestControl(home, { method: "POST", path: "/handover", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ retireMs }) });
+  } catch (error) {
+    if (["ENOENT", "ECONNREFUSED"].includes(String(Reflect.get(Object(error), "code")))) return undefined;
+    throw error;
+  }
+  // A provider that no Fabric service started, or one from before handovers, has no such request.
+  if (response.statusCode === 404) { response.resume(); return undefined; }
+  const reply = decodeJsonText((await readMembershipBody(response, membershipBodyLimit)).toString());
+  const value = reply.ok ? Object(reply.value) : {};
+  if (response.statusCode !== 200) throw new Error(String(field(value, "error") ?? `The provider answered ${response.statusCode}`));
+  return { pid: Number(field(value, "pid")), version: stringField(field(value, "version"), "version") };
+}
+
+/** Moves the service to its installed build, keeping its jobs. A service without a running provider is restarted. */
+export async function restartService(deps: ServiceDeps = {}, retireMs = defaultRetireMs) {
   const layout = await installedLayout(deps);
   const run = runnerOf(deps);
+  if (await writeOomPolicy(layout)) await must(run, "systemctl", ["--user", "daemon-reload"]);
+  const next = await handOver((await readServiceRecord(layout.recordPath)).home, retireMs);
+  if (next) return `${next.version} runs as ${next.pid} and takes new work. The previous build keeps its jobs for up to ${retireMs / 60_000} minutes.`;
   if (layout.platform === "linux") {
     await must(run, "systemctl", ["--user", "daemon-reload"]);
     await must(run, "systemctl", ["--user", "restart", "fabric.service"]);
@@ -705,6 +755,9 @@ export async function uninstallService(deps: ServiceDeps = {}): Promise<string> 
   if (layout.platform === "linux") {
     await must(run, "systemctl", ["--user", "disable", "--now", "fabric.service"]);
     await rm(layout.unitPath, { force: true });
+    await rm(oomPolicyPath(layout), { force: true });
+    // Someone else's drop-ins stay.
+    await rmdir(`${layout.unitPath}.d`).catch(() => {});
   } else {
     await must(run, "launchctl", ["bootout", `gui/${layout.uid}`, layout.plistPath]);
     await rm(layout.plistPath, { force: true });
@@ -787,8 +840,15 @@ export async function runInstalledService(recordPath: string): Promise<number> {
     throw error;
   }
   process.chdir(record.cwd);
-  const saved = await membershipSaved(record.home);
-  return (await import("./membership.ts")).membershipCommand(record.command, providerArgs(record, saved));
+  const { superviseProvider } = await import("./provider-supervisor.ts");
+  // An update can point the record at another installation, so each build starts from the record as it is then.
+  return superviseProvider(record.home, async () => {
+    const { command, args, home, execPath, cli, buildDir: build, nativeImageDir: image } = await readServiceRecord(recordPath);
+    if (home !== record.home) throw new Error("The recorded FABRIC_HOME changed. Restart the service through its manager.");
+    return { command, args: providerArgs({ command, args }, await membershipSaved(home)), execPath, cli,
+      env: { ...process.env, FABRIC_HOME: home, PATH: servicePath(execPath),
+        ...(build && { UNKERNEL_BUILD_DIR: build }), ...(image && { FABRIC_NATIVE_IMAGE_DIR: image }) } };
+  });
 }
 
 function isAction(value: string): value is Action {

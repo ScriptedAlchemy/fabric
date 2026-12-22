@@ -12,7 +12,7 @@ import { createJobServer } from "./job-server.ts";
 import { field } from "@fabric/contract/wire";
 
 type PassedJobServerOptions = Pick<JobServerOptions, "membership" | "providerId" | "tls" | "startGuest" |
-  "idleCores" | "protectedMemoryMiB" | "admissionLog" | "readAvailableMemoryMiB" | "guestBackends" | "allowGuestNetwork" | "nativeDirectNetwork" | "nativeDirectNetworkReason" |
+  "idleCores" | "heldElsewhere" | "protectedMemoryMiB" | "admissionLog" | "readAvailableMemoryMiB" | "guestBackends" | "allowGuestNetwork" | "nativeDirectNetwork" | "nativeDirectNetworkReason" |
   "files" | "roots" | "workDisks" | "connectSpanPeer">;
 
 export interface WorkspaceServerOptions extends PassedJobServerOptions {

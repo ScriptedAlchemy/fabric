@@ -22,7 +22,7 @@ Use fabric init or fabric add for automatic setup from a signed npm preview. Dir
 The service runs its own Node and CLI in a managed installation. A checkout's service runs the checkout.
 Options match up and join, including --name, --listen, --max-jobs, --max-runtime, --memory-floor-mib, --work-disk-mib and --fabric-name.
 On Linux the unit is ~/.config/systemd/user/fabric.service, started with systemctl --user enable --now. On macOS the agent is ~/Library/LaunchAgents/fabric.plist, with RunAtLoad and KeepAlive, loaded with launchctl bootstrap gui/$UID.
-fabric update --preview points an existing service at the updated installation. fabric service restart loads it and stops any active jobs, so run it when the provider is idle.
+fabric update --preview points an existing service at the updated installation. fabric service restart starts it beside the running build. The new build takes new work at once, and the old one exits when its jobs end or after 60 minutes.
 A join drops --invite-file after membership is saved and reuses that FABRIC_HOME. When linger is off, install tells you to run loginctl enable-linger so the service survives logout.`;
 
 export const shareUsage = "fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--snapshot] [--ttl DURATION]";

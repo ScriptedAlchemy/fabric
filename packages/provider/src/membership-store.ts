@@ -9,6 +9,8 @@ const secret = () => randomBytes(32).toString("base64url");
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const equal = (a: string, b: string) => timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
 
+const replaced = "A newer build of this provider owns its membership. Try again.";
+
 export class MembershipError extends Error {
   readonly status: number;
 
@@ -22,6 +24,7 @@ export class MemberStore {
   readonly #file: string;
   #state: AuthorityState;
   #writing: Promise<unknown> = Promise.resolve();
+  #frozen = false;
 
   private constructor(file: string, state: AuthorityState) {
     this.#file = file;
@@ -47,6 +50,21 @@ export class MemberStore {
 
   settled() { return this.#writing; }
 
+  /** Ends writes here once the pending one lands. The process that replaces this one owns the file from then on. */
+  async freeze() {
+    this.#frozen = true;
+    await this.#writing;
+  }
+
+  /** Reads what another process saved. */
+  async refresh() { this.#state = membershipWire.authority(await privateRead(this.#file)); }
+
+  async thaw() {
+    await this.refresh();
+    this.#frozen = false;
+  }
+
+  get frozen() { return this.#frozen; }
   get self() { return this.#state.self; }
   get fabricName() { return this.#state.fabricName; }
   providers(): EnrolledProvider[] {
@@ -54,6 +72,7 @@ export class MemberStore {
   }
 
   #change<T>(update: (state: AuthorityState) => { state: AuthorityState; value: T }) {
+    if (this.#frozen) return Promise.reject(new MembershipError(503, replaced));
     const operation = this.#writing.then(async () => {
       const { state, value } = update(this.#state);
       if (state !== this.#state) {
@@ -168,6 +187,7 @@ export class LocalMemberScopes {
   readonly #file: string;
   #accepted: ReturnType<typeof membershipWire.localScopes>;
   #writing: Promise<unknown> = Promise.resolve();
+  #frozen = false;
 
   private constructor(file: string, accepted: ReturnType<typeof membershipWire.localScopes>) {
     this.#file = file;
@@ -184,11 +204,22 @@ export class LocalMemberScopes {
 
   settled() { return this.#writing; }
 
+  async freeze() {
+    this.#frozen = true;
+    await this.#writing;
+  }
+
+  async thaw() {
+    this.#accepted = (await LocalMemberScopes.open(this.#file)).#accepted;
+    this.#frozen = false;
+  }
+
   allows(id: ProviderId, scope: JobScope) {
     return this.#accepted.some(member => member.id === id && member.scopes.includes(scope));
   }
 
   setWorkspaceAccess(id: ProviderId, allowed: boolean) {
+    if (this.#frozen) return Promise.reject(new MembershipError(503, replaced));
     const operation = this.#writing.then(async () => {
       const existing = this.#accepted.find(member => member.id === id);
       if (!allowed && !existing?.scopes.includes("workspace-commands")) return false;

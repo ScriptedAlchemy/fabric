@@ -295,3 +295,66 @@ test("an exporter holds memory for each lane in setup until that lane closes", a
   third.socket.destroy();
   await engine.lanes[1].closed;
 });
+
+test("a retiring provider keeps its calls and sends its peers' new work to its replacement", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-peer-retire-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const [exporter, requester] = await Promise.all([
+    providerIdentity(join(directory, "exporter")), providerIdentity(join(directory, "requester")),
+  ]);
+  const gate = Promise.withResolvers();
+  const build = name => new PeerSessions({ key: exporter, localLinks: [], admit: async () => true, async handle(_session, frame) {
+    if (frame.handle === 2) await gate.promise;
+    return { body: Buffer.from(name) };
+  } });
+  const old = build("old"), next = build("new");
+  let current = old;
+  const outbound = new PeerSessions({ key: requester, localLinks: [], admit: async () => false, handle: async () => ({}) });
+  const server = createServer({ ...exporter, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" });
+  server.on("upgrade", (request, socket, head) => { void current.accept(request, socket, head); });
+  server.listen(0, "127.0.0.1");
+  t.after(async () => {
+    for (const sessions of [outbound, old, next]) sessions.close();
+    await server[Symbol.asyncDispose]();
+  });
+  await once(server, "listening", { signal: t.signal });
+  const peer = { id: exporter.id, url: `https://127.0.0.1:${server.address().port}` };
+  const ask = async (session, handle) => (await session.frames.exchange({ operation: peerOperation.filesystem,
+    stream: session.frames.newStream(), handle }, t.signal)).toString();
+  const first = await outbound.connect(peer, t.signal);
+  const running = ask(first, 2);
+  assert.equal(await ask(first, 1), "old");
+  current = next;
+  old.retire();
+  // The notice travels ahead of this reply on the same ordered session.
+  await ask(first, 1);
+  const second = await outbound.connect(peer, t.signal);
+  assert.notEqual(second, first);
+  assert.equal(await ask(second, 1), "new");
+  assert.equal(await outbound.connect(peer, t.signal), second);
+  gate.resolve();
+  assert.equal(await running, "old");
+});
+
+test("a peer never reaches a provider through a session its replaced build opened later", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-peer-redial-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const [one, two] = await Promise.all([providerIdentity(join(directory, "one")), providerIdentity(join(directory, "two"))]);
+  const build = (key, name) => new PeerSessions({ key, provider: key.id, localLinks: [], admit: async () => true,
+    handle: async () => ({ body: Buffer.from(name) }) });
+  const old = build(one, "old"), next = build(one, "new"), peer = build(two, "peer");
+  const address = {};
+  for (const [key, sessions] of [[one, next], [two, peer]]) {
+    const server = createServer({ ...key, requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" });
+    server.on("upgrade", (request, socket, head) => { void sessions.accept(request, socket, head); });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening", { signal: t.signal });
+    address[key.id] = { id: key.id, url: `https://127.0.0.1:${server.address().port}` };
+    t.after(async () => { for (const each of [old, next, peer]) each.close(); await server[Symbol.asyncDispose](); });
+  }
+  const ask = async session => (await session.frames.exchange({ operation: peerOperation.filesystem,
+    stream: session.frames.newStream() }, t.signal)).toString();
+  old.retire();
+  assert.equal(await ask(await old.connect(address[two.id], t.signal)), "peer", "the replaced build still reaches others for its jobs");
+  assert.equal(await ask(await peer.connect(address[one.id], t.signal)), "new");
+});
