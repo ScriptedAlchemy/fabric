@@ -170,6 +170,23 @@ test("a failed or cancelled keep leaves the cache as it was, and a full disk is 
   await cache.close();
 });
 
+test("a cache whose current version is gone starts again from empty", async t => {
+  const { machine, open, keep, read } = await fixture(t);
+  await keep(entry("a", { data: "a" }));
+  const [name] = await readdir(join(machine, "caches")), [id] = await versions(machine);
+  // As a power loss or a deletion by hand can leave it: the pointer names what is not there, whole or in part.
+  for (const gone of [join(id, "tree"), id]) {
+    await rm(join(machine, "caches", name, "versions", gone), { recursive: true });
+    const empty = await open();
+    assert.deepEqual(await readdir(empty.directory), []);
+    await empty.close();
+  }
+  await keep(entry("b", { data: "b" }));
+  const after = await open();
+  assert.equal(await read(after, "b"), "b");
+  await after.close();
+});
+
 test("fabric clean removes a cache no job opened for a week, but not while one reads it", async t => {
   const { home, machine, open, keep } = await fixture(t);
   const before = process.env.FABRIC_MACHINE_DIR;
