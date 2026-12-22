@@ -55,6 +55,16 @@ export async function requestControl(home: string, options: ControlRequest, name
   }
 }
 
+/** Whether a provider answers in `home`. Anything but a missing or refused socket counts as one. */
+export async function providerAnswers(home: string) {
+  try {
+    (await requestControl(home, { method: "GET", path: "/version", signal: AbortSignal.timeout(2_000) })).resume();
+    return true;
+  } catch (error) {
+    return !["ENOENT", "ENOTDIR", "ECONNREFUSED"].includes(String(field(error, "code")));
+  }
+}
+
 function socketEntry(address: string) {
   const entry = lstatSync(address, { bigint: true, throwIfNoEntry: false });
   if (entry && !entry.isSocket()) throw new Error("The existing entry is not a socket");

@@ -1,8 +1,7 @@
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { join, sep } from "node:path";
-import { field } from "@fabric/contract/wire";
 import { alive } from "@fabric/guest/work-disk";
-import { requestControl } from "./control-socket.ts";
+import { providerAnswers } from "./control-socket.ts";
 import { diskUsage, ifReadable } from "./disk-usage.ts";
 import { removeTree } from "./environment-store.ts";
 import type { HostStore } from "./host-store.ts";
@@ -13,16 +12,6 @@ const day = 86_400_000;
 const unownedDays = 7;
 const owned = /^([1-9]\d{0,9})-[A-Za-z0-9]{6}$/;
 const unowned = /^[a-z]+-[A-Za-z0-9]{6}$/;
-
-/** Whether a provider answers in `home`. Anything but a missing or refused socket counts as one. */
-async function providerAnswers(home: string) {
-  try {
-    (await requestControl(home, { method: "GET", path: "/version", signal: AbortSignal.timeout(2_000) })).resume();
-    return true;
-  } catch (error) {
-    return !["ENOENT", "ENOTDIR", "ECONNREFUSED"].includes(String(field(error, "code")));
-  }
-}
 
 async function privateDirectory(path: string) {
   const info = await lstat(path, { bigint: true });
