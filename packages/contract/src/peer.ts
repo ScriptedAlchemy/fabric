@@ -23,9 +23,11 @@ export type PeerOperation = (typeof peerOperation)[keyof typeof peerOperation];
 
 /**
  * How long a mount may use a directory or missing name it remembers, from when it sent the request that found it. A mount
- * frame's `requested` carries it, or 0 from a mount that remembers none and needs no recall.
+ * frame's `requested` carries it, or 0 from a mount that remembers none and needs no recall. An owner that will recall the
+ * mount answers `mountRecalls`, and one from before recalls answers null, so the mount then remembers nothing.
  */
 export const mountPathCacheMs = 1000;
+export const mountRecalls = "recalls";
 
 const nameChanges = new Set(["create", "mkdir", "symlink", "remove", "rename", "link", "setattr"]);
 /** Whether an operation can change what another mount remembers: a name, or a directory's attributes. */

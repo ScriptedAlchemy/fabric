@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { getSystemErrorName } from "node:util";
 import { parseExportName, parseExportSnapshot, parseJobId, parseMountGrant, parseProviderId } from "@fabric/contract";
 import { decodeJsonText } from "@fabric/contract";
-import { decodePeerPath, encodePeerFilesystemPage, encodePeerPathResult, isPeerFilesystemPageRelease, isMountNameChange, isPeerPathOperation, mountPathCacheMs, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
+import { decodePeerPath, encodePeerFilesystemPage, encodePeerPathResult, isPeerFilesystemPageRelease, isMountNameChange, isPeerPathOperation, mountPathCacheMs, mountRecalls, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
 import { errorMessage, field } from "@fabric/contract/wire";
 import type { PeerSession } from "@fabric/peer";
 import type { NativeFileLocks } from "@fabric/peer/native";
@@ -226,7 +226,6 @@ export async function createFileExports(options: {
     admit?: () => Promise<void> | undefined;
     /** Asks the member to forget the names it remembers for this mount. Absent while it remembers none. */
     recall?: () => Promise<void>;
-    recalling?: Promise<void>;
   };
   type State = { lastStream: number; handle: number; ticket: number; pageCount: number; mounts: Map<number, Binding> };
   const sessions = new WeakMap<PeerSession, State>();
@@ -244,15 +243,17 @@ export async function createFileExports(options: {
     return id;
   }
 
-  /** Resolves once the member no longer uses a name it learned before this call. */
+  /** Recalls still unanswered. One outlives its mount, because the member can use what it remembers until it expires. */
+  const recalls = new Set<{ readonly scope: string; readonly source: string; readonly done: Promise<void> }>();
+  const overlap = (a: string, b: string) => contains(a, b) || contains(b, a);
+
+  /** Settles its entry in `recalls` once the member no longer uses a name it learned before this call. */
   function recall(binding: Binding) {
     const send = binding.recall;
-    if (send) {
-      delete binding.recall;
-      const recalling = binding.recalling = send();
-      void recalling.then(() => { if (binding.recalling === recalling) delete binding.recalling; });
-    }
-    return binding.recalling;
+    if (!send || !binding.export) return;
+    delete binding.recall;
+    const entry = { scope: binding.scope, source: binding.export.source, done: send().finally(() => { recalls.delete(entry); }) };
+    recalls.add(entry);
   }
 
   function expectRecall(session: PeerSession, stream: number, binding: Binding) {
@@ -275,12 +276,11 @@ export async function createFileExports(options: {
     if (!isMountNameChange(field(command, "op"))) return entry.execute(command, access);
     try { return await entry.execute(command, access); }
     finally {
-      const recalls = [];
       for (const other of bindings) {
-        if (!("owner" in other) || other.scope === access.scope || !other.export) continue;
-        if (contains(other.export.source, entry.source) || contains(entry.source, other.export.source)) recalls.push(recall(other));
+        if ("owner" in other && other.scope !== access.scope && other.export && overlap(other.export.source, entry.source)) recall(other);
       }
-      await Promise.all(recalls);
+      await Promise.all([...recalls].filter(other => other.scope !== access.scope && overlap(other.source, entry.source))
+        .map(other => other.done));
     }
   }
 
@@ -319,7 +319,7 @@ export async function createFileExports(options: {
     try { binding.lease?.close(reason instanceof Error ? reason : undefined); }
     catch (error) { leaseFailure = { reason: error }; }
     binding.stop.abort(reason);
-    if (reason !== undefined && "owner" in binding) void recall(binding);
+    if ("owner" in binding) recall(binding);
     return released;
   }
 
@@ -462,6 +462,8 @@ export async function createFileExports(options: {
       }
       if (operation === peerOperation.reset || operation === peerOperation.unmount) {
         if (binding) {
+          // A member that unmounts has stopped using the mount. One that only reset a call has not.
+          if (operation === peerOperation.unmount) delete binding.recall;
           await release(binding);
           state.mounts.delete(stream);
         }
@@ -481,7 +483,7 @@ export async function createFileExports(options: {
         try { await opening; binding.stop.signal.throwIfAborted(); }
         catch (error) { abandon(binding, error); state.mounts.delete(stream); throw error; }
         finally { binding.pending.delete(opening); }
-        return { body: reply(null) };
+        return { body: reply(binding.remembers ? mountRecalls : null) };
       }
       const entry = binding?.export;
       const access = binding?.access;

@@ -3,7 +3,7 @@ import { getSystemErrorName } from "node:util";
 import { filesystemChunkBytes, parseMountGrant } from "@fabric/contract";
 import type { JobTransfer, MountGrant } from "@fabric/contract";
 import type { ProviderAddress } from "@fabric/contract/membership";
-import { decodePeerOpened, decodePeerPathAttributes, decodePeerWalk, encodePeerPath, mountPathCacheMs, parsePeerFilesystemReply, peerFileErrors, peerOperation } from "@fabric/contract/peer";
+import { decodePeerOpened, decodePeerPathAttributes, decodePeerWalk, encodePeerPath, mountPathCacheMs, mountRecalls, parsePeerFilesystemReply, peerFileErrors, peerOperation } from "@fabric/contract/peer";
 import { field, isRecord } from "@fabric/contract/wire";
 import type { PeerSessions } from "@fabric/peer";
 import { fileAttributesVersion } from "@fabric/peer";
@@ -57,11 +57,14 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
     return document.result;
   }
   const endStream = session.frames.retain();
+  let recalls = false;
   try {
     const bound = await session.frames.exchange({ operation: peerOperation.mount, stream,
       requested: session.native ? 0 : mountPathCacheMs, body: Buffer.from(JSON.stringify(grant)) },
       AbortSignal.any([signal, timeout()]));
-    if (result(bound) !== null) throw fault("EPROTO", "Invalid mount acknowledgement");
+    const acknowledged = result(bound);
+    recalls = acknowledged === mountRecalls;
+    if (!recalls && acknowledged !== null) throw fault("EPROTO", "Invalid mount acknowledgement");
   } catch (error) {
     endStream();
     throw error;
@@ -96,7 +99,7 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
   }
 
   // A native lane answers in microseconds, and its replies can pass a recall, which travels on TLS.
-  const paths = native ? undefined : createPathCache((op, args) => operate(op, args));
+  const paths = recalls ? createPathCache((op, args) => operate(op, args)) : undefined;
   if (paths) session.pathRecalls.set(stream, paths.recall);
 
   async function operate(op: string, args: readonly unknown[], transfer?: "read" | Uint8Array): Promise<unknown> {
@@ -157,7 +160,9 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
   }
 
   const fs = filesystemFromOperations((op, args, transfer) =>
-    paths && transfer === undefined && !closing && !signal.aborted ? paths.run(op, args) : operate(op, args, transfer),
+    // A dropped session can no longer be recalled, so what it remembers is not used again.
+    paths && transfer === undefined && !closing && !signal.aborted && !session.frames.signal.aborted
+      ? paths.run(op, args) : operate(op, args, transfer),
   signal, payloads ? { payloads } : {});
 
   function close() {
