@@ -1,15 +1,15 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, rename, rm, stat, statfs, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { field } from "@fabric/contract/wire";
-import { requireDisk } from "@fabric/guest/disk-backing";
 import { tryRootBuildLock } from "@fabric/guest/root-build-lock";
-import { alive, diskFloorBytes } from "@fabric/guest/work-disk";
+import { diskFloorBytes } from "@fabric/guest/work-disk";
 import { removeTree } from "./export-snapshot.ts";
+import { machineScratch } from "./machine-scratch.ts";
 import { machineDirectory, privateDirectory } from "./provider-identity.ts";
 
 /** A commit of a repository, as a submitter names it. */
@@ -76,35 +76,7 @@ export function gitSources(machine = machineDirectory(), {
   maxPacks = 50,
 } = {}) {
   const stores = join(machine, "git"), scratch = join(machine, "checkouts");
-  let opened: Promise<void> | undefined;
-  // A failed open is tried again, because a volume can come back.
-  const ready = () => opened ??= open().catch(error => { opened = undefined; throw error; });
-
-  async function open() {
-    for (const directory of [machine, stores, scratch]) await privateDirectory(directory);
-    await requireDisk(machine, "Git sources");
-    for (const name of await readdir(scratch)) {
-      const pid = /^([1-9]\d{0,9})-[A-Za-z0-9]{6}$/.exec(name)?.[1];
-      if (pid && !alive(Number(pid))) await removeTree(join(scratch, name));
-    }
-  }
-
-  /** Run in a new directory that is removed afterwards, unless `keep` is set and there is a result. */
-  async function work<T>(signal: AbortSignal, run: (directory: string, signal: AbortSignal) => Promise<T>, keep = false): Promise<T> {
-    const directory = await mkdtemp(join(scratch, `${process.pid}-`));
-    let kept = false;
-    try {
-      using room = await watchRoom(machine, floorBytes, signal);
-      try {
-        const result = await run(directory, room.signal);
-        kept = keep && result !== undefined;
-        return result;
-      } catch (error) {
-        room.signal.throwIfAborted();
-        throw error;
-      }
-    } finally { if (!kept) await removeTree(directory); }
-  }
+  const { ready, work } = machineScratch(machine, floorBytes, "the Git source", message => new GitSourceError(message), [stores]);
 
   const storeOf = (git: string, commit: string, submitter = "") =>
     join(stores, createHash("sha256").update([git, commit.length, submitter].join("\0")).digest("hex"));
@@ -312,18 +284,6 @@ async function lockStore(store: string, mode: "read" | "write", signal: AbortSig
     if (held) return held;
     await delay(50, undefined, { signal });
   }
-}
-
-/** Abort the work when the disk falls below its floor. Nobody knows a commit's size before it has arrived. */
-async function watchRoom(directory: string, floorBytes: number, signal: AbortSignal) {
-  const full = new AbortController();
-  const check = async () => {
-    const { bavail, bsize } = await statfs(directory);
-    if (bavail * bsize < floorBytes) full.abort(new GitSourceError(`This machine keeps ${Math.round(floorBytes / 2 ** 30)} GiB of its disk free, which leaves no room for the Git source.`));
-  };
-  await check();
-  const timer = setInterval(() => { check().catch(error => full.abort(error)); }, 250);
-  return { signal: AbortSignal.any([signal, full.signal]), [Symbol.dispose]() { clearInterval(timer); } };
 }
 
 async function missingFiles(git: (args: readonly string[]) => Promise<string>) {
