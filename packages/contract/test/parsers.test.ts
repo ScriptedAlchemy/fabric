@@ -473,7 +473,7 @@ test("a guest job keeps every field it was first sent with, and an unknown field
   for (const job of jobs) {
     const parsed = parseJob(job);
     assert.ok(parsed.ok, JSON.stringify(parsed));
-    assert.deepEqual(JSON.parse(JSON.stringify(parsed.value)), job);
+    assert.deepEqual(structuredClone(parsed.value), job);
     assert.equal(parseJob({ ...job, notYetKnown: true }).ok, false);
   }
 });
