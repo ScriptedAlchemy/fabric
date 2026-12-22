@@ -5,7 +5,7 @@
 // Image IDs, not tags, so a retag on the submitter cannot change what a job runs. Build them from
 // scripts/fleet-ci/Dockerfile as docs/operators/fleet-ci.md describes, and update these IDs with it.
 const x64 = { image: "sha256:02b1bc2170d08ad50edb3a1811ae848e86ddafc35a41362228a074064f9ceb98", platform: "linux/amd64", requires: ["amd64"] };
-const arm64 = { image: "sha256:2e9b36f43e7da6b28a88ad4b2e68026d2d2bd3d508f4e59ca7237de866d27d1b", platform: "linux/arm64", requires: ["arm64"] };
+const arm64 = { image: "sha256:6c62c84af2ceb17d336bd1fa4bc1e855dc1f92a1cab5d3d93b7f859dd854f6ec", platform: "linux/arm64", requires: ["arm64"] };
 
 const install = ["npm", "ci", "--no-audit", "--no-fund"];
 const kernel = {
