@@ -360,10 +360,11 @@ async function planRun(options: ParsedRun, action: "run" | "prepare", cancelled:
     const { automaticPlacement, automaticProjectPlacement } = await import("./placement.ts");
     const { readHistory } = await import("./jobs.ts");
     using previous = await readHistory(fabricHome());
-    const jobs = previous?.list() ?? [];
+    const jobs = previous ? previous.earlier() : [];
     const native = !!(options.image || options.request.root);
-    const choice = projectAuto
-      ? await automaticProjectPlacement(jobs, workload, options.request.size,
+    // An earlier run may have an uncertain outcome, which must stay local.
+    const choice = !jobs ? { mode: "local" as const, reason: "The job history is busy, so earlier results are unknown." }
+      : projectAuto ? await automaticProjectPlacement(jobs, workload, options.request.size,
         { native, architecture: options.architecture, allowSpan: action === "run" })
       : await automaticPlacement(jobs, workload, options.request.size, native, options.architecture);
     if (projectAuto) cancelled.throwIfAborted();
@@ -481,11 +482,11 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   const { workload, mode } = spec;
   const { history } = await import("./jobs.ts");
   using store = await history();
-  const previous = options.span ? vitestHistory(store.list(), workload) : undefined;
+  const previous = options.span ? vitestHistory(store.earlier() ?? [], workload) : undefined;
   let selected: Submission;
   if (sources.length > 1 && mode === "fleet") {
     const { selectSubmission, typicalExecMs } = await import("./fleet-selection.ts");
-    const execMs = options.target || primaryOnly || options.stdin ? undefined : typicalExecMs(store.list(), workload);
+    const execMs = options.target || primaryOnly || options.stdin ? undefined : typicalExecMs(store.earlier() ?? [], workload);
     selected = await selectSubmission(sources, {
       size: options.request.size, target: options.target, architecture: options.architecture, needs: options.needs,
       native: !!(options.image || options.request.root), rootBytes: plan.rootBytes, stdin: !!options.stdin,
@@ -505,7 +506,7 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   const reports = runReporter(options.reportFd);
   try {
     const jobSpec = selected ? { ...spec, reason: spec.reason + " " + selected.reason } : spec;
-    return await reports.finish(store, cancelled, store.track(jobSpec, cancelled, job =>
+    return await reports.finish(cancelled, store.track(jobSpec, cancelled, job =>
       execute(plan, reports.started(job), reports, { selected, cacheEnv, previous }), options.recordFd));
   } finally {
     if (cache && policy) {
@@ -517,9 +518,9 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
 /** Lines about a run go to stderr, or to --report-fd, which also takes the JSON receipt. */
 export function runReporter(fd: number) {
   let midLine = false;
-  let id: string | undefined;
+  let current: Job | undefined;
   return {
-    started<T extends { id: string }>(job: T) { id = job.id; return job; },
+    started<T extends { job: Job }>(context: T) { current = context.job; return context; },
     /** Start the next line on its own when guest stderr ended without a newline. */
     stderr(chunk: Uint8Array) { if (chunk.length) midLine = chunk.at(-1) !== 10; },
     report(line: string) {
@@ -533,8 +534,8 @@ export function runReporter(fd: number) {
      * End the run with its exit line, after any problem that ended it. A signal leaves the exit status to the caller;
      * any other failure is reported here, so the exit line stays last.
      */
-    async finish(store: { find(id: string): Job }, cancelled: AbortSignal, tracked: Promise<number>) {
-      const line = () => { if (id) this.report(exitLine(store.find(id))); };
+    async finish(cancelled: AbortSignal, tracked: Promise<number>) {
+      const line = () => { if (current) this.report(exitLine(current)); };
       try {
         const status = await tracked;
         line();
