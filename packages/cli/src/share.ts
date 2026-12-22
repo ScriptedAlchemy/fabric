@@ -199,6 +199,19 @@ export async function withdrawExport(home: string, name: string, publicationId?:
   return true;
 }
 
+/** The directories this home's provider exports now, or the ones of the build behind `socket`. None without a provider. */
+export async function exportedDirectories(home: string, socket?: string): Promise<string[]> {
+  let response;
+  try { response = await requestControl(home, { method: "GET", path: "/exports", signal: AbortSignal.timeout(4_000) }, socket); }
+  catch (error) {
+    if (["ENOENT", "ECONNREFUSED"].includes(errorCode(error))) return [];
+    throw error;
+  }
+  const directories = field(await membershipReply(response, membershipWire.document, membershipBodyLimit), "directories");
+  if (!Array.isArray(directories) || !directories.every(path => typeof path === "string")) throw new Error("The provider did not list its exports.");
+  return directories;
+}
+
 /** Whether the export is gone: withdrawn now or earlier, or its provider no longer runs to serve it. */
 export async function withdrawalConfirmed(home: string, name: string, publicationId: string) {
   try {
