@@ -109,18 +109,28 @@ for (const worker of [false, true]) {
       assert.equal(result.exitCode, 0, command + "\n" + result.stderr);
       return result.stdout;
     };
+    // A snapshot is refused while the last command's packets are still on their way. The caller tries again.
+    const snapshot = async () => {
+      for (let tries = 0; ; tries++) {
+        try { return await vm.snapshot({ stop: true }); }
+        catch (error) {
+          if (!/vsock packets in flight/.test(error.message) || tries === 50) throw error;
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      }
+    };
     const held = await run(vm, "cp /work/mapwrite /tmp/mapwrite && chmod 755 /tmp/mapwrite; " +
       "/tmp/mapwrite hold /work/index /tmp/release >/tmp/hold 2>&1 </dev/null & pid=$!; " +
       "until grep -q '^MAPPED ' /tmp/hold; do kill -0 $pid || break; sleep 0.025; done; cat /tmp/hold");
     const pid = /^MAPPED (\d+) ORIGINAL$/m.exec(held)?.[1];
     assert.ok(pid, held);
-    await assert.rejects(vm.snapshot({ stop: true }), /claim for shared writable mappings/);
+    await assert.rejects(snapshot(), /claim for shared writable mappings/);
     assert.equal(await run(vm, "cat /work/index"), "ORIGINAL");
     await run(vm, "grep '/work/index' /proc/" + pid + "/maps | grep rw-s; : >/tmp/release; " +
       "while [ -d /proc/" + pid + " ] && ! grep -q '^State:[[:space:]]*Z' /proc/" + pid + "/status 2>/dev/null; do sleep 0.025; done; " +
       "(exec 3<>/work/index; touch /tmp/open; while [ ! -e /tmp/resume ]; do sleep 0.025; done; cat <&3 >/tmp/reading) </dev/null >/tmp/background 2>&1 & " +
       "until [ -e /tmp/open ]; do sleep 0.025; done");
-    const saved = decodeSnapshot(encodeSnapshot(await vm.snapshot({ stop: true })));
+    const saved = decodeSnapshot(encodeSnapshot(await snapshot()));
     const [mount] = saved.devices.vsock.mounts.mounts;
     assert.ok(mount.export.fids.some(fid => fid.path === "/index" && fid.open?.write));
     const safeExport = mount.export;

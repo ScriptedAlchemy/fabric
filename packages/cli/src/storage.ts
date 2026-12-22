@@ -246,6 +246,7 @@ export async function storageOverview(home = fabricHome()) {
       name === "staging" ? "staging" :
       name === "builds" ? "running builds" :
       name === "root-digests" ? "archive digests" :
+      name === "image-documents" ? "image manifests" :
       /^jobs\.sqlite(?:-wal|-shm)?$/.test(name) ? "history" : "protected";
     // Everything outside verified idle entries stays protected, even when
     // the cache directories contain unknown files or unfinished builds.
@@ -272,7 +273,7 @@ export async function storageOverview(home = fabricHome()) {
     unreadablePaths, incomplete: unreadablePaths.length > 0 };
 }
 
-function size(bytes: number) {
+export function size(bytes: number) {
   const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
   let index = 0;
   while (bytes >= 1024 && index < units.length - 1) {
@@ -282,7 +283,7 @@ function size(bytes: number) {
   return `${Number(bytes.toFixed(1))} ${units[index]}`;
 }
 
-function display(path: string) {
+export function display(path: string) {
   return JSON.stringify(path).slice(1, -1);
 }
 

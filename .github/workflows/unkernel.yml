@@ -60,6 +60,7 @@ jobs:
     runs-on: fabric-live-x64
     timeout-minutes: 35
     outputs:
+      digest: ${{ steps.sources.outputs.digest }}
       wasm: ${{ steps.upload.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -83,18 +84,8 @@ jobs:
           path: |
             build/unkernel.wasm
             build/unkernel-memory64.wasm
-      - if: steps.sources.outputs.seed != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
-        run: |
-          npm ci --no-audit --no-fund
-          JOBS="$(nproc)" scripts/build-kernel.sh
-      - if: steps.sources.outputs.seed != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          key: ${{ steps.kernel-cache.outputs.cache-primary-key }}
-          path: |
-            build/unkernel.wasm
-            build/unkernel-memory64.wasm
       - id: upload
+        if: steps.sources.outputs.seed == 'true' || steps.kernel-cache.outputs.cache-hit == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: subtree-kernel
@@ -104,9 +95,37 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  smoke:
+  kernel-build:
     needs: kernel
-    if: ${{ !cancelled() && needs.kernel.outputs.wasm == 'success' }}
+    # Only for sources without a stored pair. The same eight cores take three times as long on x64.
+    if: needs.kernel.outputs.wasm == 'skipped'
+    runs-on: fabric-live-arm64
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: |
+          npm ci --no-audit --no-fund
+          JOBS="$(nproc)" scripts/build-kernel.sh
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          key: kernel-pair-arm64-${{ needs.kernel.outputs.digest }}
+          path: |
+            build/unkernel.wasm
+            build/unkernel-memory64.wasm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: subtree-kernel
+          path: |
+            build/unkernel.wasm
+            build/unkernel-memory64.wasm
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke:
+    needs: [kernel, kernel-build]
+    if: ${{ !cancelled() && (needs.kernel.outputs.wasm == 'success' || needs.kernel-build.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -224,8 +243,9 @@ jobs:
           retention-days: 1
 
   preview:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_preview)
-    needs: [kernel, mac-helper, linux-helpers, image]
+    # A skipped kernel-build must not skip the preview.
+    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish_preview) }}
+    needs: [kernel, kernel-build, mac-helper, linux-helpers, image]
     env:
       FABRIC_NATIVE_ASSETS: native-assets
     runs-on: fabric-live-x64
