@@ -432,7 +432,7 @@ export async function spanCommand(args: string[], help: () => void) {
     const { history } = await import("./jobs.ts");
     using store = await history(fleet.home);
     const workload = createHash("sha256").update(JSON.stringify(["span", args])).digest("hex");
-    return await reports.finish(store, signal, store.track({
+    return await reports.finish(signal, store.track({
       mode: "span", program: basename(guest.command[0]), workload, ...(!memberSizes && { requested: guest.size }), network: network ?? "isolated",
       placement: providers.map(provider => provider.name).join(", "), reason: `Span starts on ${origin.name} and places eligible child processes on its members.`,
     }, signal, async job => {
