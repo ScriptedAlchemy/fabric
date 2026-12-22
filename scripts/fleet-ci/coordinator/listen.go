@@ -25,18 +25,6 @@ func later(a, b time.Time) time.Time {
 	return b
 }
 
-func availableJobs(msg *scaleset.RunnerScaleSetMessage) []int64 {
-	var ids []int64
-	seen := map[int64]bool{}
-	for _, job := range msg.JobAvailableMessages {
-		if job != nil && job.RunnerRequestID > 0 && !seen[job.RunnerRequestID] {
-			ids = append(ids, job.RunnerRequestID)
-			seen[job.RunnerRequestID] = true
-		}
-	}
-	return ids
-}
-
 // follower keeps one scale set's message session open and calls its scaler for each message and on every tick.
 type follower struct {
 	pool        pool

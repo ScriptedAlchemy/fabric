@@ -540,6 +540,26 @@ func TestAMemberThatWaitsForItsDiskTakesNoRunner(t *testing.T) {
 	}
 }
 
+func TestAShortJobGivesItsCoresBack(t *testing.T) {
+	f := opened(t, 20, 60000)
+	f.step(liveTick, jobAvailable(1, 2, 3, 4, 5, 6))
+	if len(f.fake.started) != 4 {
+		t.Fatalf("started %d runners on two members of 20 cores, want 4", len(f.fake.started))
+	}
+	started := func(runner, name string) *scaleset.RunnerScaleSetMessage {
+		return &scaleset.RunnerScaleSetMessage{JobStartedMessages: []*scaleset.JobStarted{{RunnerName: runner,
+			JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 100, JobDisplayName: name}}}}
+	}
+	f.step(liveTick, started(f.fake.started[0].ID, "smoke (arm)"))
+	if len(f.fake.started) != 4 {
+		t.Fatalf("started %d runners beside four long jobs", len(f.fake.started))
+	}
+	f.step(liveTick, started(f.fake.started[1].ID, "image (arm64, fabric-live-arm64)"))
+	if len(f.fake.started) != 5 {
+		t.Fatalf("started %d runners once one job turned out to be short, want 5", len(f.fake.started))
+	}
+}
+
 func TestAnOldSpanStillUsesTheMachinesItShares(t *testing.T) {
 	f := opened(t, 8, 60000)
 	c := f.next.Config
