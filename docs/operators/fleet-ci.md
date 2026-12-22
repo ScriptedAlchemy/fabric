@@ -23,7 +23,7 @@ The [workflow](../../.github/workflows/unkernel.yml) sends every job to a Fabric
 
 A guest image without a cached result is built in its job. A job has no Docker, so [`buildah`](../../native/vm-image/container-build.sh) builds the same recipes there. `buildah` calls `newuidmap` first, which a job may not use, and logs that it falls back to a single mapping. That is expected.
 
-The Wasm kernel cannot be built in a job yet. The `kernel` job uses the pair in `.github/kernel` while its sources match, or a cached pair. A pull request that changes the sources must also bring the new pair, built on a machine with Docker.
+The Wasm kernels are built the same way when neither `.github/kernel` nor the cache holds the pair for their sources. That takes about 15 minutes, most of it for LLVM's linker.
 
 A pull request from a fork starts no job, because its code must not run on these machines.
 
