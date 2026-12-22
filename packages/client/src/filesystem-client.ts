@@ -1,6 +1,7 @@
 import { filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
 import type { GuestReceipt } from "@fabric/contract";
 import { newUnboundMountName } from "@fabric/contract/peer";
+import type { FileCreator } from "@fabric/contract/peer";
 import type { Fs, FsAttr, FsDirEntry, FsFile, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
 
 export interface FsLockRequest { type: 0 | 1 | 2; block: boolean; start: number; length: number; procId: number; clientId?: string }
@@ -224,7 +225,7 @@ export function filesystemFromOperations(request: FilesystemOperation, lifetime?
     return request(op, args);
   }
 
-  async function openFile(op: "open" | "create", ...args: [string, FsOpenFlags | number, { append?: boolean }?]) {
+  async function openFile(op: "open" | "create", ...args: [string, FsOpenFlags | number, ({ append: boolean } & FileCreator)?]) {
     const pending = call(op, ...args).then(value => {
       const { handle, writable, attr: opened } = result(value, isHandle);
       // An open answers the attributes of the descriptor it opened; a create answers none.
@@ -309,10 +310,10 @@ export function filesystemFromOperations(request: FilesystemOperation, lifetime?
       if (!attr) throw filesystemError("EPROTO", "Invalid filesystem provider result");
       return { file, attr };
     },
-    create: async (path: string, mode: number, options?: { append?: boolean }) =>
-      (await openFile("create", path, mode, { append: options?.append === true })).file,
-    mkdir: async (path: string, mode: number) => acknowledge(await call("mkdir", path, mode)),
-    symlink: async (path: string, target: string) => acknowledge(await call("symlink", path, target)),
+    create: async (path: string, mode: number, options?: { append?: boolean } & FileCreator) =>
+      (await openFile("create", path, mode, { ...options, append: options?.append === true })).file,
+    mkdir: async (path: string, mode: number, owner: FileCreator = {}) => acknowledge(await call("mkdir", path, mode, owner)),
+    symlink: async (path: string, target: string, owner: FileCreator = {}) => acknowledge(await call("symlink", path, target, owner)),
     readlink: async (path: string) => result(await call("readlink", path), isString),
     remove: async (path: string, dir: boolean) => acknowledge(await call("remove", path, dir)),
     rename: async (from: string, to: string) => acknowledge(await call("rename", from, to)),

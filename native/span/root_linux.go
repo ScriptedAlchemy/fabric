@@ -39,7 +39,7 @@ func sharedDirs(home string) [][2]string {
 	return dirs
 }
 
-func sealRoot(ctx context.Context, shared, home string, diskScratch bool) error {
+func sealRoot(ctx context.Context, shared string, user account, diskScratch bool) error {
 	if diskScratch {
 		if err := os.Mkdir(localScratch, 0o700); errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("%s is reserved for native Span scratch and already exists in the root", localScratch)
@@ -54,7 +54,7 @@ func sealRoot(ctx context.Context, shared, home string, diskScratch bool) error 
 			return fmt.Errorf("bind %s: %w", localScratch, err)
 		}
 	}
-	dirs := sharedDirs(home)
+	dirs := sharedDirs(user.home)
 	for i, dir := range dirs {
 		if diskScratch && overlapsLocalScratch(filepath.Clean(dir[1])) {
 			return fmt.Errorf("the span's shared %s overlaps reserved %s", dir[1], localScratch)
@@ -80,8 +80,13 @@ func sealRoot(ctx context.Context, shared, home string, diskScratch bool) error 
 	}
 	var published string
 	if shared != "" {
+		// The first owner of the export's root also owns the files the host creates in it, such as the workspace.
+		uid, gid := user.owner()
+		if err := os.Chown(shared, uid, gid); err != nil {
+			return fmt.Errorf("own %s: %w", shared, err)
+		}
 		var err error
-		published, err = initializeSharedSeeds(ctx, shared, dirs)
+		published, err = initializeSharedSeeds(ctx, shared, dirs, uid, gid)
 		if err != nil {
 			return fmt.Errorf("initialize shared directories: %w", err)
 		}
@@ -110,61 +115,117 @@ func sealRoot(ctx context.Context, shared, home string, diskScratch bool) error 
 }
 
 // The winner sends one archive. The scratch owner unpacks it outside the export and renames all the trees in together.
-func initializeSharedSeeds(ctx context.Context, shared string, dirs [][2]string) (string, error) {
+func initializeSharedSeeds(ctx context.Context, shared string, dirs [][2]string, uid, gid int) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	published := filepath.Join(shared, "trees")
+	owned := filepath.Join(shared, ".seed-owned")
 	if err := os.Mkdir(filepath.Join(shared, ".seed-claim"), 0o700); err == nil {
-		if err := deliverSharedSeeds(ctx, shared, dirs); err != nil {
+		others, err := deliverSharedSeeds(ctx, shared, dirs, uid, gid)
+		if err != nil {
+			return "", err
+		}
+		if err := awaitDirectory(ctx, published); err != nil {
+			return "", err
+		}
+		// The host unpacks every file with the command user's ownership. Correct the rest before any member binds the trees.
+		if err := chownSeeds(ctx, published, others); err != nil {
+			return "", err
+		}
+		if err := os.Mkdir(owned, 0o700); err != nil {
 			return "", err
 		}
 	} else if !errors.Is(err, fs.ErrExist) {
 		return "", err
 	}
-	published := filepath.Join(shared, "trees")
+	return published, awaitDirectory(ctx, owned)
+}
+
+func awaitDirectory(ctx context.Context, name string) error {
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return err
 		}
-		if info, err := os.Stat(published); err == nil {
+		if info, err := os.Stat(name); err == nil {
 			if !info.IsDir() {
-				return "", fmt.Errorf("published seed %s is not a directory", published)
+				return fmt.Errorf("published seed %s is not a directory", name)
 			}
-			return published, nil
+			return nil
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			return "", err
+			return err
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return ctx.Err()
 		case <-tick.C:
 		}
 	}
 }
 
-func deliverSharedSeeds(ctx context.Context, shared string, dirs [][2]string) error {
+type seedOwner struct {
+	path     string
+	uid, gid int
+}
+
+// chownSeeds sends a few requests at once, because each waits for the export owner.
+func chownSeeds(ctx context.Context, published string, owners []seedOwner) error {
+	next := make(chan seedOwner)
+	failed := make(chan error, 8)
+	for range cap(failed) {
+		go func() {
+			var err error
+			for owner := range next {
+				if err == nil {
+					err = os.Lchown(filepath.Join(published, owner.path), owner.uid, owner.gid)
+				}
+			}
+			failed <- err
+		}()
+	}
+	for _, owner := range owners {
+		if ctx.Err() != nil {
+			break
+		}
+		next <- owner
+	}
+	close(next)
+	err := ctx.Err()
+	for range cap(failed) {
+		err = errors.Join(err, <-failed)
+	}
+	return err
+}
+
+// deliverSharedSeeds sends the trees and returns the entries that uid and gid do not own.
+func deliverSharedSeeds(ctx context.Context, shared string, dirs [][2]string, uid, gid int) ([]seedOwner, error) {
 	pending := filepath.Join(shared, ".seed-pending")
 	file, err := os.OpenFile(pending, os.O_WRONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer os.Remove(pending)
 	buffer := bufio.NewWriterSize(file, 256*1024)
 	archive, err := gzip.NewWriterLevel(buffer, gzip.BestSpeed)
 	if err != nil {
-		return errors.Join(err, file.Close())
+		return nil, errors.Join(err, file.Close())
 	}
+	var others []seedOwner
 	for _, dir := range dirs {
-		if err = writeSeedTree(ctx, archive, dir[0], dir[1]); err != nil {
+		if err = writeSeedTree(ctx, archive, dir[0], dir[1], func(name string, stat *syscall.Stat_t) {
+			if int(stat.Uid) != uid || int(stat.Gid) != gid {
+				others = append(others, seedOwner{name, int(stat.Uid), int(stat.Gid)})
+			}
+		}); err != nil {
 			break
 		}
 	}
 	if err = errors.Join(err, archive.Close(), buffer.Flush(), file.Close(), ctx.Err()); err != nil {
-		return err
+		return nil, err
 	}
-	return os.Rename(pending, filepath.Join(shared, ".seed"))
+	return others, os.Rename(pending, filepath.Join(shared, ".seed"))
 }
 
 // A gzip stream contains JSON lines followed by exactly Size raw bytes for each regular file.
@@ -177,7 +238,7 @@ type seedEntry struct {
 	Target string `json:"target,omitempty"`
 }
 
-func writeSeedTree(ctx context.Context, out io.Writer, name, source string) error {
+func writeSeedTree(ctx context.Context, out io.Writer, name, source string, sent func(name string, stat *syscall.Stat_t)) error {
 	linked := map[[2]uint64]string{}
 	encoder := json.NewEncoder(out)
 	buffer := make([]byte, 32*1024)
@@ -228,6 +289,9 @@ func writeSeedTree(ctx context.Context, out io.Writer, name, source string) erro
 			record.Kind, record.Size = "file", info.Size()
 		default:
 			return nil
+		}
+		if record.Kind != "hardlink" {
+			sent(record.Path, stat)
 		}
 		if err := encoder.Encode(record); err != nil || record.Kind != "file" {
 			return err

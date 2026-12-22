@@ -104,21 +104,25 @@ static double milliseconds(struct timespec time, bool descriptor)
     return descriptor ? (double)(ns / 1000000) + (double)(ns % 1000000) / 1000000 : (double)ns / 1000000;
 }
 
-/* Like nodeFs, omit host ownership for both path and descriptor attributes. The guest filesystem
- * adapter supplies its default owner; exposing host IDs only after open changes stat into fstat. */
-static unsigned record(char *body, size_t room, const struct stat *info, bool descriptor)
+/* Like nodeFs, omit host ownership for both path and descriptor attributes. An export with a table of guest owners
+ * answers those. Otherwise the guest filesystem adapter supplies its default owner. */
+static unsigned record(char *body, size_t room, const struct stat *info, bool descriptor, uint64_t owners)
 {
-    return snprintf(body, room, "{\"type\":\"%s\",\"mode\":%u,\"size\":\"%lld\","
+    char owned[40] = "";
+    struct file_owner owner;
+    if (peer_owners_find(owners, info->st_dev, info->st_ino, &owner))
+        snprintf(owned, sizeof(owned), "\"uid\":%u,\"gid\":%u,", owner.uid, owner.gid);
+    return snprintf(body, room, "{\"type\":\"%s\",%s\"mode\":%u,\"size\":\"%lld\","
         "\"dev\":\"%llu\",\"ino\":\"%llu\",\"nlink\":\"%llu\",\"atimeMs\":\"%.17g\",\"mtimeMs\":\"%.17g\",\"ctimeMs\":\"%.17g\"}",
-        kind(info), info->st_mode & 07777, (long long)info->st_size, (unsigned long long)info->st_dev,
+        kind(info), owned, info->st_mode & 07777, (long long)info->st_size, (unsigned long long)info->st_dev,
         (unsigned long long)info->st_ino, (unsigned long long)info->st_nlink,
         milliseconds(info->st_atim, descriptor), milliseconds(info->st_mtim, descriptor), milliseconds(info->st_ctim, descriptor));
 }
 
-static unsigned attributes(char *body, const struct stat *info, bool descriptor)
+static unsigned attributes(char *body, const struct stat *info, bool descriptor, uint64_t owners)
 {
     unsigned length = snprintf(body, peer_path_page, "{\"result\":");
-    length += record(body + length, peer_path_page - length, info, descriptor);
+    length += record(body + length, peer_path_page - length, info, descriptor, owners);
     return length + snprintf(body + length, peer_path_page - length, "}");
 }
 
@@ -141,7 +145,7 @@ unsigned path_opened(char *body, uint32_t handle, const struct path_result *resu
 {
     unsigned length = snprintf(body, peer_path_page, "{\"result\":{\"handle\":\"%u\",\"writable\":%s,\"attr\":",
         handle, result->writable ? "true" : "false");
-    length += record(body + length, peer_path_page - length, &result->attributes, false);
+    length += record(body + length, peer_path_page - length, &result->attributes, false, result->owners);
     return length + snprintf(body + length, peer_path_page - length, "}}");
 }
 
@@ -158,7 +162,7 @@ static int path_stat(int root, const char *path, struct stat *info)
 /* Each of the last `count` components in turn, as that many getattrs would resolve them from the root. The walk stops at
  * the first name that does not resolve or that follows one that is not a directory; only the first such failure is an
  * error. */
-static unsigned walk(int root, const struct path_command *command, char *body, int *error)
+static unsigned walk(int root, const struct path_command *command, char *body, uint64_t owners, int *error)
 {
     char path[peer_path_max + 1];
     strcpy(path, command->path);
@@ -179,7 +183,7 @@ static unsigned walk(int root, const struct path_command *command, char *body, i
             break;
         }
         if (walked) body[length++] = ',';
-        length += record(body + length, peer_path_page - length, &info, false);
+        length += record(body + length, peer_path_page - length, &info, false, owners);
         if (!S_ISDIR(info.st_mode)) break;
     }
     return length + snprintf(body + length, peer_path_page - length, "]}");
@@ -267,7 +271,7 @@ int path_execute(const struct path_command *command, int root, int handle, uint3
     }
     if (command->operation == path_file_getattr) {
         if (fstat(handle, &info)) return errno;
-        result->length = attributes(body, &info, true);
+        result->length = attributes(body, &info, true, result->owners);
         return 0;
     }
     if (command->operation == path_lock || command->operation == path_get_lock) {
@@ -304,12 +308,12 @@ int path_execute(const struct path_command *command, int root, int handle, uint3
     if (command->operation == path_getattr) {
         const int error = path_stat(root, command->path, &info);
         if (error) return error;
-        result->length = attributes(body, &info, false);
+        result->length = attributes(body, &info, false, result->owners);
         return 0;
     }
     if (command->operation == path_walk) {
         int error = 0;
-        result->length = walk(root, command, body, &error);
+        result->length = walk(root, command, body, result->owners, &error);
         return error;
     }
     const unsigned flags = command->flags;

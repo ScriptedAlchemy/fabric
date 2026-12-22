@@ -47,7 +47,7 @@ struct native_mount {
     ino_t inode;
     uint64_t deadline;
     bool writable, retiring;
-    uint64_t lock_owner;
+    uint64_t lock_owner, owners;
     struct handle *handles;
     bool expired;
 };

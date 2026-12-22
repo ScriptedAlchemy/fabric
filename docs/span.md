@@ -144,6 +144,7 @@ Span shares the mounted exports and supplies each member with private directorie
 - A file one guest finished writing reads in full in another guest at its next open.
 - Open files on shared exports use the exporting provider's soft file descriptor limit, with 64 descriptors reserved for other operations. An open beyond the budget returns `EMFILE`.
 - Ordinary reads and writes on a live export reach its owner. Keep file-heavy work near the files. Guests can cache mapped pages and read-only snapshots.
+- `/tmp`, `/var/tmp`, the home directory and an SDK session's workspace show the owner each guest user gives a file, and `chown` works there. On the host the files belong to the provider's user. Files on your own `--mount` exports show as uid 1000, and `chown` there reports success and changes nothing. Git needs `safe.directory` for a repository on such an export when the command runs as another user.
 - `--ttl` on `fabric share` sets how long a guest has to bind its mount after the grant is issued. The default is 10 minutes. Once mounted, the directory stays available until the member job ends, the export is withdrawn, or the mount loses its membership lease or peer session.
 
 ### Put shared files on a data volume

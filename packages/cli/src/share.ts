@@ -129,7 +129,7 @@ function parseShareCommand(args: readonly string[]) {
 }
 
 export async function publishExport(home: string, options: {
-  name: string; directory: string; mode: "ro" | "rw"; allow: "enrolled" | readonly string[]; ttlMs: number; snapshot?: true;
+  name: string; directory: string; mode: "ro" | "rw"; allow: "enrolled" | readonly string[]; ttlMs: number; snapshot?: true; guestOwners?: true;
 }, publicationId?: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const opening = new AbortController();
