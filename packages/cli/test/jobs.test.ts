@@ -11,6 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { mainModule } from "../src/build-dir.ts";
 import { history, readHistory } from "../src/jobs.ts";
+import type { JobContext } from "../src/jobs.ts";
 import { jobRecordReader } from "../src/job-record.ts";
 import { jobHighlights } from "../src/job-summary.ts";
 import { parseRunArgs } from "../src/run.ts";
@@ -392,6 +393,67 @@ test("a job goes on while another process holds the whole history and stores wha
   });
   assert.equal(status, 0);
   assert.equal(store.find(id).state, "succeeded");
+});
+
+test("a job starts while another process holds the history, and its caller gets the ID once it is recorded", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-held-start-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const file = join(home, "records");
+  for (const release of ["during", "after"]) {
+    // The first round also has no table yet, as when several commands start in a new home.
+    using other = new DatabaseSync(join(home, "jobs.sqlite"));
+    other.exec("BEGIN EXCLUSIVE");
+    using store = await history(home);
+    const fd = openSync(file, "w");
+    let id = "";
+    try {
+      const status = await store.track(spec, t.signal, async job => {
+        id = job.id;
+        job.update({ state: "running" });
+        job.output(Buffer.from("early"));
+        t.mock.timers.tick(1000);
+        assert.equal(job.signal.aborted, false);
+        assert.equal(readFileSync(file, "utf8"), "", "an ID that nothing can look up");
+        other.exec("ROLLBACK");
+        if (release === "during") {
+          t.mock.timers.tick(200);
+          assert.equal(readJobRecords(readFileSync(file)).registered!.id, id);
+          assert.equal(store.find(id).state, "running");
+          assert.equal(store.logs(id).toString(), "early");
+        }
+        job.exited(0);
+        return 0;
+      }, fd);
+      assert.equal(status, 0);
+    } finally { closeSync(fd); }
+    const { registered, settled } = readJobRecords(readFileSync(file));
+    assert.deepEqual([registered!.id, settled!.state], [id, "succeeded"]);
+    assert.deepEqual([store.find(id).state, store.logs(id).toString()], ["succeeded", "early"]);
+  }
+});
+
+test("a job whose history stays busy runs, then names its ID and what is missing", async t => {
+  const home = await mkdtemp(join(tmpdir(), "fabric-stuck-history-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  using other = new DatabaseSync(join(home, "jobs.sqlite"));
+  // Without the busy wait, the retries at the end of the job take no time.
+  const exec = DatabaseSync.prototype.exec;
+  t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+    return exec.call(this, sql.replace(/busy_timeout = \d+/, "busy_timeout = 0"));
+  });
+  other.exec("BEGIN EXCLUSIVE");
+  using store = await history(home);
+  const file = join(home, "records");
+  const fd = openSync(file, "w");
+  let context: JobContext | undefined;
+  try {
+    await assert.rejects(store.track(spec, t.signal, async job => { context = job; job.exited(0); return 0; }, fd),
+      /kept the job history busy .* incomplete or missing/);
+  } finally { closeSync(fd); }
+  assert.deepEqual([context!.job.state, context!.job.exitCode], ["succeeded", 0]);
+  assert.deepEqual(readJobRecords(readFileSync(file)), { registered: { type: "registered", id: context!.id }, settled: undefined });
+  assert.equal(store.earlier(), undefined);
 });
 
 test("a failed log flush fails the job even if the guest returns a confirmed zero", async t => {
