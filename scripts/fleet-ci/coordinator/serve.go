@@ -344,8 +344,29 @@ func (s *scaler) logJobs(msg *scaleset.RunnerScaleSetMessage) {
 	}
 }
 
-func (s *scaler) listen(ctx context.Context, repo, owner string) error {
-	client, err := githubClient(ctx, repo, "listener", s.pool.setID)
+// follower keeps one scale set's message session open and calls its scaler for each message and on every tick.
+type follower struct {
+	pool        pool
+	repo, owner string
+	every       time.Duration
+	now         func() time.Time
+	mu          *sync.Mutex // Held by the scaler while it handles a message.
+	scaler      listener.Scaler
+	attach      func(*scaleset.Client, listener.Client, func(int))
+	down        func()
+}
+
+func (s *scaler) follower(repo, owner string) follower {
+	return follower{pool: s.pool, repo: repo, owner: owner, every: heartbeat, now: s.rt.now, mu: &s.mu, scaler: s,
+		attach: func(client *scaleset.Client, session listener.Client, max func(int)) {
+			s.client, s.session, s.max = client, session, max
+		},
+		down: func() { s.updateReady(0, 0, time.Time{}) },
+	}
+}
+
+func (s follower) listen(ctx context.Context) error {
+	client, err := githubClient(ctx, s.repo, "listener", s.pool.setID)
 	if err != nil {
 		return err
 	}
@@ -353,7 +374,7 @@ func (s *scaler) listen(ctx context.Context, repo, owner string) error {
 		return err
 	}
 	sessionCtx, cancel := context.WithTimeout(ctx, requestTimeout)
-	session, err := client.MessageSessionClient(sessionCtx, s.pool.setID, owner)
+	session, err := client.MessageSessionClient(sessionCtx, s.pool.setID, s.owner)
 	cancel()
 	if err != nil {
 		return errors.New("open GitHub scale set session failed")
@@ -370,21 +391,21 @@ func (s *scaler) listen(ctx context.Context, repo, owner string) error {
 	if err != nil {
 		return errors.New("initialize GitHub listener failed")
 	}
-	s.client, s.session, s.max = client, bounded, l.SetMaxRunners
+	s.attach(client, bounded, l.SetMaxRunners)
 	return s.runSession(ctx, l.Run)
 }
 
-func (s *scaler) runSession(ctx context.Context, run func(context.Context, listener.Scaler) error) error {
+func (s follower) runSession(ctx context.Context, run func(context.Context, listener.Scaler) error) error {
 	sessionCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	result := make(chan error, 1)
 	go func() {
-		err := run(sessionCtx, s)
+		err := run(sessionCtx, s.scaler)
 		stop()
-		s.updateReady(0, 0, time.Time{})
+		s.down()
 		result <- err
 	}()
-	ticker := time.NewTicker(heartbeat)
+	ticker := time.NewTicker(s.every)
 	defer ticker.Stop()
 	var healthy error
 wait:
@@ -396,14 +417,14 @@ wait:
 			result = nil
 			break wait
 		case <-ticker.C:
-			if healthy = s.Scale(sessionCtx, nil); healthy != nil {
+			if healthy = s.scaler.Scale(sessionCtx, nil); healthy != nil {
 				break wait
 			}
 		}
 	}
 	stop()
 	s.mu.Lock()
-	s.updateReady(0, 0, time.Time{})
+	s.down()
 	s.mu.Unlock()
 	if result != nil {
 		<-result
@@ -414,16 +435,16 @@ wait:
 	return errors.New("GitHub scale set session ended")
 }
 
-func (s *scaler) follow(ctx context.Context, repo, owner string) {
+func (s follower) follow(ctx context.Context) {
 	backoff := 5 * time.Second
 	for ctx.Err() == nil {
-		started := s.rt.now()
-		err := s.listen(ctx, repo, owner)
+		started := s.now()
+		err := s.listen(ctx)
 		if ctx.Err() != nil {
 			return
 		}
 		log.Printf("%s: %s", s.pool.label, err)
-		if s.rt.now().Sub(started) >= heartbeat {
+		if s.now().Sub(started) >= heartbeat {
 			backoff = 5 * time.Second
 		}
 		timer := time.NewTimer(backoff)
@@ -465,7 +486,7 @@ func snapshotAt(pools []*scaler, now time.Time, stopping bool, count func(readin
 	return value
 }
 
-func publish(ctx context.Context, repo, variable string, snapshot capacitySnapshot) error {
+func publish(ctx context.Context, repo, variable string, snapshot any) error {
 	body, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
@@ -535,7 +556,7 @@ func serve(ctx context.Context, c config, owner, dir string) {
 			},
 		}
 		pools = append(pools, s)
-		workers.Go(func() { s.follow(ctx, c.Repository, owner) })
+		workers.Go(func() { s.follower(c.Repository, owner).follow(ctx) })
 	}
 	last := map[string]map[string]int{}
 	publishLoop(ctx, wake, func(force, stopping bool) error {

@@ -1,0 +1,17 @@
+[Unit]
+Description=Fabric CI on live Spans
+After=fabric.service
+
+[Service]
+Type=exec
+UMask=0077
+WorkingDirectory=%h/.local/share/fabric-ci
+EnvironmentFile=%h/.config/fabric-ci.env
+ExecStart=%h/.local/share/fabric-ci/fabric-ci-coordinator live
+# Each live Span has a holder process here that keeps it, with its jobs, while the dispatcher restarts.
+KillMode=process
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

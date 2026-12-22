@@ -66,24 +66,35 @@ func (c config) pools() [2]pool {
 
 func (p pool) slot(index int) string { return fmt.Sprintf("%s-%d", p.arch, index) }
 
-func loadConfig(path string, provision bool) (config, error) {
-	var c config
+func readPrivateConfig(path string, c any) error {
 	file, err := os.Open(path)
 	if err != nil {
-		return c, errors.New("open private configuration")
+		return errors.New("open private configuration")
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > 4096 {
-		return c, errors.New("configuration must be a private mode 0600 JSON file")
+		return errors.New("configuration must be a private mode 0600 JSON file")
 	}
 	decoder := json.NewDecoder(file)
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&c) != nil || decoder.Decode(new(any)) != io.EOF {
-		return c, errors.New("invalid configuration JSON")
+	if decoder.Decode(c) != nil || decoder.Decode(new(any)) != io.EOF {
+		return errors.New("invalid configuration JSON")
 	}
-	owner, repo, _ := strings.Cut(c.Repository, "/")
-	if !repositoryName.MatchString(c.Repository) || strings.HasSuffix(owner, "-") || strings.Contains(owner, "--") || repo == "." || repo == ".." {
+	return nil
+}
+
+func validRepository(name string) bool {
+	owner, repo, _ := strings.Cut(name, "/")
+	return repositoryName.MatchString(name) && !strings.HasSuffix(owner, "-") && !strings.Contains(owner, "--") && repo != "." && repo != ".."
+}
+
+func loadConfig(path string, provision bool) (config, error) {
+	var c config
+	if err := readPrivateConfig(path, &c); err != nil {
+		return c, err
+	}
+	if !validRepository(c.Repository) {
 		return c, errors.New("invalid owner/repository")
 	}
 	for _, p := range []poolConfig{c.ARM64, c.X64} {
@@ -161,14 +172,28 @@ func output(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return command(ctx, name, args...).Output()
 }
 
+func listenerOwner() (string, error) {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		return "", errors.New("cannot establish a stable listener owner")
+	}
+	return fmt.Sprintf("fabric-ci-%x", sha256.Sum256([]byte(host)))[:34], nil
+}
+
 func run(ctx context.Context, args []string) error {
-	if len(args) == 0 || ((args[0] != "serve" && args[0] != "provision") || len(args) != 1) &&
+	if len(args) == 2 && args[0] == "span" {
+		return holdSpan(ctx, args[1])
+	}
+	if len(args) == 0 || ((args[0] != "serve" && args[0] != "provision" && args[0] != "live") || len(args) != 1) &&
 		(args[0] != "worker" || len(args) != 2) {
-		return errors.New("usage: fabric-ci-coordinator provision | serve | worker INSTANCE")
+		return errors.New("usage: fabric-ci-coordinator provision | serve | worker INSTANCE | live")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) {
 		return errors.New("cannot find operator home")
+	}
+	if args[0] == "live" {
+		return live(ctx, filepath.Join(home, ".config", "fabric-ci-live.json"), filepath.Join(home, ".local", "share", "fabric-ci", "live-state"))
 	}
 	configPath := filepath.Join(home, ".config", "fabric-ci-jit.json")
 	stateDir := filepath.Join(home, ".local", "share", "fabric-ci", "jit-state")
@@ -191,11 +216,10 @@ func run(ctx context.Context, args []string) error {
 	case "provision":
 		return provision(ctx, configPath, c)
 	case "serve":
-		host, err := os.Hostname()
-		if err != nil || host == "" {
-			return errors.New("cannot establish a stable listener owner")
+		owner, err := listenerOwner()
+		if err != nil {
+			return err
 		}
-		owner := fmt.Sprintf("fabric-ci-%x", sha256.Sum256([]byte(host)))[:34]
 		serve(ctx, c, owner, stateDir)
 		return nil
 	case "worker":
