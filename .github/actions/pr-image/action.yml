@@ -30,7 +30,11 @@ runs:
       shell: bash
       env:
         VARIANT: ${{ inputs.variant }}
-      run: NATIVE_VM_KERNEL_DIR="$PWD/build/native-kernel/$VARIANT" NATIVE_VM_IMAGE_DIR="$PWD/native-assets/images/$VARIANT" scripts/build-native-vm-image.sh "$VARIANT"
+      # The runner image holds the agent's modules. This downloads only what a changed go.sum adds, and retries.
+      run: |
+        node scripts/go-download.mjs native/vm-image/agent
+        export NATIVE_VM_GO_MODULES="$(go env GOMODCACHE)/cache/download"
+        NATIVE_VM_KERNEL_DIR="$PWD/build/native-kernel/$VARIANT" NATIVE_VM_IMAGE_DIR="$PWD/native-assets/images/$VARIANT" scripts/build-native-vm-image.sh "$VARIANT"
     - shell: bash
       env:
         VARIANT: ${{ inputs.variant }}
