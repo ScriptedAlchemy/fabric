@@ -1417,6 +1417,33 @@ test("the hub tells the origin what the other members report and sends a spawn t
   await span.ended();
 });
 
+test("a placed job that sleeps still counts, so jobs started together spread over idle members", async t => {
+  const { members, span, result } = scripted(t, { alpha: 1, beta: 6, gamma: 6 });
+  const [alpha, beta, gamma] = members.values();
+  await Promise.all([alpha.hello(), beta.hello(), gamma.hello()]);
+  await alpha.next();
+  const root = await alpha.next();
+  const placed = { beta: [], gamma: [] };
+  for (const [name, member] of [["first", beta], ["second", gamma], ["third", beta], ["fourth", gamma]]) {
+    await alpha.emit(spawn(processId(name), root.id));
+    assert.deepEqual(await member.next(), spawn(processId(name), root.id), `${name} went to the other member`);
+    placed[member === beta ? "beta" : "gamma"].push(name);
+    // The job has started and waits for something, so its guest has no runnable task.
+    await member.emit({ t: "load", running: 0, started: placed[member === beta ? "beta" : "gamma"].length });
+    assert.equal((await alpha.next()).t, "capacity");
+  }
+  for (const [member, names] of [[beta, placed.beta], [gamma, placed.gamma]]) {
+    for (const name of names) {
+      await member.exit(processId(name), { status: 0 });
+      assert.equal((await alpha.next()).t, "stats");
+      assert.equal((await alpha.next()).t, "exit");
+    }
+  }
+  await alpha.exit(root.id, { status: 0 });
+  assert.deepEqual((await result).exit, { status: 0 });
+  await span.ended();
+});
+
 test("a pinned spawn runs on the one other member that advertised its name, whatever the load", async t => {
   const { members, span, result } = scripted(t, { alpha: 1, beta: 8, gamma: 1 });
   const [alpha, beta, gamma] = members.values();
