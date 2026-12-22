@@ -792,18 +792,17 @@ test("fleet placement uses slots, cores, aggregate memory, per-guest limits and 
   assert.equal(placeFleetJob(guest("fixture", "small", { memoryMiB: 256 }), views), undefined);
   assert.equal(placeFleetJob(guest("fixture", "large"), views).view, large);
   assert.equal(placeFleetJob({ ...job, backend: "native-vm" }, views), undefined);
-  const pressured = make("pressured", 8, 8, 1024);
-  pressured.offer.freeGuestBudgetMiB = 8192;
+  const roomy = make("roomy", 8, 8, 8192);
+  roomy.offer.freeGuestBudgetMiB = 8192;
   const big = guest("fixture", undefined, { cpus: 1, memoryMiB: 1990 });
+  const pending = Array.from({ length: 3 }, () => ({ provider: "roomy", cpus: 1, memoryMiB: 1990 }));
+  assert.equal(placeFleetJob(big, [roomy], pending)?.view, roomy);
+  assert.equal(placeFleetJob(big, [roomy], [...pending, pending[0]]), undefined);
+  // Live headroom must hold the whole guest, however much of the declared budget is free.
+  const pressured = make("pressured", 8, 8, 1989);
+  pressured.offer.freeGuestBudgetMiB = 8192;
   assert.equal(placeFleetJob(big, [pressured]), undefined);
-  const budgeted = make("budgeted", 8, 8, 8192);
-  budgeted.offer.freeGuestBudgetMiB = 8192;
-  const pending = Array.from({ length: 3 }, () => ({ provider: "budgeted", cpus: 1, memoryMiB: 1990 }));
-  assert.equal(placeFleetJob(big, [budgeted], pending)?.view, budgeted);
-  assert.equal(placeFleetJob(big, [budgeted], [...pending, pending[0]]), undefined);
-  const roomier = make("roomier", 8, 8, 2048);
-  roomier.offer.freeGuestBudgetMiB = 8192;
-  assert.equal(placeFleetJob(big, [pressured, roomier])?.view, roomier);
+  assert.equal(placeFleetJob(big, [pressured, roomy])?.view, roomy);
 });
 
 test("fleet sends direct guests only to an opted-in provider and explains a disabled pin", async t => {
