@@ -45,6 +45,11 @@ test("the smoke workflow checks stacked and retargeted pull requests without ski
   }
 });
 
+test("a new commit cancels a pull request's run and lets a run on main finish", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
+  assert.match(workflow, /^  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m);
+});
+
 test("Linux checks run the VZ network tests with the race detector", () => {
   const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
   const checks = workflow.match(/^  checks:\n((?:    .*\n|\n)*)/m)?.[1];
