@@ -122,7 +122,7 @@ Keep branch write access restricted to trusted contributors. The runner needs ou
 [`ci/pipeline.mjs`](../../ci/pipeline.mjs) lists Fabric's Linux CI jobs as data. [`ci/run.mjs`](../../ci/run.mjs) runs them once for one pull request through the Fabric SDK, without GitHub runners. It does not replace the workflow yet. Run it on the trusted submitter from a trusted checkout, with the environment file described above.
 
 ```sh
-node ci/run.mjs --pr 74 --job smoke-x64 --job smoke-arm64 --state ~/.local/share/fabric-ci/pipeline
+node ci/run.mjs --pr 74 --job smoke-x64 --job smoke-x64-demos --state ~/.local/share/fabric-ci/pipeline
 ```
 
 Without `--job` it runs every job at once. Each job gets its own guest, and jobs queue for up to 30 minutes for a slot.
@@ -131,19 +131,20 @@ Without `--job` it runs every job at once. Each job gets its own guest, and jobs
 | --- | --- | --- |
 | `checks` | x64, 4 vCPUs, 8 GiB | `npm ci`, `npm run typecheck`, `npm test` |
 | `go` | x64, 4 vCPUs, 8 GiB | The Go race tests of the workflow |
-| `smoke-x64` | x64, 4 vCPUs, 8 GiB | `npm ci`, kernel pair, Chromium, `npm run build`, `npm test`, `npm run test:demos` |
-| `smoke-arm64` | ARM64 on a macOS host, 4 vCPUs, 6 GiB | `npm ci`, kernel pair, `npm run build`, `npm test` |
-| `linux-helpers` | ARM64 on a macOS host, 2 vCPUs, 2 GiB | The Linux ARM64 helper build |
+| `smoke-x64` | x64, 8 vCPUs, 8 GiB | `npm ci`, kernel pair, Chromium, `npm run build`, `npm test` |
+| `smoke-x64-demos` | x64, 4 vCPUs, 8 GiB | The same setup, then `npm run test:demos` |
+| `smoke-arm64-packages`, `-a-l`, `-m-z`, `-remotes` | ARM64, 4 vCPUs, 6 GiB each | `npm ci`, kernel pair, `npm run build`, one part of `npm test` |
+| `linux-helpers` | ARM64, 2 vCPUs, 2 GiB | The Linux ARM64 helper build |
 
-ARM64 jobs require a macOS host, so they never land on a Linux ARM64 machine. The table pins each runner image by its Docker image ID on the submitter. After you rebuild an image, update its ID in the table.
+ARM64 jobs run on any ready ARM64 provider, on Linux or macOS. The table pins each runner image by its Docker image ID on the submitter. After you rebuild an image, update its ID in the table. An image ID is not a registry name, so Docker on the submitter must already hold both images. The runner checks that first and starts nothing without them. To move the submitter to another machine, copy each image there with `docker save IMAGE_ID | ssh HOST docker load` and check that `docker image inspect IMAGE_ID` finds the same ID.
 
 The runner refuses a pull request from a fork. It reads both branch tips with `git ls-remote`, because the pulls API can return a head from before a recent push. It merges the head into the base, as GitHub tests it, in a plain shallow checkout under the state directory. The checkout is only uploaded to guests, so the pull request's own `ci/` never runs on the submitter. The job passes its image and resources explicitly, so a `fabric.ts` in the pull request cannot change them.
 
-Each guest runs the setup of the [guest launcher](../../scripts/fleet-ci/start.sh) as root. It blocks private networks, puts the job's files and `/tmp` on the work disk, and then runs the steps as `runner` with `no_new_privs`. The first failing step stops the job and names itself on stderr.
+Each guest runs the setup of the [guest launcher](../../scripts/fleet-ci/start.sh) as root. It blocks private networks, puts the job's files and `/tmp` on the work disk, and then runs the steps as `runner` with `no_new_privs`. Each step prints its name and start time on stderr, and the first failing step stops the job.
 
 A smoke job unpacks the checked-in Wasm kernel pair and checks `SHA256SUMS` when [`kernel-inputs.mjs`](../../scripts/fleet-ci/kernel-inputs.mjs) says the seed matches. Otherwise the job fails and says a kernel build is needed. It never skips the step.
 
-With `--report`, each job posts a `fabric/NAME` commit status on the head: pending, then the result. Only a confirmed exit 0 is a success. A job whose exit is unconfirmed reports an error that names its state, and the runner never runs it again. SIGINT or SIGTERM cancels the guests, reports each unfinished job as cancelled and removes the checkout. Check a job with the `fabric explain` ID in its status.
+With `--report`, each job posts a `fabric/NAME` commit status on the head: pending, then the result. Only a confirmed exit 0 is a success. A job whose exit is unconfirmed reports an error that names its state, and the runner never runs it again. A refused job never started on any provider, so the runner submits it up to twice more, 30 seconds apart. SIGINT or SIGTERM cancels the guests, reports each unfinished job as cancelled and removes the checkout. Check a job with the `fabric explain` ID in its status. If GitHub refuses a status three times, the other jobs keep running, the last lines name the job and its real result, and the run exits 1. GitHub can still show that job as pending.
 
 The macOS helper is not in the table. It needs Apple's compiler and `codesign`, which a Linux guest lacks, so it stays on the [trusted Mac runner](#build-the-macos-helper-on-a-trusted-mac).
 

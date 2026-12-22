@@ -5,8 +5,7 @@
 // Image IDs, not tags, so a retag on the submitter cannot change what a job runs. Build them from
 // scripts/fleet-ci/Dockerfile as docs/operators/fleet-ci.md describes, and update these IDs with it.
 const x64 = { image: "sha256:02b1bc2170d08ad50edb3a1811ae848e86ddafc35a41362228a074064f9ceb98", platform: "linux/amd64", requires: ["amd64"] };
-// The Macs are the only ARM64 providers that take CI. Requiring a macOS host keeps jobs off the Linux ARM64 machines.
-const arm64 = { image: "sha256:2e9b36f43e7da6b28a88ad4b2e68026d2d2bd3d508f4e59ca7237de866d27d1b", platform: "linux/arm64", requires: ["arm64", "host=macos"] };
+const arm64 = { image: "sha256:2e9b36f43e7da6b28a88ad4b2e68026d2d2bd3d508f4e59ca7237de866d27d1b", platform: "linux/arm64", requires: ["arm64"] };
 
 const install = ["npm", "ci", "--no-audit", "--no-fund"];
 const kernel = {
@@ -22,6 +21,17 @@ for file in unkernel.wasm unkernel-memory64.wasm; do gzip -dc ".github/kernel/$f
 sha256sum -c .github/kernel/SHA256SUMS`,
 };
 
+const chromium = ["npm", "exec", "--", "playwright", "install", "chromium"];
+const build = ["npm", "run", "build"];
+
+/** The suite in parts that run at once, each in its own guest. Together they select every test file once. */
+export const suiteParts = {
+  packages: ["packages", "third_party"],
+  "a-l": ["test/[a-l]*"],
+  "m-z": ["test/[m-z]*"],
+  remotes: ["--project", "federation", "--project", "browser"],
+};
+
 export const jobs = {
   checks: { ...x64, cpus: 4, memoryMiB: 8192, timeout: "35m", steps: [install, ["npm", "run", "typecheck"], ["npm", "test"]] },
   go: { ...x64, cpus: 4, memoryMiB: 8192, timeout: "35m", steps: [
@@ -30,12 +40,12 @@ export const jobs = {
     ["go", "-C", "native/span", "test", "-race", "./..."],
     ["go", "-C", "native/bazel", "test", "-race", "./..."],
   ] },
-  "smoke-x64": { ...x64, cpus: 4, memoryMiB: 8192, timeout: "35m", steps: [
-    install, kernel, ["npm", "exec", "--", "playwright", "install", "chromium"], ["npm", "run", "build"], ["npm", "test"],
-    // /tmp is on the work disk, as runner.temp is in the workflow.
-    ["env", "FABRIC_HOME=/tmp/fabric-home", "npm", "run", "test:demos"],
-  ] },
-  "smoke-arm64": { ...arm64, cpus: 4, memoryMiB: 6144, timeout: "35m", steps: [install, kernel, ["npm", "run", "build"], ["npm", "test"]] },
+  // Test providers refuse guests while the CPU is saturated, so the suite gets twice the CPUs its concurrency uses.
+  "smoke-x64": { ...x64, cpus: 8, memoryMiB: 8192, timeout: "35m", steps: [install, kernel, chromium, build, ["env", "FABRIC_TEST_CONCURRENCY=4", "npm", "test"]] },
+  // /tmp is on the work disk, as runner.temp is in the workflow.
+  "smoke-x64-demos": { ...x64, cpus: 4, memoryMiB: 8192, timeout: "35m", steps: [install, kernel, chromium, build, ["env", "FABRIC_HOME=/tmp/fabric-home", "npm", "run", "test:demos"]] },
+  ...Object.fromEntries(Object.entries(suiteParts).map(([part, selectors]) => [`smoke-arm64-${part}`,
+    { ...arm64, cpus: 4, memoryMiB: 6144, timeout: "35m", steps: [install, kernel, build, ["env", "FABRIC_TEST_CONCURRENCY=2", "npm", "test", "--", ...selectors]] }])),
   "linux-helpers": { ...arm64, cpus: 2, memoryMiB: 2048, timeout: "15m", steps: [
     ["node", "scripts/build-native.mjs", "--helpers-only", "native-assets/linux-arm64"],
   ] },
@@ -44,11 +54,11 @@ export const jobs = {
 const quote = argument => `'${argument.replaceAll("'", "'\\''")}'`;
 const stepName = step => Array.isArray(step) ? step.join(" ") : step.name;
 
-/** The unprivileged part of a job. It names each step on stderr and stops at the first that fails, with its status. */
+/** The unprivileged part of a job. It names each step and its start time on stderr and stops at the first that fails, with its status. */
 export function jobScript(steps) {
   return steps.map(step => {
     const line = Array.isArray(step) ? step.map(quote).join(" ") : `bash -euo pipefail -c ${quote(step.script)}`;
-    return `echo ${quote(`::: ${stepName(step)}`)} >&2
+    return `echo ${quote(`::: ${stepName(step)}`)} "(at $SECONDS s)" >&2
 ${line} || { code=$?; echo ${quote(`failed: ${stepName(step)}`)} >&2; exit $code; }`;
   }).join("\n");
 }
@@ -84,7 +94,8 @@ exec setpriv --reuid=runner --regid=runner --init-groups --no-new-privs env HOME
 
 /**
  * The commit status for a job's result, from the job record the Fabric CLI settled. Only a confirmed exit 0 passes.
- * A job without a confirmed exit is an error that names its state, and the runner never runs it again.
+ * A refused job is an error with `neverStarted`: no provider accepted it, so the runner can submit it again.
+ * Any other job without a confirmed exit is an error that names its state, and the runner never runs it again.
  * `cancelled` means the runner itself was stopped. GitHub keeps 140 characters of a description.
  */
 export function outcome({ id, settled, stderr, cancelled = false }) {
@@ -95,6 +106,7 @@ export function outcome({ id, settled, stderr, cancelled = false }) {
     const step = String(stderr ?? "").match(/^failed: .*$/gm)?.at(-1) ?? `exit ${settled.exitCode}`;
     return { state: "failure", description: `${step.slice(0, 100)}${job}` };
   }
+  if (settled?.state === "refused") return { state: "error", neverStarted: true, description: `refused, never started${job}` };
   return { state: "error", description: `${settled ? `${settled.state}, outcome unconfirmed` : "no outcome"}, not retried${job}` };
 }
 

@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
-import { guestScript, jobs, jobScript, outcome, pullRequestCommits } from "../ci/pipeline.mjs";
+import { guestScript, jobs, jobScript, outcome, pullRequestCommits, suiteParts } from "../ci/pipeline.mjs";
+import { requireImages, runJobs } from "../ci/run.mjs";
+import { testCommands } from "../scripts/test.mjs";
 
 const bash = (script, options = {}) => spawnSync("bash", ["-c", script], { encoding: "utf8", ...options });
 const kernel = jobs["smoke-x64"].steps.find(step => step.name?.includes("kernel"));
@@ -23,6 +25,14 @@ test("each step runs with its arguments exactly as written, and the first failur
   assert.match(result.stderr, /^::: printf/m);
   assert.equal(result.stderr.match(/^failed: .*$/gm).join("\n"), "failed: a shell step");
   assert.doesNotMatch(result.stdout + result.stderr, /never runs/);
+});
+
+test("the ARM64 suite parts together select every test file exactly once", () => {
+  // Naming every directory makes the runner list the federation and browser files, which it otherwise leaves to Rstest.
+  const files = args => testCommands(args).flat().filter(arg => /\.test\.\w+$/.test(arg));
+  const selected = Object.values(suiteParts).flatMap(args =>
+    files(args[0] === "--project" ? [...args, "test"] : args));
+  assert.deepEqual(selected.sort(), files(["packages", "test", "third_party"]).sort());
 });
 
 test("a failing pipeline inside a script step fails the step", () => {
@@ -51,15 +61,74 @@ test("only a confirmed exit 0 passes, and an unconfirmed outcome is an error tha
   assert.deepEqual(outcome({ id, settled: settled("failed", 1), stderr: Buffer.from("::: npm test\nfailed: npm ci\nfailed: npm test\n") }),
     { state: "failure", description: "failed: npm test · fabric explain 0123abcd" });
   assert.deepEqual(outcome({ id, settled: settled("failed", 3), stderr: "" }), { state: "failure", description: "exit 3 · fabric explain 0123abcd" });
-  for (const state of ["unknown", "lost", "killed", "queued", "refused", "cancelled", "detached", "failed"]) {
+  for (const state of ["unknown", "lost", "killed", "queued", "cancelled", "detached", "failed"]) {
     const result = outcome({ id, settled: settled(state), stderr: "failed: npm test\n" });
     assert.equal(result.state, "error", state);
     assert.match(result.description, new RegExp(`^${state}, outcome unconfirmed, not retried`));
+    assert.equal(result.neverStarted, undefined, state);
   }
+  assert.deepEqual(outcome({ id, settled: settled("refused") }),
+    { state: "error", neverStarted: true, description: "refused, never started · fabric explain 0123abcd" });
   assert.deepEqual(outcome({}), { state: "error", description: "no outcome, not retried" });
   assert.deepEqual(outcome({ id, cancelled: true }), { state: "error", description: "cancelled, not retried · fabric explain 0123abcd" });
   const long = outcome({ id, settled: settled("failed", 1), stderr: `failed: ${"x".repeat(400)}\n` });
   assert.ok(long.description.length <= 140);
+});
+
+const finished = (state, exitCode, diagnostics = "") => ({ id: "0123abcd-0000-4000-8000-000000000000", stdout: Buffer.from(""), stderr: Buffer.from(""), diagnostics,
+  settled: { type: "settled", id: "0123abcd-0000-4000-8000-000000000000", state, ...(exitCode !== undefined && { exitCode }) } });
+
+test("a status GitHub refuses leaves the other jobs running, is retried, and fails the run by name", async () => {
+  const posted = [], lines = [];
+  const other = Promise.withResolvers();
+  let refusals = 0;
+  const passed = await runJobs(["checks", "go"], {
+    async run(name) {
+      if (name === "go") await other.promise;
+      return finished("succeeded", 0);
+    },
+    async post(name, { state }) {
+      if (name === "checks" && state !== "pending") {
+        if (++refusals === 3) other.resolve();
+        throw new Error("HTTP 502");
+      }
+      posted.push(`${name} ${state}`);
+    },
+    log: line => lines.push(line), pause: async () => {},
+  });
+  assert.equal(passed, false);
+  assert.equal(refusals, 3);
+  assert.deepEqual(posted, ["checks pending", "go pending", "go success"]);
+  assert.match(lines.at(-1), /^checks ended in success, but GitHub does not show it\. .*HTTP 502$/);
+});
+
+test("a run passes when a status is accepted on a later attempt", async () => {
+  let attempts = 0;
+  assert.equal(await runJobs(["go"], {
+    run: async () => finished("succeeded", 0),
+    async post() { if (++attempts % 3) throw new Error("HTTP 502"); },
+    log() {}, pause: async () => {},
+  }), true);
+  assert.equal(attempts, 6);
+});
+
+test("a refused job prints why each time and is submitted at most three times", async () => {
+  const lines = [];
+  let submissions = 0;
+  const why = "fabric: pull access denied for sha256";
+  assert.equal(await runJobs(["go"], {
+    async run() { submissions++; return finished("refused", undefined, why); },
+    async post() {}, log: line => lines.push(line), pause: async () => {},
+  }), false);
+  assert.equal(submissions, 3);
+  assert.equal(lines.filter(line => line.includes(why)).length, 3);
+});
+
+test("a missing runner image stops the run before it starts and names the jobs that need it", async () => {
+  const inspect = async image => { if (image === jobs.checks.image) throw Object.assign(new Error("exit 1"), { stderr: "No such image\n" }); };
+  await requireImages(["linux-helpers"], inspect);
+  await assert.rejects(requireImages(["checks", "go", "linux-helpers"], inspect), error =>
+    error.message.includes(`checks, go: ${jobs.checks.image} (linux/amd64): No such image`) && !error.message.includes("linux-helpers:"));
 });
 
 test("a pull request from a fork is refused, and its commits come from the branch tips Git reports", () => {
@@ -71,10 +140,10 @@ test("a pull request from a fork is refused, and its commits come from the branc
   assert.throws(() => pullRequestCommits(pull("owner/fabric"), "owner/fabric", { main: tips.main }), /no longer reports/);
 });
 
-test("every job pins its image by ID, and ARM64 jobs stay off Linux hosts", () => {
+test("every job pins its image by ID and requires its architecture", () => {
   for (const [name, job] of Object.entries(jobs)) {
     assert.match(job.image, /^sha256:[0-9a-f]{64}$/, name);
-    if (job.platform === "linux/arm64") assert.ok(job.requires.includes("host=macos"), name);
+    assert.deepEqual(job.requires, [job.platform.slice("linux/".length)], name);
   }
 });
 
