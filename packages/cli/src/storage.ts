@@ -214,7 +214,7 @@ export async function storageOverview(home = fabricHome()) {
     return [];
   });
   // Attribute hard links to the cache before counting other categories.
-  const imageCaches = ["roots", "image-archives", "group-archives"];
+  const imageCaches = ["roots", "image-archives"];
   const priority = (name: string) => Number(!imageCaches.includes(name));
   for (const name of names.sort((a, b) => priority(a) - priority(b) || a.localeCompare(b))) {
     const located = join(resolvedHome, name);

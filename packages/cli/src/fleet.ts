@@ -340,10 +340,10 @@ export type Fleet = Awaited<ReturnType<typeof openFleet>>;
 
 /** Choose the platform before pulling the image or exporting files. The fleet retains the archive. */
 export async function attachImage(fleet: Fleet, requested: RequestedGuest, reference: string, explicit: GuestArchitecture | undefined,
-  signal: AbortSignal, among?: readonly ReadyProviderView[], workspace?: string, incremental = false) {
+  signal: AbortSignal, among?: readonly ReadyProviderView[]) {
   const eligible = among ? among.filter(runsNative) : await readyNativeProviders(fleet.pool);
   const architecture = rootArchitecture(eligible, explicit, `image ${reference}`);
-  const named = workspace === undefined ? imageByDigest(reference) : undefined;
+  const named = imageByDigest(reference);
   if (named) {
     const { describeRegistryImage } = await import("./container-image.ts");
     const described = await describeRegistryImage(named, reference, architecture, signal, fleet.home);
@@ -354,12 +354,10 @@ export async function attachImage(fleet: Fleet, requested: RequestedGuest, refer
     request.env = { ...request.env, FABRIC_IMAGE: described.identity };
     if (user !== undefined) request.user = user;
     fleet.attachNamed(named, architecture);
-    return { request, image: { reference, identity: described.identity, platform: described.platform }, snapshot: undefined };
+    return { request, image: { reference, identity: described.identity, platform: described.platform } };
   }
   const { request, image, container } = await resolveGuestRequest(requested, { reference, platform: guestPlatform(architecture) }, signal);
-  const snapshot = workspace === undefined ? undefined :
-    await (await import("./group-root.ts")).prepareGroupRoot({ ...image!, user: request.user }, workspace, signal, fleet.home, incremental);
-  const prepared = snapshot?.prepared ?? await container!.prepareImageArchive(image!, signal, fleet.home);
+  const prepared = await container!.prepareImageArchive(image!, signal, fleet.home);
   try {
     await fleet.attach({ archive: prepared.archive, root: prepared.root, architecture, lease: prepared });
   } catch (error) {
@@ -368,7 +366,7 @@ export async function attachImage(fleet: Fleet, requested: RequestedGuest, refer
   }
   const { reference: name, identity, platform } = image!;
   const receipt: ContainerImageReceipt = { reference: name, identity, platform };
-  return { request, image: receipt, snapshot };
+  return { request, image: receipt };
 }
 
 export async function prepareFleetGuest(fleet: Fleet, requested: RequestedGuest, reference: string | undefined,
