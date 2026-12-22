@@ -192,7 +192,8 @@ func (s *scaler) slots(ctx context.Context) ([]slotState, error) {
 				seen.firstAbsent = now
 			}
 			if !seen.checked && m.FabricID != "" {
-				seen.checked = s.rt.inspect(ctx, m.FabricID).settled()
+				job := s.rt.inspect(ctx, m.FabricID)
+				seen.checked = job.settled() || job.lostGuest(now)
 			}
 			slot.occupied = !seen.checked && now.Before(seen.firstAbsent.Add(guestHold))
 			if slot.occupied {
