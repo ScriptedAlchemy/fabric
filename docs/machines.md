@@ -33,7 +33,7 @@ Each call is a job on a machine of your fleet that has room. A call that finds n
 
 ## Options
 
-`machine()` takes `image`, `platform`, `source`, `cpus`, `memoryMiB`, `env`, `cwd`, `user`, `network`, `inputs`, `timeout`, `deadline`, `onStdout`, `onStderr` and `signal`. Relative paths start at the file that calls `machine()`. The job gets a copy of that file's directory, another one with `source: "../app"`, or none with `source: false`. The image needs Node.js 24 or newer.
+`machine()` takes `image`, `platform`, `source`, `cpus`, `memoryMiB`, `env`, `cwd`, `user`, `network`, `inputs`, `timeout`, `deadline`, `onStdout`, `onStderr` and `signal`. Relative paths start at the file that calls `machine()`. A job has none of your project's files. Ask for a copy of a directory with `source: "."` or `source: "../app"`, which each call copies again. A function that fails for want of a file says so in its error. The image needs Node.js 24 or newer.
 
 Change them for some calls with `with`:
 
@@ -46,6 +46,20 @@ Or let them depend on the call:
 ```ts
 machine<typeof import("./ci/checks.ts")>("./ci/checks.ts", import.meta.url, ({ name, args }) => ({ image: "node:26", env: { CHECK: name } }));
 ```
+
+## Streams
+
+An async generator stays one. Its items arrive while it runs:
+
+```ts
+// ci/checks.ts
+export async function* build(target: string) { yield { step: "compile", target }; }
+
+// anywhere
+for await (const step of checks.build("release")) console.log(step);
+```
+
+The function waits for each item to be on its way, so a slow reader slows it down. Leaving the loop stops the job.
 
 ## Values and errors
 
