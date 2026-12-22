@@ -15,13 +15,24 @@ trap 'rm -rf "$stage"' EXIT
 bundles=("$OUTPUT")
 if [ "$CPU_ONLINE" = 0 ]; then bundles+=(unkernel-memory64.wasm); fi
 
-docker run --rm --platform linux/arm64 \
-  -e JOBS="${JOBS:-10}" -e OUTPUT="$OUTPUT" -e CPU_ONLINE="$CPU_ONLINE" \
-  -e KERNEL_PATCHES="$KERNEL_PATCHES" \
-  -v "${KERNEL_VOLUME:-unkernel-build}":/work -v "$root:/lab:ro" \
-  debian:trixie bash -euxo pipefail -c '
+environment=(-e JOBS="${JOBS:-10}" -e OUTPUT="$OUTPUT" -e CPU_ONLINE="$CPU_ONLINE" -e KERNEL_PATCHES="$KERNEL_PATCHES" -v "$root:/lab:ro")
+if docker version > /dev/null 2>&1; then
+  container=(docker run --rm --platform linux/arm64 "${environment[@]}" -v "${KERNEL_VOLUME:-unkernel-build}:/work" debian:trixie)
+else
+  # A CI job has no Docker, and one user ID to give the build. Nothing is kept between runs.
+  storage="$(mktemp -d "${TMPDIR:-/tmp}/fabric-kernel-build.XXXXXX")"
+  buildah=(buildah --root "$storage/root" --runroot "$storage/run" --storage-driver overlay --storage-opt overlay.ignore_chown_errors=true)
+  trap '"${buildah[@]}" unshare rm -rf "$storage/root" "$storage/run"; rm -rf "$storage" "$stage"' EXIT
+  mkdir "$storage/work"
+  container=("${buildah[@]}" run --isolation rootless --network host "${environment[@]}" -v "$storage/work:/work"
+    "$("${buildah[@]}" from --quiet docker.io/library/debian:trixie)")
+fi
+"${container[@]}" bash -euxo pipefail -c '
 exec {archive}>&1 1>&2
 export DEBIAN_FRONTEND=noninteractive
+# A build with one user ID cannot switch to another user or give files to one.
+echo "APT::Sandbox::User \"root\";" > /etc/apt/apt.conf.d/sandbox
+export TAR_OPTIONS=--no-same-owner
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg git build-essential \
   cmake ninja-build flex bison bc m4 python3 perl xz-utils zstd e2fsprogs rsync \

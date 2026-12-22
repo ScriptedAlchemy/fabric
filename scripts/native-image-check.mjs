@@ -82,7 +82,7 @@ export function readNativeImage(directory, source = recipe, expectedVariant) {
   const recorded = Object.keys(manifest.sources ?? {})
     .filter(file => file !== "kernel.final.config" && isNativeSetupInput(file));
   const files = new Set([
-    "Dockerfile", "kernel.Dockerfile", "build-kernel.sh", "agent/main.go", "agent/go.mod", ...recorded,
+    "Dockerfile", "kernel.Dockerfile", "build-kernel.sh", "container-build.sh", "agent/main.go", "agent/go.mod", ...recorded,
     ...globSync("agent/**/*", { cwd: source })
       .filter(file => isNativeSetupInput(file) && statSync(join(source, file)).isFile()).sort(),
     "archive.go", "manifest.go", "kernel.config", `kernel.${arch}.config`,

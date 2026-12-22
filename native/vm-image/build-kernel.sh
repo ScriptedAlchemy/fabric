@@ -7,5 +7,5 @@
 set -euo pipefail
 case "$1" in x86_64) platform=linux/amd64 ;; *) platform=linux/arm64 ;; esac
 recipe="$(cd "$(dirname "$0")" && pwd)"
-docker build --platform "$platform" --build-arg "NATIVE_VM_VARIANT=$1" --file "$recipe/kernel.Dockerfile" \
+"$recipe/container-build.sh" --platform "$platform" --build-arg "NATIVE_VM_VARIANT=$1" --file "$recipe/kernel.Dockerfile" \
   --target kernel-part --output "type=local,dest=$2" "$recipe"
