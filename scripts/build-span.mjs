@@ -104,8 +104,8 @@ function shimBuilder(arch) {
   }
 }
 
-export function buildMapwrite(out) {
-  goBuild("./test/mapwrite", out, "mapwrite");
+export function buildMapwrite(out, arch = "arm64") {
+  goBuild("./test/mapwrite", out, "mapwrite", { arch });
   return join(out, "mapwrite");
 }
 
