@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -28,6 +29,7 @@ var slotLimits []byte
 
 var (
 	repositoryName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$`)
+	providerID     = regexp.MustCompile(`^SHA256:[0-9a-f]{64}$`)
 	imageID        = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 )
 
@@ -40,10 +42,13 @@ type config struct {
 	Repository string     `json:"repository"`
 	ARM64      poolConfig `json:"arm64"`
 	X64        poolConfig `json:"x64"`
+	// Provider IDs that take no CI jobs. The list may be empty but never missing.
+	Avoid []string `json:"avoid"`
 }
 
 type pool struct {
 	arch, label, platform, image string
+	requires                     string
 	limit, setID                 int
 }
 
@@ -58,9 +63,13 @@ func (c config) pools() [2]pool {
 	if err := json.Unmarshal(slotLimits, &limits); err != nil {
 		panic(err)
 	}
+	requires := "native"
+	for _, id := range c.Avoid {
+		requires += ",not=" + id
+	}
 	return [2]pool{
-		{"arm64", "fabric-jit-arm64", "linux/arm64", c.ARM64.Image, limits["fabric-jit-arm64"], id(c.ARM64)},
-		{"x64", "fabric-jit-x64", "linux/amd64", c.X64.Image, limits["fabric-jit-x64"], id(c.X64)},
+		{"arm64", "fabric-jit-arm64", "linux/arm64", c.ARM64.Image, requires, limits["fabric-jit-arm64"], id(c.ARM64)},
+		{"x64", "fabric-jit-x64", "linux/amd64", c.X64.Image, requires, limits["fabric-jit-x64"], id(c.X64)},
 	}
 }
 
@@ -85,6 +94,9 @@ func loadConfig(path string, provision bool) (config, error) {
 	owner, repo, _ := strings.Cut(c.Repository, "/")
 	if !repositoryName.MatchString(c.Repository) || strings.HasSuffix(owner, "-") || strings.Contains(owner, "--") || repo == "." || repo == ".." {
 		return c, errors.New("invalid owner/repository")
+	}
+	if c.Avoid == nil || slices.ContainsFunc(c.Avoid, func(id string) bool { return !providerID.MatchString(id) }) {
+		return c, errors.New(`"avoid" must list the IDs of the providers that take no CI jobs, or be empty`)
 	}
 	for _, p := range []poolConfig{c.ARM64, c.X64} {
 		if !imageID.MatchString(p.Image) || (p.SetID == nil && !provision) || (p.SetID != nil && *p.SetID <= 0) {

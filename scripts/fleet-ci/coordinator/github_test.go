@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -67,7 +68,7 @@ func TestProvisionOnlyCreatesMissingSetsAndVerifiesPinnedIdentity(t *testing.T) 
 
 func TestPrivateConfigurationAndSlotNames(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
-	valid := config{Repository: "owner/repo", ARM64: poolConfig{Image: "sha256:" + strings.Repeat("a", 64)}, X64: poolConfig{Image: "sha256:" + strings.Repeat("b", 64)}}
+	valid := config{Repository: "owner/repo", ARM64: poolConfig{Image: "sha256:" + strings.Repeat("a", 64)}, X64: poolConfig{Image: "sha256:" + strings.Repeat("b", 64)}, Avoid: []string{}}
 	if err := writePrivate(path, valid); err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +90,9 @@ func TestPrivateConfigurationAndSlotNames(t *testing.T) {
 		func(c *config) { c.Repository = "../repo" },
 		func(c *config) { c.Repository = "owner/.." },
 		func(c *config) { c.ARM64.Image = "latest" },
+		func(c *config) { c.Avoid = nil },
+		func(c *config) { c.Avoid = []string{"m5-pro"} },
+		func(c *config) { c.Avoid = []string{"SHA256:" + strings.Repeat("a", 64) + ",wasm"} },
 		func(c *config) { c.X64.SetID = new(int) },
 		func(c *config) { c.X64.SetID = c.ARM64.SetID },
 	} {
@@ -99,6 +103,22 @@ func TestPrivateConfigurationAndSlotNames(t *testing.T) {
 		}
 		if _, err := loadConfig(path, true); err == nil {
 			t.Fatalf("accepted invalid config %+v", broken)
+		}
+	}
+	first, second := "SHA256:"+strings.Repeat("c", 64), "SHA256:"+strings.Repeat("d", 64)
+	valid.Avoid = []string{first, second}
+	if err := writePrivate(path, valid); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadConfig(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range loaded.pools() {
+		for _, dryRun := range []bool{true, false} {
+			if args := fabricArgs(p, dryRun); !slices.Equal(args[:3], []string{"run", "--requires", "native,not=" + first + ",not=" + second}) {
+				t.Fatalf("%s jobs run with %v", p.label, args)
+			}
 		}
 	}
 	home := t.TempDir()

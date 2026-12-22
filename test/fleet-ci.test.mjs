@@ -373,6 +373,16 @@ test("a job that can run on a Fabric runner stops within the 35-minute job limit
   }
 });
 
+test("the runner reaches QEMU's DNS forwarder only behind QEMU", () => {
+  const start = readFileSync(new URL("../scripts/fleet-ci/start.sh", import.meta.url), "utf8");
+  const line = start.split("\n").find(line => line.includes("10.0.2.3/32"));
+  const routes = route => spawnSync("bash", ["-c", `ip() { if [[ $* == "-4 route show default" ]]; then echo "${route}"; else echo "ran ip $*"; fi; }\nset -euo pipefail\n${line}`],
+    { encoding: "utf8" });
+  assert.equal(routes("default via 10.0.2.2 dev eth0 ").stdout, "ran ip route add 10.0.2.3/32 dev eth0\n");
+  const mac = routes("default via 192.0.2.1 dev eth0 ");
+  assert.deepEqual([mac.status, mac.stdout, mac.stderr], [0, "", ""]);
+});
+
 test("the demo smokes keep their Fabric home on the runner's work disk", () => {
   const start = readFileSync(new URL("../scripts/fleet-ci/start.sh", import.meta.url), "utf8");
   assert.match(start, /\n    mount --bind \/mnt\/jobs \/home\/runner\/_work\n/);
@@ -486,7 +496,7 @@ test("the runner submits only the registration to a native Linux guest", t => {
   assert.equal(existsSync(join(root, "sleeps")), false, "a clean exit restarts without a pause");
   assert.equal(submitFor("unsupported").status, 2);
   assert.deepEqual(sleeps(root), [submitBackoff]);
-  assert.equal(args[args.indexOf("--requires") + 1], "native");
+  assert.equal(args[args.indexOf("--requires") + 1], "native,host=linux");
   assert.equal(args[args.indexOf("--image") + 1], "sha256:" + "a".repeat(64));
   assert.equal(args[args.indexOf("--network") + 1], "direct");
   assert.ok(args.includes("--no-project") && args.includes("--stdin"));

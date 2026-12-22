@@ -98,7 +98,7 @@ func TestCapacityJoinsByProviderAndCountsEachPhysicalHostOnce(t *testing.T) {
 		offer("stale", "host-4", 48, 7, 40_000, 40_000), offer("incompatible", "host-5", 48, 7, 40_000, 40_000),
 	}}
 	status.Machines[4].SampledAt = now.Add(-offerMaxAge).UnixMilli()
-	status.Machines[1].Platform = "darwin"
+	status.Machines[2].Platform = "darwin"
 	status.Machines[5].Architecture = "amd64"
 	for _, host := range status.Machines {
 		plan.Eligibility = append(plan.Eligibility, eligibility{ID: host.ID, Verdict: "available", Backend: "native-vm", Platform: p.platform,

@@ -44,13 +44,14 @@ The coordinator publishes the two free counts and the time of the oldest positiv
 
 2. Install the GitHub CLI and Fabric CLI on the trusted Linux submitter. Use its existing Fabric enrollment. Check that providers report a native VM, direct guest networking, and enough capacity for a whole guest. ARM64 jobs also run in Linux guests on Apple silicon Macs. Keep an absolute `PATH` and `FABRIC_HOME` in the private mode 0600 file `~/.config/fabric-ci.env`. Give the service user's stored GitHub CLI credential access to manage repository scale sets and set the environment's variable. Keep the `fabric-ci-routing` environment free of secrets and protection rules.
 
-3. Create `~/.config/fabric-ci-jit.json` with mode 0600. Set `repository` and replace each `image` with its local Docker image ID. Omit `setId` on first provision or supply the positive ID of an existing matching set. Provision checks pinned IDs and creates missing sets in the default group. Each set must have just its own label and runner updates disabled.
+3. Create `~/.config/fabric-ci-jit.json` with mode 0600. Set `repository` and replace each `image` with its local Docker image ID. List in `avoid` the IDs of providers that must take no CI jobs, such as a Mac whose traffic leaves through an employer's VPN. Those providers keep their other work. The list is required, even when empty. Omit `setId` on first provision or supply the positive ID of an existing matching set. Provision checks pinned IDs and creates missing sets in the default group. Each set must have just its own label and runner updates disabled.
 
    ```json
    {
      "repository": "ScriptedAlchemy/fabric",
      "arm64": { "image": "sha256:ARM64_IMAGE_ID" },
-     "x64": { "image": "sha256:X64_IMAGE_ID" }
+     "x64": { "image": "sha256:X64_IMAGE_ID" },
+     "avoid": []
    }
    ```
 

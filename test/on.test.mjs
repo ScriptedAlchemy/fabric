@@ -28,17 +28,19 @@ async function directory(t) {
 }
 
 test("requirements are conjunctive, distinguish host and guest OS and refuse incompatible fallbacks", () => {
-  const ready = { platform: "darwin", architecture: "arm64", backends: [{ kind: "native-vm" }, { kind: "wasm" }] };
+  const ready = { id: "SHA256:mac", name: "mac", platform: "darwin", architecture: "arm64", backends: [{ kind: "native-vm" }, { kind: "wasm" }] };
   const match = (...terms) => matchesRequirements(requirements(terms), ready);
   assert.ok(match("arm,linux", "host=macos"));
   assert.ok(match("native", "aarch64"));
   assert.ok(!match("x64"));
   assert.ok(!match("host=linux"));
+  assert.ok(match("native,not=other"));
+  for (const name of ["mac", "SHA256:mac"]) assert.ok(!match("native", `not=other,not=${name}`));
   assert.ok(!matchesRequirements(requirements(["cuda"], true), ready));
   assert.throws(() => requirements(["cuda", "macos"], true), /Incompatible/);
   assert.ok(!matchesRequirements(requirements(["arm"]), { ...ready, backends: [{ kind: "wasm" }] }));
   assert.ok(!matchesRequirements(requirements(["arm"]), { ...ready, nativeAdmissionRefusal: "no disk" }));
-  for (const list of [[], ["arm,"], ["arm", "amd64"], ["native", "wasm"], ["arm,wasm"], ["cuda"], ["macos"], ["unknown"]]) {
+  for (const list of [[], ["arm,"], ["arm", "amd64"], ["native", "wasm"], ["arm,wasm"], ["cuda"], ["macos"], ["unknown"], ["not="]]) {
     assert.throws(() => requirements(list), /requirement|workspace/);
   }
 });

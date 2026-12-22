@@ -26,7 +26,7 @@ const (
 )
 
 func fabricArgs(p pool, dryRun bool) []string {
-	args := []string{"run", "--requires", "native", "--no-project", "--network", "direct", "--stdin",
+	args := []string{"run", "--requires", p.requires, "--no-project", "--network", "direct", "--stdin",
 		"--platform", p.platform, "--image", p.image, "--user", "0:0", "--cpus", "4", "--memory-mib", "8192",
 		"--deadline", "15m", "--timeout", "59m"}
 	if dryRun {
