@@ -17,13 +17,15 @@ test("the smoke workflow invokes package scripts that exist", () => {
 });
 
 test("closing a pull request cancels its branch's unfinished CI runs", () => {
-  const workflow = readFileSync(new URL("../.github/workflows/cancel-closed-pr.yml", import.meta.url), "utf8");
-  assert.match(workflow, /^  pull_request:\n    types: \[closed\]$/m);
-  assert.match(workflow, /^  actions: write$/m);
-  assert.match(workflow, /head\.repo\.full_name == github\.repository/);
-  assert.match(workflow, /status=\$status/);
-  assert.match(workflow, /actions\/runs\/\$id\/cancel/);
-  assert.match(workflow, /"\$id" = "\$SELF"/);
+  const read = name => readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
+  const closing = read("cancel-closed-pr"), gate = read("unkernel");
+  assert.match(closing, /^  pull_request:\n    types: \[closed\]$/m);
+  const group = workflow => workflow.match(/^concurrency:\n  group: (.+)\n(?:  #.*\n)*  cancel-in-progress: .+$/m)?.[1];
+  assert.equal(group(closing), "unkernel-${{ github.event.pull_request.number }}-checks");
+  assert.equal(group(gate), "unkernel-${{ github.event.pull_request.number || github.ref }}-${{ inputs.publish_preview && github.run_id || 'checks' }}");
+  // Its only job is skipped, so it needs neither a runner nor a permission.
+  assert.deepEqual([...closing.split("\njobs:\n")[1].matchAll(/^    if: (.+)$/gm)].map(match => match[1]), ["github.event.action != 'closed'"]);
+  assert.match(closing, /^permissions: \{\}$/m);
 });
 
 test("the smoke workflow checks stacked and retargeted pull requests without skipping validation jobs", () => {
