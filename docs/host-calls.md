@@ -34,7 +34,7 @@ The guest requests `demo.apple.build(null)`. The Mac compiles a fixed C program 
 
 ## Grant a function to one command
 
-Use [a reusable session](sdk.md#task-maps-and-reusable-sessions). The following example needs only the stock guest shell. It asks for the platform of the machine running the SDK.
+Use [a reusable session](sdk.md#reusable-sessions). The following example needs only the stock guest shell. It asks for the platform of the machine running the SDK.
 
 ```ts
 import { capability, Null, runWithHostCalls, String as Text, unary } from "@fabric/application";
