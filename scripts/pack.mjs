@@ -110,9 +110,11 @@ function requireFile(path, action) {
   if (!existsSync(path)) throw new Error(`Missing ${relative(root, path)}. ${action}`);
 }
 
-const guestAddresses = new Set([
+const portableAddresses = new Set([
   "10.0.2.0", "10.0.2.2", "10.0.2.3", "10.0.2.15",
   "100.64.0.0", "100.64.0.1", "100.100.100.100",
+  // The private ranges themselves, which a provider refuses to contact. They name no machine.
+  "10.0.0.0", "172.16.0.0", "192.168.0.0",
 ]);
 const privateAddress = /\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}\b/g;
 const checkoutIdentifier = root.replace(/[^a-zA-Z0-9_$]/g, "_");
@@ -134,7 +136,7 @@ function checkPayload(path, bytes, depth = 0, filename = path) {
   const guestDocs = path === "node_modules/unkernel/README.md";
   if (text.includes(root) || text.includes(checkoutIdentifier) || tailnet.test(text) ||
       text.matchAll(machinePath).some(([home]) => !guestDocs || home !== "/home/user") ||
-      text.matchAll(privateAddress).some(([ip]) => !guestAddresses.has(ip)) ||
+      text.matchAll(privateAddress).some(([ip]) => !portableAddresses.has(ip)) ||
       text.matchAll(uniqueLocal).some(([ip]) => isIPv6(ip))) {
     throw new Error(`Machine-specific path or network address in ${path}`);
   }

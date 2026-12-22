@@ -1,7 +1,6 @@
 import { isUtf8 } from "node:buffer";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeSync } from "node:fs";
+import { writeSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -9,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { writeOutput } from "./output.ts";
 import { parseArgs } from "node:util";
 import { decodeJsonText, jobInputPath, parseReceipt, type ProviderId } from "@fabric/contract";
+import { processStart } from "@fabric/guest/process-start";
 import { fabricHome, privateDirectory } from "@fabric/provider/provider-identity";
 import { errorMessage } from "@fabric/contract/wire";
 import { encodeJobRecord } from "./job-record.ts";
@@ -74,26 +74,7 @@ export interface Job extends JobSpec {
   resources?: { provider: string; backend?: string; cpus?: number; memoryMiB?: number; cpuMs?: number; maxRssKiB?: number; execMs?: number; processes?: number; successfulProcesses?: number }[];
 }
 
-// A PID can be reused after a crash. Keep the start identity private to live history rows.
-let ownStart: string | undefined;
-export function processStart(pid: number) {
-  if (pid === process.pid && ownStart) return ownStart;
-  try {
-    let start;
-    if (process.platform === "linux") {
-      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-      // Field 22 is in ticks since boot. The parenthesized process name can contain spaces and ')'.
-      const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-      if (ticks) start = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() + ":" + ticks;
-    } else if (process.platform === "darwin") {
-      start = execFileSync("/bin/ps", ["-p", String(pid), "-o", "lstart="],
-        { encoding: "utf8", env: { LC_ALL: "C", TZ: "UTC" }, stdio: ["ignore", "pipe", "ignore"] }).trim();
-    }
-    if (pid === process.pid) ownStart = start;
-    return start;
-  } catch { return undefined; }
-}
-
+/** A PID can be reused after a crash. Keep the start identity private to live history rows. */
 export function ownerGone(pid: number, expected?: string) {
   try { process.kill(pid, 0); }
   catch (error) { return error instanceof Error && "code" in error && error.code === "ESRCH"; }
