@@ -1,8 +1,6 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readdir } from "node:fs/promises";
-import { join } from "node:path";
 import test from "node:test";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
@@ -35,5 +33,11 @@ test("a module's functions run on a two-provider fleet", { skip, timeout: 600_00
   assert.deepEqual(steps, [0, 1, 2]);
   await assert.rejects(checks.fail("type"), { name: "TypeError", message: "not a pull" });
   await assert.rejects(checks.quit(3), error => error instanceof MachineError && error.outcome === "failed");
-  assert.deepEqual(await readdir(join(fleet.home, "staging", "call")), []);
+  // No call published anything or had a machine connect back to the submitter.
+  const jobs = JSON.parse((await fleet.run(["ps", "--json"])).stdout);
+  assert.equal(jobs.length, 6);
+  for (const { id } of jobs) {
+    const { receipt } = JSON.parse((await fleet.run(["inspect", id, "--json"])).stdout);
+    assert.deepEqual([receipt?.mounts ?? [], receipt?.inputs ?? []], [[], []]);
+  }
 });

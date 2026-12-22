@@ -1,8 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { jobInputPath } from "@fabric/contract";
 import type { JobResult, Outcome } from "@fabric/contract";
 import { fabricHome } from "@fabric/provider/provider-identity";
 import { removeTree } from "./environment-store.ts";
@@ -24,7 +22,7 @@ type FunctionNames<M> = { [K in keyof M]: M[K] extends AnyFunction ? K : never }
 export type MachineCall<M> = { [K in FunctionNames<M>]: M[K] extends (...args: infer A) => unknown ? { readonly name: K; readonly args: A } : never }[FunctionNames<M>];
 
 /** An async generator's items arrive as it yields them. Leaving the loop stops its job. Anything else arrives as a promise. */
-type Answer<R> = R extends AsyncIterable<infer Item> ? AsyncGenerator<Item, void, undefined> : Promise<Awaited<R>>;
+type Answer<R> = R extends AsyncIterable<infer Item> ? AsyncIterable<Item> : Promise<Awaited<R>>;
 
 /** The functions of a module, each running as a job of its own. */
 export type Machine<M> = {
@@ -72,26 +70,21 @@ export function machineOn(run: Run) {
         ...typeof options === "function" ? options({ name, args } as MachineCall<M>) : options, ...overrides,
       };
       // Written now, so that the caller can change its arguments while the call waits.
-      const stdin = JSON.stringify({ nonce, name, args, files: source !== false });
+      const stdin = Buffer.from(JSON.stringify({ nonce, name, args, files: source !== false }) + "\n");
       const signal = rest.signal ? AbortSignal.any([rest.signal, stop]) : stop;
       signal.throwIfAborted();
       bundle ??= build(file).catch(error => { bundle = undefined; throw error; });
       const { bytes, digest } = await bundle;
-      // Every call sends its own copy, and its machine checks the digest before any of it runs.
-      const scratch = await stagingScratch(fabricHome(), "call");
-      try {
-        const path = join(scratch, "fabric-call.mjs");
-        await writeFile(path, bytes);
-        const reader = replyReader(nonce, { output: onStdout, item });
-        const result = await run(startCommand(jobInputPath("fabric-call.mjs"), digest), {
-          ...rest, signal, stdin, source: source && resolve(directory, source), onStdout: chunk => reader.write(chunk),
-          inputs: { ...Object.fromEntries(Object.entries(inputs).map(([key, value]) => [key, resolve(directory, value)])), "fabric-call.mjs": path },
-        });
-        const reply = await reader.finish();
-        if (reply?.type === "throw") throw reply.reason;
-        if (!reply || result.outcome !== "passed") throw new MachineError(name, result);
-        return reply.value;
-      } finally { await removeTree(scratch); }
+      // Every call sends its own copy, after the call on the first line, and its machine checks the digest before any of it runs.
+      const reader = replyReader(nonce, { output: onStdout, item });
+      const result = await run(startCommand(digest), {
+        ...rest, signal, source: source && resolve(directory, source), stdin: [stdin, bytes], onStdout: chunk => reader.write(chunk),
+        inputs: Object.fromEntries(Object.entries(inputs).map(([key, value]) => [key, resolve(directory, value)])),
+      });
+      const reply = await reader.finish();
+      if (reply?.type === "throw") throw reply.reason;
+      if (!reply || result.outcome !== "passed") throw new MachineError(name, result);
+      return reply.value;
     }
 
     const functions = (overrides: MachineOptions): Machine<M> => new Proxy(Object.freeze({}), {
