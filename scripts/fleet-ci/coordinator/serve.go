@@ -444,7 +444,7 @@ type capacitySnapshot struct {
 
 // The two repository variables runner routing reads. Both hold a capacitySnapshot.
 const (
-	freeVariable  = "FABRIC_RUNNER_CAPACITY"
+	freeVariable   = "FABRIC_RUNNER_CAPACITY"
 	placesVariable = "FABRIC_RUNNER_PLACES"
 )
 

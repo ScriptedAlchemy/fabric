@@ -413,6 +413,24 @@ func TestPlacesAndReplacementsCountOnlyLiveGuests(t *testing.T) {
 	}
 }
 
+func TestAJobRunningOnADeadRunnerGetsNoReplacement(t *testing.T) {
+	p := testPool()
+	f := newFakeScaleSet(p)
+	f.capacity = 2
+	// GitHub still counts both jobs, but their guests are gone.
+	f.set.Statistics.TotalAssignedJobs, f.set.Statistics.TotalRunningJobs = 2, 2
+	s := f.scaler(p, t.TempDir())
+	scaleOK(t, s, nil)
+	if len(f.starts) != 0 {
+		t.Fatalf("started %v for jobs that already run", f.starts)
+	}
+	f.set.Statistics.TotalAssignedJobs = 3
+	scaleOK(t, s, nil)
+	if !reflect.DeepEqual(f.starts, []string{"arm64-1"}) {
+		t.Fatalf("started %v for one new job", f.starts)
+	}
+}
+
 func TestUnknownFabricCapacityOffersNoPlaces(t *testing.T) {
 	p := testPool()
 	f := newFakeScaleSet(p)

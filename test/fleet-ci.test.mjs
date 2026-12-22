@@ -364,6 +364,28 @@ test("runs that route from the same snapshot never send a pool more jobs than it
   assert.deepEqual(placesTaken([{ id: 1, jobs: [job("checks", "in_progress", x64Label), job("fleet", "queued", "ubuntu-24.04-arm")] }, { id: 3, jobs: [] }], 2), none);
 });
 
+test("runs that recheck for their smoke tests at the same moment share a pool's places", () => {
+  const now = 1_000_000;
+  const step = workflow.match(/- name: (.*)\n        id: route\n        if: .*upload/)[1];
+  for (const visible of [true, false]) {
+    const runs = Array.from({ length: 5 }, (_, i) => ({ id: 100 + i, jobs: [
+      { name: "checks", status: "in_progress", labels: ["ubuntu-26.04"] },
+      { name: "kernel", status: "in_progress", labels: [armLabel], steps: [{ name: step, status: "in_progress", conclusion: null }] }] }));
+    const sent = { [armLabel]: 0, [x64Label]: 0 };
+    for (const run of runs) {
+      const routes = chooseRunners(snapshot(now, 0, 0), { internal: true, smoke: true, places: snapshot(now, 3, 1), taken: placesTaken(runs, run.id) }, now);
+      for (const label of Object.values(routes)) if (label in sent) sent[label]++;
+      if (visible) for (const [arch, label] of Object.entries(routes)) run.jobs.push({ name: `smoke (${arch})`, status: "queued", labels: [label] });
+    }
+    assert.deepEqual(sent, { [armLabel]: 3, [x64Label]: 1 }, `visible: ${visible}`);
+  }
+  // A kernel job that has not reached the recheck, or skipped it, takes no place.
+  for (const recheck of [{ status: "pending", conclusion: null }, { status: "completed", conclusion: "skipped" }]) {
+    const jobs = [{ name: "checks", status: "in_progress", labels: [] }, { name: "kernel", status: "in_progress", labels: [], steps: [{ name: step, ...recheck }] }];
+    assert.deepEqual(placesTaken([{ id: 1, jobs }], 2), { [armLabel]: 0, [x64Label]: 0 });
+  }
+});
+
 test("the router counts waiting jobs at GitHub, retries a failed read and otherwise uses free slots only", async t => {
   const dir = mkdtempSync(join(tmpdir(), "fabric-routing-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

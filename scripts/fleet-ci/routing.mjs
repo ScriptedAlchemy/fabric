@@ -20,6 +20,7 @@ function counts(snapshot, now) {
 
 // The most jobs one run sends to one pool before its kernel job routes the smoke tests.
 const runShare = 4;
+const smokeStep = "Recheck Fabric capacity before smoke tests";
 
 /**
  * The places other runs have already used in each pool. Runs that route at the same moment read the same
@@ -28,9 +29,13 @@ const runShare = 4;
 export function placesTaken(runs, self) {
   const taken = { [armLabel]: 0, [x64Label]: 0 };
   for (const { id, jobs } of runs) {
-    const routing = id < self && !jobs.some(job => job.name === "checks");
+    const earlier = id < self, listed = name => jobs.some(job => job.name.startsWith(name));
+    const rechecking = jobs.some(job => job.name === "kernel" && job.steps?.some(step =>
+      step.name === smokeStep && ["in_progress", "completed"].includes(step.status) && step.conclusion !== "skipped"));
+    // A recheck sends at most one smoke test to each pool.
+    const unlisted = !earlier ? 0 : !listed("checks") ? runShare : rechecking && !listed("smoke") ? 1 : 0;
     for (const label of Object.keys(taken)) {
-      taken[label] += routing ? runShare : jobs.filter(job => job.status === "queued" && job.labels.includes(label)).length;
+      taken[label] += unlisted + jobs.filter(job => job.status === "queued" && job.labels.includes(label)).length;
     }
   }
   return taken;
