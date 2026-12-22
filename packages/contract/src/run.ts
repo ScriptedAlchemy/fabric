@@ -71,7 +71,10 @@ export interface JobOptions {
   readonly network?: GuestNetwork;
   /** Files the job reads at /fabric/inputs/NAME and cannot change. Its setup does not see them. */
   readonly inputs?: Readonly<Record<string, string>>;
-  /** Files, relative to the source, to bring back after the command exited 0. A missing one fails the job. */
+  /**
+   * Files, relative to the source, to bring back. Those that exist come back after every ending in which the machine is
+   * still there, so a failed test run returns its report. A command that exited 0 without one of them has failed.
+   */
   readonly outputs?: readonly string[];
   /** How long the command may run, such as 30m. */
   readonly timeout?: string;
@@ -101,5 +104,6 @@ export interface JobResult {
   readonly stderr: Uint8Array;
   /** Whether the collected output was cut. The sinks get all of it. */
   readonly clipped: { readonly stdout: boolean; readonly stderr: boolean };
-  readonly outputs?: { readonly directory: string; readonly files: readonly string[] };
+  /** Where the outputs are on the submitter, and which of them the job did not make. */
+  readonly outputs?: { readonly directory: string; readonly files: readonly string[]; readonly missing: readonly string[] };
 }

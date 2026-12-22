@@ -416,7 +416,7 @@ A service inherits its groups from `systemd --user`, which started at your first
 
 For a full preview, check the [host requirements](setup.md#enable-native-project-images). The platform package supplies the image.
 
-In a source checkout, `npm run build` builds and signs the Virtualization.framework helper on Apple Silicon. Build the image for the host architecture with Docker. Use `arm64` on Apple Silicon and Linux ARM64, or substitute `x86_64` on Linux x86-64.
+In a source checkout, `npm run build` builds and signs the Virtualization.framework helper on Apple Silicon. Build the image for the host architecture with Docker, or on Linux with `buildah`, `crun` and `netavark`, which need no daemon or root. Use `arm64` on Apple Silicon and Linux ARM64, or substitute `x86_64` on Linux x86-64.
 
 ```sh
 scripts/build-native-vm-image.sh arm64
