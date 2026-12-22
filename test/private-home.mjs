@@ -10,6 +10,8 @@ import { join } from "node:path";
 if (!process.env.FABRIC_TEST_HOME || process.env.FABRIC_HOME !== process.env.FABRIC_TEST_HOME) {
   const home = mkdtempSync(join(tmpdir(), "fabric-test-home-"));
   process.env.FABRIC_HOME = process.env.FABRIC_TEST_HOME = home;
+  // What providers keep for the whole machine stays out of the caller's cache too.
+  process.env.FABRIC_MACHINE_DIR = join(home, "machine");
   process.on("exit", () => rmSync(home, { recursive: true, force: true }));
 }
 

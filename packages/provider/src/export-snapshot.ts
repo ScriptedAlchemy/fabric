@@ -75,13 +75,17 @@ async function tryLease(directory: string) {
   }
 }
 
-async function removeSnapshot(directory: string) {
-  const tree = join(directory, "tree");
+/** Remove a tree whose directories may deny their owner access. */
+export async function removeTree(tree: string) {
   try { await rm(tree, { recursive: true, force: true }); }
   catch {
     await permitRemoval(tree);
     await rm(tree, { recursive: true, force: true });
   }
+}
+
+async function removeSnapshot(directory: string) {
+  await removeTree(join(directory, "tree"));
   await rm(directory, { recursive: true, force: true });
 }
 
