@@ -1,6 +1,6 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -188,6 +188,33 @@ test("submit reports a run that closes its channel before it registers a job", a
   assert.equal(result.status, 1);
   assert.equal(result.stdout, "");
   assert.match(result.stderr, /exited \(1\) before it registered a job/);
+});
+
+test("submit names a job that starts unrecorded and says how it ended when no record was made", async t => {
+  const state = await home(t);
+  using holder = new DatabaseSync(join(state, "jobs.sqlite"));
+  holder.exec("BEGIN EXCLUSIVE");
+  const args = ["submit", "--on", "no-such-provider", "--no-project", "--", "true"];
+  const { child, result } = fabric(state, args);
+  const [first] = await once(child.stderr, "data");
+  const id = /^fabric: job ([0-9a-f-]{36}) is starting\. The job history is busy/.exec(first)?.[1];
+  assert.match(id, jobId);
+  // A signal to the run itself ends its wait for the history.
+  process.kill(Number(execFileSync("pgrep", ["-P", String(child.pid)], { encoding: "utf8" })), "SIGTERM");
+  const { status, stdout, stderr } = await result;
+  assert.equal(status, 0, stderr);
+  assert.equal(stdout, id + "\n");
+  assert.match(stderr, new RegExp(`job ${id} ended (refused|cancelled)\\..*The history has no record of it`));
+  holder.exec("ROLLBACK");
+
+  holder.exec("BEGIN EXCLUSIVE");
+  const recorded = fabric(state, args);
+  await once(recorded.child.stderr, "data");
+  holder.exec("ROLLBACK");
+  const later = await recorded.result;
+  assert.equal(later.status, 0, later.stderr);
+  assert.doesNotMatch(later.stderr, /no record/);
+  assert.deepEqual((await jobs(state)).map(job => job.id), [later.stdout.trim()]);
 });
 
 const tracker = `

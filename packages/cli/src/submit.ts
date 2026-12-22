@@ -5,7 +5,7 @@ import { fabricHome } from "@fabric/provider/provider-identity";
 import { mainModule } from "./build-dir.ts";
 import { entryPath, readRecord, registry } from "./environment-store.ts";
 import { submitTokenVariable } from "./jobs.ts";
-import type { SubmitRegistration } from "./jobs.ts";
+import type { SubmitReport } from "./jobs.ts";
 import { parseRunArgs } from "./run.ts";
 import { UsageError } from "./usage.ts";
 
@@ -35,13 +35,12 @@ async function childArguments(args: string[]) {
   return ["run", ...args];
 }
 
-function registration(message: unknown, token: string): message is SubmitRegistration {
-  if (typeof message !== "object" || message === null) return false;
-  const { type, token: received, id } = message as Record<string, unknown>;
-  return type === "fabric-submit-registered" && received === token && typeof id === "string" && /^[0-9a-f-]{36}$/.test(id);
+function submitReport(message: unknown, token: string) {
+  const report = message as { token?: string } & (SubmitReport | { type?: undefined; problem: string }) | null;
+  return report?.token === token ? report : undefined;
 }
 
-/** Start a tracked job in a detached fabric process and print its ID once history holds it. */
+/** Start a tracked job in a detached fabric process and print its ID once history holds it or the job has ended. */
 export async function submitCommand(args: string[], signal: AbortSignal): Promise<number> {
   const command = await childArguments(args);
   signal.throwIfAborted();
@@ -55,29 +54,40 @@ export async function submitCommand(args: string[], signal: AbortSignal): Promis
     child.once("error", error => resolve(`failed (${error.message})`));
   });
   let failure: string | undefined;
-  const registered = new Promise<string>((resolve, reject) => {
+  let started: string | undefined;
+  const reported = new Promise<Exclude<SubmitReport, { type: "fabric-submit-delayed" }>>((resolve, reject) => {
     child.on("message", message => {
-      if (registration(message, token)) resolve(message.id);
-      else if (message && typeof message === "object" && "token" in message && message.token === token &&
-        "problem" in message && typeof message.problem === "string") failure = message.problem;
+      const report = submitReport(message, token);
+      if (!report) return;
+      if (!report.type) failure = report.problem;
+      else if (report.type === "fabric-submit-delayed") {
+        started = report.id;
+        console.error(`fabric: job ${started} is starting. The job history is busy, so fabric ps does not list it yet.`);
+      } else resolve(report);
     });
-    // The channel closes after the child's last message has arrived, so a closed channel means no registration came.
+    // The channel closes after the child's last message has arrived, so a closed channel means no report came.
     child.once("disconnect", reject);
     child.once("error", reject);
   });
   const abort = addAbortListener(signal, () => child.kill("SIGTERM"));
-  let id: string;
+  let report;
   try {
-    id = await registered;
+    report = await reported;
   } catch {
     const reason = await exited;
     if (failure && child.exitCode === 2) throw new UsageError(failure);
+    if (started) throw new Error(`The submitted run ${reason} before the history recorded job ${started}. Check for side effects before submitting again.`);
     throw new Error(`The submitted run ${reason} before it registered a job. ${failure ?? "Check fabric ps before submitting again."}`);
   } finally {
     abort[Symbol.dispose]();
   }
   if (child.connected) child.disconnect();
   child.unref();
-  console.log(id);
+  console.log(report.id);
+  if (report.type === "fabric-submit-unrecorded") {
+    console.error(`fabric: job ${report.id} ${report.outcome}. The history has no record of it, so fabric ps, wait and logs do not know it.`);
+  }
+  // An interrupted submission has cancelled its job.
+  signal.throwIfAborted();
   return 0;
 }
