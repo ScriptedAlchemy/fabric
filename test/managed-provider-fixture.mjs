@@ -69,10 +69,10 @@ export function startProvider(args, env) {
     for (;;) {
       const match = /^Fabric \S+ provider (\S+) (SHA256:[a-f0-9]{64}) at (https:\/\/\S+)/m.exec(stdout);
       if (match) return { name: match[1], id: match[2], url: match[3] };
-      if (child.exitCode !== null) break;
+      if (child.exitCode !== null || child.signalCode !== null) break;
       await delay(50);
     }
-    throw new Error(`provider did not start\n${stderr}\n${stdout}`);
+    throw new Error(`provider did not start, exit ${child.exitCode ?? child.signalCode}\n${stderr}\n${stdout}`);
   })();
   return { ready, async stop() {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
@@ -106,6 +106,14 @@ export async function managedProviderFixture(t) {
   const seedEnv = { ...env, FABRIC_HOME: seedHome };
   const running = [];
   t.after(async () => {
+    if (t.signal.aborted) {
+      // The test timed out. Say what the service, the update helper and their processes were doing.
+      for (const file of [join(state, "provider.log"), join(state, "helper.log"), join(state, "calls.log"), join(memberHome, "update.json"), layout.recordPath]) {
+        console.error(`--- ${file}\n${await readFile(file, "utf8").catch(error => error.message)}`);
+      }
+      console.error(spawnSync("ps", ["-ww", "-eo", "pid,ppid,stat,etime,wchan:24,args"], { encoding: "utf8" }).stdout
+        .split("\n").filter(line => line.includes(root)).join("\n"));
+    }
     spawnSync(process.execPath, [manager, "stop"], { env });
     for (const provider of running.reverse()) await provider.stop();
     await rm(root, { recursive: true, force: true });
