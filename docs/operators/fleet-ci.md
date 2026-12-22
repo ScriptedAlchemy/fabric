@@ -1,6 +1,6 @@
 # Run Linux CI in Fabric guests
 
-The Fabric CI coordinator starts a native guest when GitHub assigns work to a repository runner scale set. It runs one single-use runner per guest and starts zero guests for an empty queue. The ARM64 scale set has four slots and the x64 scale set has two. Each guest requests four vCPUs, 8 GiB, direct networking, a 15-minute admission deadline, and a 59-minute runtime.
+The Fabric CI coordinator starts a native guest when GitHub assigns work to a repository runner scale set. It runs one single-use runner per guest and starts zero guests for an empty queue. The ARM64 scale set has eight slots and the x64 scale set has six, set in [`slots.json`](../../scripts/fleet-ci/coordinator/slots.json). A slot opens only when a provider has room for the whole guest. Each guest requests four vCPUs, 8 GiB, direct networking, a 15-minute admission deadline, and a 59-minute runtime.
 
 Run `fabric ci doctor .github/workflows/ci.yml --job benchmark-harness` before changing a job. It reads local YAML and flags long or dynamic timeouts, Docker actions and services, write permissions, Tailscale enrollment and artifact transfers between jobs. Exit 1 means review the findings. Exit 2 means the input needs fixing. It cannot inspect shell commands, follow composite actions, authorize a workflow or check live capacity.
 
@@ -29,14 +29,16 @@ The [Wasm kernel key](../../scripts/fleet-ci/kernel-inputs.mjs) covers the vendo
 
 Main pushes and dispatches can use either architecture for the fleet job. The other jobs keep their hosted routes, including image builds and preview signing. Test KVM, RDMA and two-machine paths on capable hardware separately.
 
-The coordinator publishes the two free counts and the time of the oldest positive capacity measurement in milliseconds to `FABRIC_RUNNER_CAPACITY` in the `fabric-ci-routing` environment. It refreshes once a minute and withdraws capacity when the coordinator stops or a pool loses health. Missing, invalid, future, and three-minute-old snapshots select hosted runners. Routing happens before GitHub queues the job. If capacity disappears after selection, check its GitHub and Fabric state before cancelling and starting a fresh workflow run. [Routing code](../../scripts/fleet-ci/routing.mjs)
+The coordinator publishes the two free counts and the time of the oldest positive capacity measurement in milliseconds to `FABRIC_RUNNER_CAPACITY` in the `fabric-ci-routing` environment. It refreshes once a minute and withdraws capacity when the coordinator stops or a pool loses health. It retries a failed update once after five seconds and logs the GitHub CLI error. Missing, invalid, future, and three-minute-old snapshots select hosted runners. When a pool has no free slot, a job may still queue for it behind the CI jobs running there, at most one for each. The coordinator publishes the open places to `FABRIC_RUNNER_QUEUE` in the same format, and the same freshness rules apply. Slots taken by other work on the fleet add no places, because that work can run for hours. Routing happens before GitHub queues the job, and a job sent to a hosted runner cannot move later. If capacity disappears after selection, check its GitHub and Fabric state before cancelling and starting a fresh workflow run. [Routing code](../../scripts/fleet-ci/routing.mjs)
 
 ## Prepare the submitter
 
 1. Build the runner image for each native architecture from a trusted checkout. Record each image's ID and architecture on the submitting machine. If needed, transfer the images with `docker save` and `docker load`. [Runner image](../../scripts/fleet-ci/Dockerfile)
 
+   The image holds the Alpine guest that the locked `unkernel` package would download, in `UNKERNEL_CACHE_DIR`. The build fails if `package-lock.json` locks another version. After such an update, change `UNKERNEL_VERSION` and both digests in the recipe, then rebuild and repin both images. Hosted runners keep the same files in an Actions cache.
+
    ```sh
-   docker build -t fabric-ci:arm64 scripts/fleet-ci
+   docker build --build-context repository=. -t fabric-ci:arm64 scripts/fleet-ci
    docker image inspect --format '{{.Id}} {{.Architecture}}' fabric-ci:arm64
    ```
 
@@ -81,9 +83,9 @@ Install Xcode, and Node.js 26, the GitHub CLI and `zstd` with Homebrew. Sign in 
 node scripts/fleet-ci/mac-runner.mjs install
 ```
 
-This verifies the pinned Actions runner, copies it with the service files to `~/.local/share/fabric-ci-mac`, and starts the `com.fabric.ci-mac` LaunchAgent. Run it again to update the service. The agent registers one single-use runner at a time and deletes its directory, `/Users/Shared/fabric-ci-mac/job`, after each job. While GitHub reports that runner online, the repository variable `FABRIC_MAC_RUNNER` holds its label. The agent deletes the variable when it stops or loses the runner, and new runs then use hosted runners. If the Mac loses power or its network, delete the variable yourself. Several pull requests can queue for the one runner.
+This verifies the pinned Actions runner, copies it with the service files to `~/.local/share/fabric-ci-mac`, and starts the `com.fabric.ci-mac` LaunchAgent. Before it touches a running service, the install starts one trial runner with the new files under a label no workflow uses. If that runner does not reach "Listening for Jobs" within a minute, the install fails and the old service keeps running. Run it again to update the service, when no job is running, because it restarts all three runners. `mac-runner.mjs check` runs only the trial. The agent keeps three single-use runners registered, so three jobs can run at once. Each has its own directory under `/Users/Shared/fabric-ci-mac`, which the agent deletes after the job. While GitHub reports any of them online, the repository variable `FABRIC_MAC_RUNNER` holds its label. The agent deletes the variable when it stops or loses them all, and new runs then use hosted runners. If the Mac loses power or its network, delete the variable yourself. Further jobs queue for the next free runner.
 
-The [job hook](../../scripts/fleet-ci/hook.mjs) accepts only the `route` and `mac-helper` jobs of a same-repository pull request. A [sandbox profile](../../scripts/fleet-ci/mac-runner.sb) limits writes to the job directory. It blocks the owner's home directory, other volumes, the keychain, local services and signals to other processes. The job runs as the same macOS user and can reach the local network, so this boundary is weaker than a guest's. Give branch write access only to people you would let run code on that Mac.
+The [job hook](../../scripts/fleet-ci/hook.mjs) accepts only the `route` and `mac-helper` jobs of a same-repository pull request. A [sandbox profile](../../scripts/fleet-ci/mac-runner.sb) limits writes to the job directory. It blocks the owner's home directory, other volumes, the keychain, local services and other processes, including the other jobs: a job cannot read their files, arguments or environment, or signal them. The job runs as the same macOS user and can reach the local network, so this boundary is weaker than a guest's. Give branch write access only to people you would let run code on that Mac.
 
 ```sh
 tail -f ~/Library/Logs/fabric-ci-mac.log
@@ -103,9 +105,9 @@ systemctl --user list-units 'fabric-jit@*.service'
 
 Use `fabric inspect JOB_ID` to check the guest outcome and GitHub Actions to check the workflow outcome. Before cutover, verify overlapping jobs on the same label, distinct Fabric job IDs, both architectures, coordinator restart with active jobs, and a return to zero active worker units.
 
-To stop new Fabric routing, stop `fabric-jit-coordinator.service`. The worker units continue running. Confirm `FABRIC_RUNNER_CAPACITY` contains two zeros in GitHub or remove the variable if the final publish failed. Start a fresh workflow run to use hosted capacity. Inspect queued and active jobs in GitHub before cancelling or starting a replacement. During migration, keep the previous service definitions, registrations, labels and workflow revision until the new scale sets pass the rollout check. Drain jobs assigned to `fabric-fleet`, `fabric-linux`, `fabric-linux-arm64` or `fabric-linux-x64` in this repository before disabling their services and the old availability timer. If you revert the workflow, restore the matching publisher and confirm its `FABRIC_IDLE_RUNNERS` snapshot before resuming routing.
+To stop new Fabric routing, stop `fabric-jit-coordinator.service`. The worker units continue running. Confirm `FABRIC_RUNNER_CAPACITY` and `FABRIC_RUNNER_QUEUE` each contain two zeros in GitHub or remove the variables if the final publish failed. Start a fresh workflow run to use hosted capacity. Inspect queued and active jobs in GitHub before cancelling or starting a replacement. During migration, keep the previous service definitions, registrations, labels and workflow revision until the new scale sets pass the rollout check. Drain jobs assigned to `fabric-fleet`, `fabric-linux`, `fabric-linux-arm64` or `fabric-linux-x64` in this repository before disabling their services and the old availability timer. If you revert the workflow, restore the matching publisher and confirm its `FABRIC_IDLE_RUNNERS` snapshot before resuming routing.
 
-Keep `~/.local/share/fabric-ci/jit-state` private and preserve its slot markers across restarts. A kernel or CLI exit can leave a remote guest running. When the worker disappears, the coordinator charges its slot until Fabric confirms settlement or 74 minutes have passed since the coordinator observed the inactive worker. Restarting the coordinator restarts that observation window. Once GitHub reports zero assigned jobs for the scale set, the coordinator can start later jobs in other free slots during the hold. After a reconnect, it waits for a fresh zero count before treating the held slot this way.
+Keep `~/.local/share/fabric-ci/jit-state` private and preserve its slot markers across restarts. A kernel or CLI exit can leave a remote guest running. When the worker disappears, the coordinator charges its slot until Fabric confirms settlement or 74 minutes have passed since the coordinator observed the inactive worker. It frees the slot two minutes after Fabric records the job as lost, for example when its provider restarted, because no guest outlives its provider or a closed session. Restarting the coordinator restarts that observation window. Once GitHub reports zero assigned jobs for the scale set, the coordinator can start later jobs in other free slots during the hold. After a reconnect, it waits for a fresh zero count before treating the held slot this way.
 
 The coordinator leaves a possibly used registration to GitHub. It removes a leftover registration after a confirmed guest exit or failed setup only when its name, scale set, and known ID still match. Leave active worker units running while changing the coordinator binary or restarting its service.
 
@@ -125,7 +127,7 @@ This pilot uses dedicated registrations on the trusted submitter. A job with `ru
 
    ```sh
    policy='ScriptedAlchemy/tracedecay/.github/workflows/fabric-pilot.yml@refs/heads/master#benchmark-harness'
-   docker build --build-arg RUNNER_POLICY="$policy" -t "tracedecay-ci:$arch" scripts/fleet-ci
+   docker build --build-context repository=. --build-arg RUNNER_POLICY="$policy" -t "tracedecay-ci:$arch" scripts/fleet-ci
    docker image inspect --format '{{.Id}} {{.Architecture}}' "tracedecay-ci:$arch"
    ```
 

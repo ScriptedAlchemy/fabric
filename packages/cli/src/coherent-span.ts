@@ -5,7 +5,7 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Writable } from "node:stream";
 import { spanFrameParts } from "@fabric/contract/span";
-import { decodeJsonText, parseProviderId } from "@fabric/contract";
+import { decodeJsonText, guestArchitecture, parseProviderId } from "@fabric/contract";
 import { field } from "@fabric/contract/wire";
 import { startSpan, type SpanReport, type SpanSubmit } from "@fabric/client/span";
 import { runOnSpan, type SpanRunOptions } from "@fabric/client/span-run";
@@ -116,10 +116,12 @@ const submitTo = ([command, ...args]: [string, ...string[]], agent: Uint8Array):
 };
 
 /** Open one Linux guest whose processes, threads and memory span the operator's coherent hosts. */
-export async function openCoherentSpan(options: OpenSpanOptions, agent: Uint8Array): Promise<OpenSpan> {
+export async function openCoherentSpan(options: OpenSpanOptions, loadAgent: NonNullable<OpenSpanOptions["agent"]>): Promise<OpenSpan> {
   refuseOptions(options);
   const home = options.home ?? fabricHome();
   const launcher = await launcherCommand(home);
+  // The backend runs only on ARM64 hosts.
+  const agent = await loadAgent(guestArchitecture("arm64"));
   // The guest is one member of no single provider, so its identity names the backend.
   const id = parseProviderId(`SHA256:${hash("sha256", "fabric-coherent-memory")}`);
   if (!id.ok) throw new Error(id.error.message);

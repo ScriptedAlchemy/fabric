@@ -24,7 +24,7 @@ const (
 	ReasonNotRunnable  Reason = "not-runnable" // missing, not executable, neither ELF nor #!, or outside the stub's root
 	ReasonExecAt       Reason = "execveat"     // an execveat with flags or relative to a descriptor
 	ReasonNproc        Reason = "nproc"        // the caller is past RLIMIT_NPROC, so its exec fails before the open
-	ReasonNamespace    Reason = "namespace"    // the caller is in another network namespace, where the stub cannot reach us
+	ReasonNamespace    Reason = "namespace"    // the caller, or a child it forks, is in a namespace of its own that no other member has
 	ReasonNotText      Reason = "not-utf8"     // path, argv, env or cwd that JSON cannot carry
 	ReasonWireLimit    Reason = "wire-limit"   // the complete exec exceeds the frame's byte or JSON node limit
 	ReasonUnreadable   Reason = "unreadable"   // the caller's memory could not be read or written
@@ -104,6 +104,7 @@ type ExecFacts struct {
 	StdinTTY             bool
 	InheritsDescriptor   bool
 	StdioPipe            bool // fd 1 or 2 is a pipe or socket other than the root command's own
+	SocketStdio          bool // the parent gave this subprocess its own relayable socketpair
 	Preference           Preference
 	Pin                  Pin
 	CPUs                 int  // vCPUs the origin member offers
@@ -236,7 +237,7 @@ func refusal(target, file string, reason Reason, self string, peers []string) st
 		ReasonShortPath:    "its path is too short to hand over; name it by its full path",
 		ReasonExecAt:       "execveat with flags or a directory descriptor cannot be carried",
 		ReasonNproc:        "its caller is past its process limit",
-		ReasonNamespace:    "its caller is in another network namespace",
+		ReasonNamespace:    "its caller is in a Linux namespace, such as a mount or PID namespace, that the member does not have",
 		ReasonNotRunnable:  "it is not an ELF program or #! script this member can hand over",
 		ReasonNotText:      "its path, arguments, environment or directory are not UTF-8",
 		ReasonWireLimit:    "its arguments and environment exceed one Span frame",

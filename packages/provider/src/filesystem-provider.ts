@@ -21,7 +21,8 @@ import type { ExportFileTables, OpenFileLocks } from "./file-locks.ts";
 export interface FilesystemAccess {
   readonly scope: string;
   readonly mode: "ro" | "rw";
-  readonly check?: () => void;
+  /** Throws when access has ended. Returns a promise while access waits for a fresh membership view. */
+  readonly check?: () => Promise<void> | undefined;
   readonly nextHandle?: () => number;
   readonly native?: NativeHandles;
 }
@@ -432,10 +433,10 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
     fsync({ file }) { return file.fsync(); },
   };
 
-  function checkAccess(permission: FilesystemAccess | undefined, op: string) {
+  async function checkAccess(permission: FilesystemAccess | undefined, op: string) {
+    await permission?.check?.();
     if (stopping) throw new RequestError("ESHUTDOWN", "The filesystem provider is shutting down", 503);
     if (!permission) return;
-    permission.check?.();
     if (permission.mode === "ro" && !readOnlyOperations.has(op)) throw new RequestError("EROFS", "Mount grant is read-only", 403);
   }
 
@@ -472,12 +473,12 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
   async function dispatch(body: unknown, permission: FilesystemAccess | undefined) {
     const { op, args } = object(body);
     if (typeof op !== "string" || !Array.isArray(args)) throw new RequestError("EINVAL", "Expected a filesystem operation and arguments");
-    checkAccess(permission, op);
+    await checkAccess(permission, op);
     if ((op === "open" || op === "create") && (args.length === 2 || (op === "create" && args.length === 3))) {
       return withNamespace(async () => {
         await checkRoot();
         const path = await checkPath(args[0], { child: true });
-        checkAccess(permission, op);
+        await checkAccess(permission, op);
         const append = op === "create" && args[2] !== undefined && flag(object(args[2]).append);
         if (permission?.native) {
           if (op !== "create") throw new RequestError("EINVAL", "Open requires the native path operation");
@@ -487,7 +488,7 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
           try {
             const descriptor = await open(resolve(directory, `.${path}`), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | (append ? O_APPEND : 0), mode(args[1]));
             try {
-              checkAccess(permission, op);
+              await checkAccess(permission, op);
               const handle = permission.native.register(descriptor.fd, true);
               registered = true;
               return { handle: String(handle), writable: true };
@@ -511,7 +512,7 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
     if (pathOp && args.length === pathOp.length) {
       return withNamespace(async () => {
         await checkRoot();
-        checkAccess(permission, op);
+        await checkAccess(permission, op);
         return pathOp(...args);
       }, exclusive.has(op));
     }
@@ -533,12 +534,12 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
       if (!entry || entry.closing) throw new RequestError("EBADF", "Unknown or expired file handle");
       entry.lastUsed = Date.now();
       const run = op === "read"
-        ? enqueueRead(entry.queue, () => {
-            checkAccess(permission, op);
+        ? enqueueRead(entry.queue, async () => {
+            await checkAccess(permission, op);
             return fileOp(entry, ...rest);
           })
-        : enqueueExclusive(entry.queue, () => {
-        checkAccess(permission, op);
+        : enqueueExclusive(entry.queue, async () => {
+        await checkAccess(permission, op);
         return fileOp(entry, ...rest);
       });
       return run;

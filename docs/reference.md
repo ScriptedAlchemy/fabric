@@ -700,5 +700,7 @@ See [Span placement](span.md#where-a-process-runs) for the current policy.
 The [experiment archive](https://github.com/ScriptedAlchemy/fabric/blob/1fb98237c7a5ff7601516481b2457f6775720924/demos/cluster/BENCHMARKS.md#historical-last-shared-guest-trials)
 includes the earlier shared-guest, paging and scheduling measurements.
 
-The standalone [coherent KVM worker](../native/coherent/README.md) boots one
-Linux kernel across two preprovisioned ARM64 hosts. `fabric.session({ memory: "coherent" })` opens it from the SDK.
+The experimental [coherent KVM worker](../native/coherent/README.md) boots one
+Linux kernel across two preprovisioned ARM64 hosts. Only
+`fabric.session({ memory: "coherent" })` opens it. Span remains the way to
+spread work across the fleet.

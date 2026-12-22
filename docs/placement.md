@@ -92,6 +92,8 @@ CPU pressure includes other applications. The provider samples roughly once per 
 
 Fleet project jobs from one Fabric home take turns. When several projects wait for the same provider, the eligible project that provider served least recently goes first. A refused attempt rejoins the queue after its cooldown. Jobs from another submitting home compete for capacity without this order.
 
+Starting an environment waits while every suitable provider is full or paused, for up to 60 seconds, or 15 minutes with an image. If none frees up, the error names each provider and its reason. An environment that no ready provider can ever run is refused at once.
+
 A provider in `fabric quiet` finishes its running jobs and declines new ones. Automatic placement skips it. A live plan still reports permanent incompatibilities it can determine from the quiet provider’s advertised limits and backends. An update can keep the provider paused after `fabric quiet off`.
 
 ## Run macOS tools or CUDA on a host

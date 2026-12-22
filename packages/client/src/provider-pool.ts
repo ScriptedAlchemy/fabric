@@ -21,6 +21,7 @@ import type { ProviderRegistry } from "./discovery-registry.ts";
 import { stageGuestRoot } from "./guest-root-upload.ts";
 import type { RdmaRootSource } from "./guest-root-upload.ts";
 import type { RootRdmaOffer } from "@fabric/contract";
+import { spanWirePath } from "@fabric/contract/span";
 import { PeerJobClient } from "./peer-jobs.ts";
 import { encodePeerJobStart, peerBulkBytes } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
@@ -575,6 +576,12 @@ export class EnrolledProviderPool {
         outcome = yield* submit();
       }
       if (outcome.status === "refused") {
+        const why = outcome.reason.kind === "no-fit" ? outcome.reason.providers.map(entry => entry.why).join("; ") : outcome.reason.kind;
+        // Waiting cannot change the provider's build.
+        if (span && why.startsWith(spanWirePath)) {
+          return finish({ status: "refused", reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready",
+            why: "This provider's Fabric version relays Span streams in another format. Run the same version on every member and this client." }] } });
+        }
         // Another Span may have won one provider while we hold another. Fail startup and
         // let the hub cancel its peers instead of requeuing this member in isolation.
         if (maxSpanResources && span && span.jobs.length > 1) {
@@ -583,7 +590,6 @@ export class EnrolledProviderPool {
             ...provider, why: `${provider.why} (after ${resizes} resized admission ${resizes === 1 ? "attempt" : "attempts"})`,
           })) } });
         }
-        const why = outcome.reason.kind === "no-fit" ? outcome.reason.providers.map(entry => entry.why).join("; ") : outcome.reason.kind;
         return retry("refused", why);
       }
       if (outcome.status === "done" || outcome.status === "killed") {

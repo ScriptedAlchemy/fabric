@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { parseSpanControl, SpanFrameReader, spanDataBytes, spanFrameParts, spanWindowBytes } from "@fabric/contract/span";
+import { parseSpanControl, SpanFrameReader, spanDataBytes, spanFrameParts, spanWindowBytes, spanWire } from "@fabric/contract/span";
 import type { SpanFrame, SpanHello, SpanJob, SpanSpawn, SpanStatus } from "@fabric/contract/span";
 import { parseJobId } from "@fabric/contract";
 import type { GuestReceipt, ProviderId } from "@fabric/contract";
@@ -660,7 +660,7 @@ export function startSpan(options: SpanOptions): Span {
       const submittedAt = now();
       const binary = agent(member.provider);
       const result = await submit(member.provider, {
-        signal, agent: binary, span: { jobs: roster, agentBytes: binary.byteLength },
+        signal, agent: binary, span: { jobs: roster, agentBytes: binary.byteLength, ...(roster.length > 1 && { wire: spanWire }) },
         stagingRoot() { delete member.prepared; member.rootStagingMs ??= now() - submittedAt; },
         prepared() { member.prepared = true; },
         admitted() { member.admissionMs = now() - submittedAt; },

@@ -51,7 +51,7 @@ A host can run this job when `fabric doctor` prints a line such as `native-vm (n
 
 ## Import a pinned application into a Span session
 
-Use `createFabric` from `@fabric/cli/sdk` with the contract and release pin supplied by your publisher. The native Span path currently uses Linux ARM64 guests. The image must have Node.js 24.20 or newer on its `PATH`. This example uses a local sealed release directory containing `artifact-manifest.json`, `mf-manifest.json`, and the files named by the seal.
+Use `createFabric` from `@fabric/cli/sdk` with the contract and release pin supplied by your publisher. Native Span guests run `linux/arm64` or `linux/amd64`. The image must have Node.js 24.20 or newer on its `PATH`. This example uses a local sealed release directory containing `artifact-manifest.json`, `mf-manifest.json`, and the files named by the seal.
 
 ```ts
 import { createFabric } from "@fabric/cli/sdk";
@@ -74,7 +74,11 @@ Each pin has a publisher ID and the SHA-256 digest of its artifact manifest, in 
 
 `resources: "available"` uses the same per-provider native guest admission as `fabric span --max-resources`. For a prepared filesystem, pass `root: "/path/to/root.tar"` and `platform: "linux/arm64"` in place of `image`. Use `providers` to require specific members and `origin` to choose where the resident Node host starts. Without either, the host starts on the submitting machine’s own provider when it is a member, because that provider exports the session workspace. Otherwise it starts on the first member by name. The session creates an empty writable directory shared by its members. The guest path is available as `span.workspace` and as `resources.workspace` in the capability's `open()` context. The directory is the default working directory for commands in an available-resources session. The session removes it after the members stop. A new session gets a fresh directory. Use an explicit mount for files you need to retain.
 
-An available-resources session gives each member its own Linux guest and places processes between them at `exec`. Guests [do not share memory](../span.md#what-span-does-not-do). To require one computer, open the session with `memory: "coherent"`:
+Pass `platform: "linux/amd64"` for checks that must run on x86-64, such as a build that ships an x86-64 binary. Fabric picks the eligible x86-64 providers, so the caller names no machine. The guests run natively and Fabric never emulates the other architecture. If no ready provider can run the platform, the session is refused. All members of a session run one instruction set, so a session cannot combine ARM64 and x86-64 machines. The resident application sees `process.arch` as `x64`. An available-resources member on x86-64 gets at most 64 vCPUs, the most its guest kernel brings online.
+
+An available-resources session gives each member its own Linux guest and places processes between them at `exec`. Guests [do not share memory](../span.md#what-span-does-not-do). Use this for ordinary work.
+
+`memory: "coherent"` is experimental. It opens one Linux guest across two hosts, for a single process that needs more memory than one machine has. Sharing data between the hosts is slow, and a guest on an earlier setup often hung at startup for a reason nobody has found. Fabric never chooses it for you:
 
 ```js
 await using span = await fabric.session({ memory: "coherent" });
@@ -108,8 +112,19 @@ A native guest on the busy Mac Studio reproduced that rate with `dd` when each e
 | None | 7.58 MiB/s | 178 MiB/s |
 | 5 ms | 0.60 MiB/s | 9.33 MiB/s |
 
-This is a simulated delay on one machine. It does not measure a complete fetch or checkout, or a second host.
+The delay in that table is simulated on one machine.
 
+Small writes are only part of the cost. Linux asks the export owner about each directory on a path at every lookup, so programs that touch many small files wait far longer than their bytes suggest. A complete fetch of the same repository (544 MiB, 436,758 objects, 3,098 branches) ran once each way in one session that started on the exporting Mac Studio:
+
+| Command | Time | Branches stored as |
+| --- | --- | --- |
+| `git fetch` of every branch into an empty repository | 570 s | 3,098 files |
+| `git clone --no-checkout` | 225 s | One `packed-refs` file |
+
+The pack stopped growing after about 110 seconds. Git then resolved deltas until about 200 seconds and spent the last 360 creating one file per branch, with about 28 file calls for each. The host was busy, and the same fetch took 33 seconds on its own disk. From a member on Wi-Fi every one of those calls also waits for the network, so a fetch can look stalled for many minutes after its pack is complete.
+
+- Use `git clone` for the first copy of a repository with many branches, or fetch only the branches you need.
+- Git refuses a repository whose files belong to another user, and guests see workspace files as owned by the exporter's user. Set `safe.directory` for repositories you create in the workspace.
 - Leave `origin` unset, or name the submitting machine’s provider, so a fetch into `span.workspace` stays beside the export.
 - When the origin must be another machine, fetch into a directory under `/span-local` and copy the finished pack or bundle into `span.workspace` with large writes. Processes that name `/span-local` paths stay on that member. [Span storage and lifetime](../span.md#files)
 - Keep shared storage for files that members exchange.

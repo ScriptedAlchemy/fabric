@@ -48,7 +48,7 @@ func TestPlaceMeasuresAChangedFamilyAgain(t *testing.T) {
 				t.Fatalf("final pass did not retain the probe without counting again: %+v, probe %v, attempts %d", d, probe, p.attempt)
 			}
 			p.startProbe(family)
-			p.probing = false
+			p.probeFamily = 0
 			p.observeRemote(family, 290*ms, 250*ms, 240*ms, true)
 			// The old moving average would keep this sample below break-even.
 			if d, probe := p.decide(f, family, costHint{}, true); d.Reason != ReasonBusy || probe {
@@ -75,7 +75,7 @@ func TestPlaceStableCheapFamilySpendsOneProbePer64Attempts(t *testing.T) {
 				}
 				if probe {
 					p.startProbe(family)
-					p.probing = false
+					p.probeFamily = 0
 					if i%128 == 0 {
 						// Failed or cancelled probes emit no CPU observation.
 						continue
@@ -131,7 +131,7 @@ func TestPlaceDueProbeRespectsEligibilityAndSpacing(t *testing.T) {
 	if got := p.families[family].declines; got != 64 {
 		t.Fatalf("due count did not saturate at 64: %d", got)
 	}
-	p.probing = false
+	p.probeFamily = 0
 	if d, probe := p.decide(f, family, costHint{}, true); d.Where != Remote || !probe {
 		t.Fatalf("due probe did not become eligible after release: %+v, probe %v", d, probe)
 	}

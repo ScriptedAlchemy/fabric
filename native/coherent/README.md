@@ -1,5 +1,13 @@
 # Coherent Linux guest over two ARM64 KVM hosts
 
+> [!WARNING]
+> Experimental, and off unless you ask for it. Use [Span](../../docs/span.md)
+> to spread work across machines. Use this guest only when one process needs
+> more memory than one machine has. On an earlier setup, five of six boots
+> hung, and the cause is unknown. The setup recorded in
+> [this run](../../demos/cluster/results/coherent-session-rocev2-2026-12-21.json)
+> booted 25 of 25 times.
+
 The standalone worker runs one patched Linux kernel across two preprovisioned
 hosts. Each worker runs its assigned vCPUs under KVM. Linux sees two NUMA nodes
 in one physical address space. Programs use ordinary Linux memory, atomics,

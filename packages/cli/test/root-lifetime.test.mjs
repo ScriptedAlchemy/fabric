@@ -118,7 +118,7 @@ for (const failOpen of [false, true]) {
       ready: () => ready.promise, ended: () => ended.promise,
       close: async () => { await ended.promise; return { records: [], members: [] }; },
     };
-    const opening = openSpan({ home, root: archive, signal: t.signal, agent: new Uint8Array(1) });
+    const opening = openSpan({ home, root: archive, signal: t.signal, agent: async () => new Uint8Array(1) });
     const reason = new Error("controlled member startup failure");
     const failed = failOpen ? assert.rejects(opening, error => error === reason) : undefined;
     // Member readiness is gated after the real preparation has acquired its image.
@@ -147,7 +147,7 @@ for (const failOpen of [false, true]) {
 
 test("a span that fails before member startup releases its acquired root", async t => {
   const { home, archive, cacheDir } = await fixture(t);
-  await assert.rejects(openSpan({ home, root: archive, origin: "missing", signal: t.signal, agent: new Uint8Array(1) }), /origin must name/);
+  await assert.rejects(openSpan({ home, root: archive, origin: "missing", signal: t.signal, agent: async () => new Uint8Array(1) }), /origin must name/);
   // The rejection is delivered after the preparation scope has disposed its pin.
   assert.deepEqual(await pins(cacheDir), []);
 });

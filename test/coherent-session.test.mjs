@@ -24,7 +24,10 @@ async function home(t, ...args) {
   } };
 }
 
-const open = (directory, options = {}) => openSpan({ memory: "coherent", home: directory, agent, ...options });
+const open = (directory, options = {}) => openSpan({ memory: "coherent", home: directory, agent: async architecture => {
+  assert.equal(architecture, "arm64");
+  return agent;
+}, ...options });
 
 test("a coherent session runs programs in its one guest and stops its launcher on close", async t => {
   const { directory, launcherRuns } = await home(t);
@@ -75,7 +78,7 @@ test("coherent memory is refused, never replaced by separate guests", async t =>
   await assert.rejects(open(directory, { network: "direct" }), /no direct networking/);
   await assert.rejects(open(directory, { memory: "shared" }), /memory must be coherent/);
   await assert.rejects(open((await home(t, "one-host")).directory), /did not join two hosts/);
-  await assert.rejects(open(directory, { agent: Buffer.from("another build") }), /different fabric-span agent/);
+  await assert.rejects(open(directory, { agent: async () => Buffer.from("another build") }), /different fabric-span agent/);
   await assert.rejects(open((await home(t, "refuse")).directory), /primary host refused: 10 MiB available/);
 });
 
