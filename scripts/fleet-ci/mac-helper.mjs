@@ -22,7 +22,8 @@ const limits = { maxBuffer: 16 * 1024 * 1024, timeout: 30_000 };
 const github = path => execFileSync("gh", ["api", path], limits);
 
 export function restoreMacHelper({ source, key }, repository, output, request = github) {
-  const api = path => request(`repos/${repository}/actions/${path}`);
+  const repo = path => request(`repos/${repository}/${path}`);
+  const api = path => repo(`actions/${path}`);
   const { artifacts } = JSON.parse(api(`artifacts?name=${key}`));
   for (const artifact of artifacts) {
     const origin = artifact.workflow_run;
@@ -32,6 +33,10 @@ export function restoreMacHelper({ source, key }, repository, output, request = 
     if (run.path !== workflow || run.event !== "push" || run.conclusion !== "success" ||
         run.head_branch !== "main" || run.head_sha !== origin.head_sha ||
         run.repository.full_name !== repository || run.head_repository.full_name !== repository) continue;
+    // A run names its branch without proving its commit is there, so ask the branch itself. Page 2 leaves out the file list.
+    const tip = JSON.parse(repo("git/ref/heads/main")).object.sha;
+    const comparison = JSON.parse(repo(`compare/${run.head_sha}...${tip}?per_page=1&page=2`));
+    if (comparison.merge_base_commit.sha !== run.head_sha) continue;
 
     const bytes = api(`artifacts/${artifact.id}/zip`);
     if (artifact.digest !== "sha256:" + digest(bytes)) throw new Error("GitHub archive digest mismatch");

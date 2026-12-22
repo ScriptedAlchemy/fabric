@@ -37,7 +37,7 @@ test("the macOS key follows helper inputs, not test sources, Bazel or notices", 
   }
 });
 
-function fixture({ producer, artifact, manifest } = {}) {
+function fixture({ producer, artifact, manifest, mergeBase = "a".repeat(40), mainTip = { object: { sha: "c".repeat(40) } } } = {}) {
   const zip = new AdmZip();
   zip.addFile(`${directory}/darwin-arm64/unkernel-vz`, binary);
   zip.addFile(`${directory}/manifest.json`, Buffer.from(JSON.stringify({ "darwin-arm64": { "unkernel-vz": { ...record, ...manifest } } })));
@@ -52,6 +52,10 @@ function fixture({ producer, artifact, manifest } = {}) {
     ] });
     if (path === prefix + "runs/12") return JSON.stringify({ ...origin, event: "push", path: workflow,
       repository: repo, head_repository: repo, conclusion: "success", ...producer });
+    if (path === `repos/${repository}/git/ref/heads/main`) return JSON.stringify(mainTip);
+    if (path === `repos/${repository}/compare/${"a".repeat(40)}...${"c".repeat(40)}?per_page=1&page=2`) {
+      return JSON.stringify({ merge_base_commit: { sha: mergeBase } });
+    }
     assert.equal(path, prefix + "artifacts/15/zip");
     return bytes;
   };
@@ -75,6 +79,20 @@ test("wrong keys, expired artifacts, forks, PRs and failed producers cannot supp
     { head_repository: { full_name: "fork/fabric" } }, { repository: { full_name: "other/fabric" } }]) {
     assert.equal(restoreMacHelper(inputs, repository, root.path, fixture({ producer })), undefined);
   }
+  assert.equal(existsSync(join(root.path, directory)), false);
+});
+
+test("a run that names main cannot supply a helper unless its commit is on the main branch", () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "mac-ancestry-"));
+  const restore = changes => restoreMacHelper(inputs, repository, root.path, fixture(changes));
+  assert.equal(restore({ mergeBase: "d".repeat(40) }), undefined);
+  // An answer that settles nothing throws, and the caller then builds on macOS.
+  assert.throws(() => restore({ mergeBase: null, mainTip: {} }));
+  const answer = fixture();
+  assert.throws(() => restoreMacHelper(inputs, repository, root.path, path => {
+    if (path.includes("/compare/")) throw new Error("HTTP 404");
+    return answer(path);
+  }), /HTTP 404/);
   assert.equal(existsSync(join(root.path, directory)), false);
 });
 
