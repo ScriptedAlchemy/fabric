@@ -14,6 +14,7 @@ import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-
 import { buildTemplate, parseSlots, prepareJob, retireReason, serveSlots, slotHosts, startService, tools, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
 import { downloadGoModules } from "../scripts/go-download.mjs";
 import { lockedPackages, lockOf } from "../scripts/fleet-ci/npm-cache.mjs";
+import { baseOf } from "../scripts/fleet-ci/setup-check.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
 const fleet = workflow.match(/^  fleet:\n((?:    .*\n|\n)*)/m)?.[1] ?? "";
@@ -49,6 +50,31 @@ test("runner images hold the guest images the locked unkernel package asks for",
   assert.equal(check("1.0.0").status, 0);
   assert.match(check("1.0.1").stderr, /bakes the guest images of unkernel v1\.0\.0, but package-lock\.json locks v1\.0\.1/);
   assert.match(check("1.0.0", Buffer.from("other image")).stderr, /alpine\.erofs does not match/);
+});
+
+test("the runner setup is one self-contained script with the versions the repository names", () => {
+  const read = path => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const setup = read("scripts/fleet-ci/setup.sh"), dockerfile = read("scripts/fleet-ci/Dockerfile");
+  const version = name => setup.match(new RegExp(`\\b${name}=(\\d\\S+)`))[1];
+  assert.equal(baseOf(setup)?.match(/:([\d.]+)-/)[1], tools.find(tool => tool.name === "node").version);
+  assert.equal(version("go"), read("native/vz/network/go.mod").match(/^go (\S+)$/m)[1]);
+  assert.equal(version("unkernel"), JSON.parse(read("package-lock.json")).packages["node_modules/unkernel"].version);
+  assert.equal(version("runner"), dockerfile.match(/^FROM ghcr\.io\/actions\/actions-runner:(\S+)@/m)[1]);
+  // Both hold the same packages until the script replaces the image. Debian's ICU is older, and Ubuntu's base has e2fsprogs.
+  const packages = text => text.replaceAll("\\\n", " ").match(/[a-z][a-z0-9.+-]+/g);
+  const image = [...dockerfile.matchAll(/apt-get install -y --no-install-recommends((?: |\\\n|[a-z0-9.+-])+)/g)].flatMap(match => packages(match[1]));
+  const installed = [...setup.matchAll(/packages\+?=\(([^)]+)\)/g)].flatMap(match => packages(match[1].replaceAll("\n", " ")));
+  assert.ok(image.includes("buildah") && image.includes("libnss3"));
+  assert.deepEqual(installed.sort(), [...image.map(name => name === "libicu78" ? "libicu76" : name), "e2fsprogs"].sort());
+  // The launcher runs the file itself, and a layer is keyed by its text, so it may lean on no other file.
+  assert.ok(setup.startsWith("#!/bin/bash\n"));
+  assert.ok(statSync(new URL("../scripts/fleet-ci/setup.sh", import.meta.url)).mode & 0o100);
+  assert.doesNotMatch(setup, /\/fabric\/|\$0|BASH_SOURCE/);
+  // curl appears once, inside the function that checks what arrived.
+  assert.equal(setup.match(/\bcurl -/g).length, 1);
+  const digests = [...setup.matchAll(/^\s*download "[^"]+"(?: \\\n)?\s+(\S+)/gm)].map(match => match[1]);
+  assert.equal(digests.length, 4);
+  for (const digest of digests) assert.match(digest, /^(?:"\$\w+_sha256"|[0-9a-f]{64})$/);
 });
 
 test("a stalled Go download is tried five times with growing pauses, and each directory is fetched once it arrives", async t => {

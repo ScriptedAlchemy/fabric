@@ -100,6 +100,20 @@ The signal is up while every configured Span can start jobs. It goes down when a
 
 Jobs that wait start when their Span works again. If a pool has been unable to start jobs for 45 minutes, the dispatcher cancels the runs with a job queued for it that long, so they fail in sight. Start those runs again once the Span works. If the dispatcher itself is stopped, cancel them yourself. GitHub ends queued jobs after a day.
 
+## Install the runner's tools without a runner image
+
+[`setup.sh`](../../scripts/fleet-ci/setup.sh) installs the runner image's tools on a public Node.js image. It is the start of replacing the runner image. No runner uses it yet.
+
+The script names its base image. It pins that image, a Debian snapshot, Go, the Actions runner and the `unkernel` guest images by digest. It reads no other file. After a new base image, set `snapshot` and its three index digests to the snapshot that image was built from. The script stops with that snapshot's name if they differ. npm packages, Go modules and Chromium follow the lockfiles, so jobs download them.
+
+After a change, run the check for both architectures. It needs a host with KVM, Docker, and Go or Docker to build the launcher:
+
+```sh
+FABRIC_WORK_DISK_MIB=24576 node scripts/fleet-ci/setup-check.mjs arm64
+```
+
+It installs the tools in a guest with [`fabric-job`](../../native/span/README.md) and then runs the steps of the Linux CI jobs on the committed tree, as the user `runner`. Each step prints a line that starts with `STEP`, with its exit status, its time and the bytes the job received. The check fails if any step does. Use `amd64` on an x64 host. Options after the architecture go to `fabric run`.
+
 ## Build the macOS helper on a trusted Mac
 
 Fabric guests run Linux, and the Apple Virtualization helper needs Apple's compiler and `codesign`. CI therefore builds it directly on a trusted Apple silicon Mac, outside a Fabric guest. Signed previews contain that build.
