@@ -276,8 +276,7 @@ export async function createFileExports(options: {
     return released;
   }
 
-  async function authorize(binding: MountScope | Binding, grant: MountGrant, recipient: ProviderId, renew: (deadline: bigint) => void,
-    lapseLimitNs?: bigint) {
+  async function authorize(binding: MountScope | Binding, grant: MountGrant, recipient: ProviderId, renew: (deadline: bigint) => void) {
     const issued = grants.get(hash(grant.token));
     const entry = published.get(grant.export);
     if (!entry) throw filesystemAccessError(404, "unknown export");
@@ -296,7 +295,7 @@ export async function createFileExports(options: {
     checkGrantDeadline();
     if (!issued) throw invalid();
     binding.export = entry;
-    const lease = await leases.bind(recipient, binding.stop.signal, renew, lapseLimitNs).catch(error => {
+    const lease = await leases.bind(recipient, binding.stop.signal, renew, mountLapseNs).catch(error => {
       throw filesystemAccessError(403, error instanceof Error ? error.message : "Mount membership unavailable");
     });
     binding.lease = lease;
@@ -328,14 +327,13 @@ export async function createFileExports(options: {
     let mounted = false;
     const { entry, lease, check, access } = await authorize(binding, asked.value, session.peer, deadline => {
       if (mounted) native?.renewMount(stream, deadline);
-      // The native engine enforces the deadline itself and ends the mount there.
-    }, native ? undefined : mountLapseNs);
+    });
     binding.admit = () => check(session.admissions);
     if (native) {
       const { descriptor, path } = await entry.openRoot();
       try {
-        check();
-        native.bindMount(stream, descriptor.fd, path, access.mode === "rw", lease.deadline);
+        await check();
+        native.bindMount(stream, descriptor.fd, path, access.mode === "rw", lease.deadline, mountLapseNs);
         mounted = true;
         binding.endNative = () => native.retireMount(stream);
       } catch (error) {
@@ -351,18 +349,21 @@ export async function createFileExports(options: {
       },
       ...(native && { native: {
         register(fd, writable) {
-          check();
+          // The caller checked access before it opened the file. Using the handle needs a live lease again.
+          lease.closeIfExpired();
+          lease.signal.throwIfAborted();
           return native.register(1, stream, fd, writable, lease.deadline, false, true);
         },
         async use(handle, operation) {
           let descriptor: { fd: number; writable: boolean };
           for (;;) {
-            check();
+            await check();
             try { descriptor = native.metadata(stream, handle, true); break; }
             catch (error) {
               const errno = field(error, "errno");
               if (errno === 9) throw codedError("Unknown or expired file handle", "EBADF");
-              if (errno !== 11) throw error;
+              // EAGAIN while another call borrows the descriptor, ETIMEDOUT when the lease lapsed after the check.
+              if (errno !== 11 && errno !== 110) throw error;
             }
             await delay(1);
           }
@@ -551,7 +552,7 @@ export async function createFileExports(options: {
       bindings.add(binding);
       const abort = () => abandon(binding, signal.reason);
       signal.addEventListener("abort", abort, { once: true });
-      const opening = authorize(binding, grant, options.exporter, () => {}, mountLapseNs);
+      const opening = authorize(binding, grant, options.exporter, () => {});
       binding.pending.add(opening);
       try {
         const { entry, access } = await opening;

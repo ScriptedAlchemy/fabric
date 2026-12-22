@@ -431,9 +431,66 @@ static void mapping_survives_idle_sweep(const char *path)
     peer_locks_release_handle(other, 1);
 }
 
+static struct native_mount *lapsing_mount(struct engine *e, uint64_t deadline, uint64_t lapse)
+{
+    struct native_mount *mount = &e->mounts[0];
+    int root = open(".", O_RDONLY | O_DIRECTORY);
+    assert(root >= 0);
+    *mount = (struct native_mount){ .scope = 5, .root = root, .deadline = deadline, .lapse = lapse, .writable = true,
+        .lock_owner = peer_locks_new_owner() };
+    return mount;
+}
+
+// Past its deadline a mount holds requests without admitting them, until a renewal answers them or its end refuses them.
+static void lapsed_mount_holds_requests(const char *path)
+{
+    const uint64_t second = 1000000000;
+    enum { renewed, closed, ended } outcomes[] = { renewed, closed, ended };
+    for (unsigned i = 0; i < sizeof(outcomes) / sizeof(outcomes[0]); i++) {
+        struct engine *e = make_engine();
+        struct native_mount *mount = lapsing_mount(e, now() + 60 * second, 15 * second);
+        const uint32_t file = add_handle(e, path, mount->scope, false, false);
+        // A no-wait read is refused while it would update the access time, so let a waiting read do that.
+        char byte;
+        assert(pread(link_handle(e, mount->scope, file)->fd, &byte, 1, 0) == 1);
+        reply_count = 0;
+        queue(e, lane_bulk, op_read, mount->scope, file, 4096);
+        assert(service_ready(e) && reply_count == 1);
+        assert(e->admissions.accepted == 1);
+
+        mount->deadline = now() - 1;
+        const uint64_t held = queue(e, lane_bulk, op_read, mount->scope, file, 4096);
+        // A free worker does not make the held request runnable, and another mount's work goes on.
+        assert(service_ready(e) && reply_count == 1);
+        assert(!e->disk[0].work.waiting && !e->disk[1].work.waiting);
+        queue(e, lane_small, op_echo, 0, 0, 8);
+        assert(service_ready(e) && reply_count == 2);
+        assert(e->admissions.accepted == 1);
+        reap_handles(e, now());
+        assert(mount->root >= 0 && !mount->expired && link_handle(e, mount->scope, file));
+
+        if (outcomes[i] == renewed) assert(link_mount_renew(e, mount, now() + 60 * second));
+        else if (outcomes[i] == closed) link_mount_close(e, mount);
+        else mount->lapse = 1;
+        release_sends(e);
+        assert(service_ready(e) && reply_count == 3 && replies[2].id == held);
+        assert(e->admissions.accepted == (outcomes[i] == renewed ? 2 : 1));
+        assert(e->admissions.late == 0);
+        if (outcomes[i] == renewed) continue;
+
+        // Neither a revoked mount nor one past its limit comes back.
+        assert(!link_mount_renew(e, mount, now() + 60 * second));
+        reap_handles(e, now());
+        assert(mount->expired);
+        assert(e->disk[0].work.cleanup && e->disk[0].work.handle == link_handle(e, mount->scope, file));
+    }
+    reply_count = 0;
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 3);
+    lapsed_mount_holds_requests(argv[1]);
     release_after_mount_slot_reuse(argv[1]);
     mapping_release(argv[1]);
     mapping_survives_idle_sweep(argv[1]);
