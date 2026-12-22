@@ -10,7 +10,7 @@ func fail(_ message: String, _ status: Int32 = 1) -> Never {
 struct Probe: Encodable {
     let supported = VZVirtualMachine.isSupported
     let architecture = "arm64"
-    let nativeJobProtocol = 3
+    let nativeJobProtocol = 4
     let hostSockets = true
     let minCpus = VZVirtualMachineConfiguration.minimumAllowedCPUCount
     let maxCpus = VZVirtualMachineConfiguration.maximumAllowedCPUCount
@@ -19,7 +19,7 @@ struct Probe: Encodable {
 }
 
 func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineConfiguration {
-    let allowed = ["--kernel", "--initrd", "--disks", "--append", "--cpus", "--memory-mib", "--job", "--shares", "--exports", "--network"]
+    let allowed = ["--kernel", "--initrd", "--disks", "--append", "--cpus", "--memory-mib", "--job", "--shares", "--exports", "--network", "--gate"]
     var options: [String: String] = [:]
     var pairs = args.makeIterator()
     while let option = pairs.next() {
@@ -88,7 +88,9 @@ func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineCon
         }
     }
     if let network = options["--network"] {
-        guard network == "direct", options["--job"] == "1" else { fail("expected --network direct for a job", 2) }
+        guard network == "direct", options["--job"] == "1", let gate = Int32(options["--gate"] ?? "") else {
+            fail("expected --network direct and --gate for a job", 2)
+        }
         // One Ethernet frame per datagram. Neither end is a host network interface.
         var pair: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0 else { fail("cannot create the guest network socket pair") }
@@ -99,7 +101,7 @@ func bootConfiguration(_ args: ArraySlice<String>) throws -> VZVirtualMachineCon
             guard setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &send, size) == 0,
                   setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive, size) == 0 else { fail("cannot size the guest network buffers") }
         }
-        guard let argument = FabricNetworkStart(pair[1]) else { fail("cannot start the guest network") }
+        guard let argument = FabricNetworkStart(pair[1], gate) else { fail("cannot start the guest network") }
         defer { free(argument) }
         loader.commandLine += " " + String(cString: argument)
         let nic = VZVirtioNetworkDeviceConfiguration()
