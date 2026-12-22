@@ -1,4 +1,4 @@
-export type { DataTransfer, JobTransfer, TransferLink } from "./transfer.ts";
+export type { DataTransfer, JobTransfer, SpanStreamBytes, TransferLink } from "./transfer.ts";
 export { maxRootRdmaLinks, parseRdmaLink, parseRootRdmaFrame, parseRootRdmaRequest, rootRdmaHeader } from "./root-rdma.ts";
 export type { RootRdmaFrame, RootRdmaLink, RootRdmaOffer, RootRdmaRequest } from "./root-rdma.ts";
 export { guestRootBuilder, guestRootHeader, parseGuestRoot, parseGuestRootJson } from "./guest-root.ts";

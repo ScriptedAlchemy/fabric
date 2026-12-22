@@ -3,7 +3,7 @@ import type { ApplicationHost } from "@fabric/application";
 import type { AdoptOptions, FabricRemoteGate } from "@fabric/client";
 import { untilAbort } from "@fabric/client/abort";
 import { verifiedManifest } from "@fabric/client/release/cache";
-import type { ReleasePin } from "@fabric/client/release/cache";
+import type { ReleaseFileSource, ReleasePin } from "@fabric/client/release/cache";
 import { peerRelease } from "@fabric/client/release/peer";
 import { ReleaseRefused } from "@fabric/client/release/refusal";
 import type { ProviderId } from "@fabric/contract";
@@ -63,10 +63,16 @@ export async function connectProviderApplicationHost(membership: Membership, fro
 }
 
 export async function providerManifest(membership: Membership, provider: ProviderId, home: string, pin: ReleasePin, signal: AbortSignal) {
+  return withProviderRelease(membership, provider, home, pin.artifactManifest, signal,
+    async source => (await verifiedManifest(source, { pins: [pin], signal })).manifest);
+}
+
+export async function withProviderRelease<T>(membership: Membership, provider: ProviderId, home: string, digest: string,
+  signal: AbortSignal | undefined, use: (source: ReleaseFileSource) => Promise<T>): Promise<T> {
   const { sessions, target } = await outboundPeer(membership, provider, home, signal);
   try {
-    const source = peerRelease(sessions, target, pin.artifactManifest);
-    return (await verifiedManifest(source, { pins: [pin], signal })).manifest;
+    signal?.throwIfAborted();
+    return await use(peerRelease(sessions, target, digest));
   } finally {
     sessions.close();
   }
@@ -74,13 +80,7 @@ export async function providerManifest(membership: Membership, provider: Provide
 
 export async function adoptProviderRelease(gate: FabricRemoteGate, membership: Membership,
   provider: ProviderId, digest: string, { home, ...options }: AdoptOptions & { home: string }) {
-  const { sessions, target } = await outboundPeer(membership, provider, home, options.signal);
-  try {
-    options.signal?.throwIfAborted();
-    return await gate.adopt(peerRelease(sessions, target, digest), options);
-  } finally {
-    sessions.close();
-  }
+  return withProviderRelease(membership, provider, home, digest, options.signal, source => gate.adopt(source, options));
 }
 
 export interface LoadFromOptions extends AdoptOptions {

@@ -16,7 +16,7 @@ test("application builds include the same kernel-free dependency closure as pack
 test("selected guest and CLI builds include their additional runtime bundles", () => {
   assert.deepEqual(libraries(buildArguments(["--packages", "guest"])), ["contract", "guest", "guest-vendor"]);
   const cli = libraries(buildArguments(["--packages", "cli"]));
-  assert.deepEqual(cli, [...selectedPackages(["cli"]), "guest-vendor", "command"]);
+  assert.deepEqual(cli, [...selectedPackages(["cli"]), "guest-vendor", "command", "session-host"]);
   assert.equal(new Set(cli).size, cli.length);
 });
 

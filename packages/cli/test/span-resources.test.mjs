@@ -14,13 +14,14 @@ import { unixSocketUnavailable } from "./support/unix-socket.ts";
 
 const boundary = new URL("./support/span-resources-pool.mjs", import.meta.url).href;
 const { fixture } = await import(boundary);
-let spanCommand, EnrolledProviderPool, PeerJobClient;
+let spanCommand, openSpan, EnrolledProviderPool, PeerJobClient;
 test.before(async t => {
   const buildDir = await mkdtemp(join(tmpdir(), "fsr-build-"));
   t.after(() => rm(buildDir, { recursive: true, force: true }));
-  const agent = join(buildDir, "span", "linux-arm64");
-  await mkdir(agent, { recursive: true });
-  await writeFile(join(agent, "fabric-span"), "test agent");
+  for (const [platform, text] of [["linux-arm64", "test agent"], ["linux-amd64", "AMD64 test agent"]]) {
+    await mkdir(join(buildDir, "span", platform), { recursive: true });
+    await writeFile(join(buildDir, "span", platform, "fabric-span"), text);
+  }
   const env = t.mock.property(process, "env", { ...process.env, UNKERNEL_BUILD_DIR: buildDir });
   const hooks = registerHooks({ resolve(specifier, context, next) {
     if (context.parentURL?.endsWith("/client/src/provider-pool.ts") &&
@@ -30,6 +31,7 @@ test.before(async t => {
   } });
   try {
     ({ spanCommand } = await import("../src/span.ts"));
+    ({ openSpan } = await import("../src/span-open.ts"));
     ({ EnrolledProviderPool } = await import("@fabric/client/provider-pool"));
     ({ PeerJobClient } = await import("@fabric/client/peer-jobs"));
   } finally { hooks.deregister(); env.mock.restore(); }
@@ -110,6 +112,48 @@ test("Span submits each provider's maximum native size and keeps fixed sizes uni
   }
 });
 
+test("--platform picks one instruction set for every member and the matching agent", { skip: unixSocketUnavailable }, async t => {
+  const { home, root } = await spanHome(t);
+  await using report = await open(join(home, "report"), "w");
+  const x86 = provider("x86", "3", { cores: 112, maxGuestMemoryMiB: 32_768 }, { freeCores: 100, freeMemoryMiB: 90_112, freeGuestBudgetMiB: 90_112 });
+  x86.capabilities.architecture = "amd64";
+  const spare = provider("spare", "4", {}, {});
+  spare.capabilities.architecture = "amd64";
+  const rooted = [small, large, x86, spare].map(view => ({ ...view, offer: { ...view.offer, roots: { cached: [], stagingBytes: 1 << 30 } } }));
+  const [arm, bigArm, x64, otherX64] = rooted;
+  const start = (...flags) => spanCommand([...flags, "--report-fd", String(report.fd), "--", "true"], () => assert.fail("unexpected help"));
+  const jobs = schedule => schedule.mock.calls.flatMap(({ arguments: [guests] }) => guests);
+  const agentBytes = job => Number(job.args.at(-3));
+
+  let schedule = stubPool(t, [arm, x64, bigArm]);
+  await start("--max-resources", "--root", root, "--platform", "linux/amd64");
+  const [job, ...others] = jobs(schedule);
+  assert.deepEqual(others, []);
+  // The x86-64 guest kernel brings at most 64 vCPUs online, so the member reserves no more.
+  assert.deepEqual([job.where.id, job.cpus, job.memoryMiB, job.backend, job.architecture], [x86.capabilities.id, 64, 32_768, "native-vm", "amd64"]);
+  assert.equal(agentBytes(job), "AMD64 test agent".length);
+
+  // Without a platform a mixed fleet keeps running ARM64 members, and never both.
+  schedule = stubPool(t, [arm, x64, bigArm]);
+  await start("--max-resources", "--root", root);
+  assert.deepEqual(new Set(jobs(schedule).map(job => job.where.id)), new Set([small.capabilities.id, large.capabilities.id]));
+  for (const job of jobs(schedule)) assert.deepEqual([job.architecture, agentBytes(job)], ["arm64", "test agent".length]);
+
+  // A fleet of one instruction set needs no platform.
+  schedule = stubPool(t, [x64]);
+  await start("--max-resources", "--root", root);
+  assert.deepEqual(jobs(schedule).map(job => [job.where.id, job.architecture]), [[x86.capabilities.id, "amd64"]]);
+
+  schedule = stubPool(t, [arm, x64, otherX64]);
+  for (const [flags, message] of [
+    [["--provider", "small", "--provider", "x86", "--platform", "linux/amd64"], /small cannot boot a linux\/amd64 native VM guest/],
+    [["--provider", "small", "--provider", "x86"], /x86 cannot boot a linux\/arm64 native VM guest/],
+  ]) await assert.rejects(start("--root", root, ...flags), error => error instanceof UsageError && message.test(error.message));
+  schedule = stubPool(t, [arm, bigArm]);
+  await assert.rejects(start("--max-resources", "--root", root, "--platform", "linux/amd64"), /No Fabric providers are ready/);
+  assert.equal(schedule.mock.callCount(), 0);
+});
+
 test("--max-resources requires native execution and excludes fixed size flags", async t => {
   const schedule = stubPool(t, [small, large]);
   for (const flags of [[], ["--backend", "wasm"]]) {
@@ -128,7 +172,7 @@ test("--max-resources refuses the whole span if a selected provider cannot suppl
     [{}, { freeCores: 0 }, native, /small needs at least one free core/],
     [{}, { freeMemoryMiB: 64 }, native, /small.*128 MiB/],
     [{}, { freeGuestBudgetMiB: undefined }, native, /small.*available guest RAM/],
-    [{ backends: providerCapabilities.backends }, {}, ["--image", "fixture:latest"], /small cannot boot an ARM64 native VM guest/],
+    [{ backends: providerCapabilities.backends }, {}, ["--image", "fixture:latest"], /small cannot boot a linux\/arm64 native VM guest/],
     [{ directNetworking: undefined }, {}, [...native, "--network", "direct"], /small does not advertise direct networking/],
     [{ nativeNetworkRefusal: "Fixture native network refusal" }, {}, [...native, "--network", "direct"], /small: Fixture native network refusal/],
   ]) {
@@ -152,9 +196,9 @@ async function contention(t) {
   fixture.stage = async () => ({ status: "ready" });
   fixture.submit = async () => assert.fail("unexpected submission");
   const jobs = [];
-  t.mock.method(PeerJobClient.prototype, "runGuest", async (target, _grant, job, signal, event, { span }) => {
+  t.mock.method(PeerJobClient.prototype, "runGuest", async (target, _grant, job, signal, event, { span, onRefused }) => {
     jobs.push(job);
-    return fixture.submit(target.id, signal, event, span);
+    return fixture.submit(target.id, signal, event, span, onRefused);
   });
   const launch = async (name, flags, members = selected) => {
     const path = join(home, name);
@@ -164,7 +208,7 @@ async function contention(t) {
     assert.equal(code, 1);
     return readFile(path, "utf8");
   };
-  return { views, jobs, registry, launch, root };
+  return { home, views, jobs, registry, launch, root };
 }
 
 test("--max-resources waits for every root and sizes from the final offers within the original limits", { skip: unixSocketUnavailable }, async t => {
@@ -198,13 +242,48 @@ test("--max-resources waits for every root and sizes from the final offers withi
     [[small.capabilities.id, 3, 3072], [large.capabilities.id, 22, 11_468]]);
 });
 
+test("--max-resources resizes a refused member after another member has been admitted", { skip: unixSocketUnavailable }, async t => {
+  const { jobs, launch, views, root } = await contention(t);
+  const admitted = Promise.withResolvers();
+  const rootStages = new Set();
+  fixture.stage = async id => {
+    assert.ok(!rootStages.has(id), "resizing reuses the prepared root");
+    rootStages.add(id);
+    return { status: "ready" };
+  };
+  let smallAttempts = 0;
+  fixture.submit = async (id, signal, event, _span, onRefused) => {
+    if (id === large.capabilities.id) {
+      await event({ type: "accepted" });
+      views[1].offer.freeSlots = 0;
+      admitted.resolve();
+      if (!signal.aborted) await once(signal, "abort");
+      return { status: "lost", provider: id, reason: "cancelled" };
+    }
+    await admitted.promise;
+    if (++smallAttempts <= 2) {
+      const priorOffer = smallAttempts === 1 ? 8192 : 7800;
+      views[0].offer.freeMemoryMiB = smallAttempts === 1 ? 7800 : 7400;
+      const why = `This guest needs ${priorOffer} MiB of live headroom`;
+      onRefused({ status: 429, name: "Busy", message: why, host: "small" });
+      return { status: "refused", reason: { kind: "no-fit", providers: [{ name: "small", why }] } };
+    }
+    return { status: "lost", provider: id, reason: "stop after resized dispatch" };
+  };
+  assert.match(await launch("report", ["--root", root]), /stop after resized dispatch/);
+  assert.equal(rootStages.size, 2);
+  assert.deepEqual(jobs.filter(job => job.where.id === small.capabilities.id).map(job => [job.cpus, job.memoryMiB]),
+    [[8, 8192], [8, 7800], [8, 7400]]);
+  assert.equal(jobs.filter(job => job.where.id === large.capabilities.id).length, 1);
+});
+
 test("competing Spans using --max-resources release their accepted guests after a partial refusal", { skip: unixSocketUnavailable }, async t => {
   const { jobs, launch } = await contention(t);
   const held = new Map();
   const released = [];
   const both = Promise.withResolvers();
   const admitted = new Set();
-  fixture.submit = async (id, signal, event, span) => {
+  fixture.submit = async (id, signal, event, span, onRefused) => {
     const run = span.jobs[0].job;
     if (!held.has(run)) held.set(run, held.size ? large.capabilities.id : small.capabilities.id);
     if (held.get(run) === id) {
@@ -217,6 +296,7 @@ test("competing Spans using --max-resources release their accepted guests after 
     }
     await both.promise;
     if (jobs.length > 4) return { status: "unknown", provider: id, reason: "unexpected retry" };
+    onRefused({ status: 429, name: "Busy", message: "busy with competing Span", host: id });
     return { status: "refused", reason: { kind: "no-fit", providers: [{ name: id, why: "busy with competing Span" }] } };
   };
   const reports = await Promise.all(["first", "second"].map(name => launch(name, ["--backend", "native-vm"])));
@@ -263,4 +343,26 @@ test("a lone --max-resources member can retry a confirmed refusal with a smaller
   };
   assert.match(await launch("report", ["--backend", "native-vm"], ["--provider", "small"]), /lost after admission/);
   assert.deepEqual(jobs.map(job => job.memoryMiB), [8192, 4096]);
+});
+
+test("an available-resources session starts beside its workspace export unless the caller chooses", { skip: unixSocketUnavailable }, async t => {
+  const { home, views } = await contention(t);
+  let origins;
+  fixture.submit = async (id, _signal, _event, span) => {
+    origins.add(span.jobs[0].provider);
+    return { status: "lost", provider: id, reason: "stop after dispatch" };
+  };
+  const start = async options => {
+    origins = new Set();
+    await assert.rejects(openSpan({ home, backend: "native-vm", agent: async () => new Uint8Array(1), signal: t.signal, ...options }), /stop after dispatch/);
+    return [...origins];
+  };
+  const available = { resources: "available" };
+  // The enrolled home belongs to small, which sorts after large.
+  assert.deepEqual(await start(available), [small.capabilities.id]);
+  assert.deepEqual(await start({ ...available, origin: "large" }), [large.capabilities.id]);
+  assert.deepEqual(await start({ ...available, providers: ["large", "small"] }), [large.capabilities.id], "named providers keep the caller's order");
+  assert.deepEqual(await start({ cpus: 1, memoryMiB: 256 }), [large.capabilities.id], "a fixed-size span keeps name order");
+  views[0].offer.freeSlots = 0;
+  assert.deepEqual(await start(available), [large.capabilities.id], "a full exporter is not a member");
 });

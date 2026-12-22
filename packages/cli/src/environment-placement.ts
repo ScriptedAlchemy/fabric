@@ -1,12 +1,23 @@
-import { placeFleetJob } from "@fabric/client/provider-pool";
+import { setTimeout } from "node:timers/promises";
+import { evaluateGuest, placeFleetJob } from "@fabric/client/provider-pool";
 import type { GuestRoot, ProviderView, ReadyProviderView } from "@fabric/contract";
 import { nativeVmMinimumMiB } from "@fabric/contract/membership";
+import { errorMessage } from "@fabric/contract/wire";
 import type { EnvironmentConfig } from "./environment-store.ts";
 import { matchesRequirements, requirements } from "./requirements.ts";
 import { runsNativeSpan } from "./placement.ts";
 import { namedReadyProvider } from "./provider-names.ts";
 
-export function placeEnvironment(record: EnvironmentConfig & { name: string }, views: readonly ProviderView[], root?: GuestRoot) {
+type Environment = EnvironmentConfig & { name: string };
+
+/** A paused provider lists the backends it will offer again beside the reason. */
+function offeredBackends({ capabilities: { backends, unavailable }, offer }: ReadyProviderView): readonly { kind: string }[] {
+  if (backends.length || offer.freeSlots || offer.freeCores) return backends;
+  const why = unavailable.at(-1)?.why;
+  return unavailable.filter(entry => entry.why === why);
+}
+
+function guestRequest(record: Environment, views: readonly ProviderView[], root?: GuestRoot) {
   const backend = record.image ? "native-vm" : record.backend;
   const needs = record.requires && requirements(record.requires);
   const job = { where: { kind: "any" as const }, backend, cpus: record.cpus, memoryMiB: record.memoryMiB, network: record.network, root };
@@ -20,20 +31,30 @@ export function placeEnvironment(record: EnvironmentConfig & { name: string }, v
 
   const sharedMemory = (members: readonly ReadyProviderView[]) =>
     record.memoryMiB ?? members.reduce((memory, view) => Math.min(memory, view.capabilities.limits.maxGuestMemoryMiB), 2048);
-  const eligible = (request: typeof job, view: ReadyProviderView) => {
+  /** The provider as this guest would use it, or nothing when it can never run the guest. */
+  const suited = (request: typeof job, view: ReadyProviderView): ReadyProviderView | undefined => {
     const { capabilities, offer } = view;
-    if (needs && !matchesRequirements(needs, capabilities)) return;
-    const native = runsNativeSpan(capabilities);
+    const offered = { ...capabilities, backends: offeredBackends(view) };
+    if (needs && !matchesRequirements(needs, offered)) return;
+    const native = runsNativeSpan(offered);
     const memoryMiB = request.memoryMiB ?? Math.min(2048, capabilities.limits.maxGuestMemoryMiB);
     if (backend === "native-vm" && (!native || memoryMiB < nativeVmMinimumMiB || (record.image && !offer.roots))) return;
     if (backend !== "wasm" && native && memoryMiB >= nativeVmMinimumMiB && capabilities.nativeAdmissionRefusal) return;
     // Span uses Wasm on hosts where its ARM64 native agent cannot run.
-    const candidate = native ? view : { ...view, capabilities: { ...capabilities,
-      backends: capabilities.backends.filter(backend => backend.kind !== "native-vm") } };
-    return placeFleetJob(request, [candidate])?.view;
+    const portable = <T extends { kind: string }>(backends: readonly T[]) => backends.filter(backend => backend.kind !== "native-vm");
+    return native ? view : { ...view, capabilities: { ...capabilities,
+      backends: portable(capabilities.backends), unavailable: portable(capabilities.unavailable) } };
   };
+  return { job, span, names, requested, sharedMemory, suited,
+    initial: names.length ? { ...job, memoryMiB: sharedMemory(requested) } : job };
+}
 
-  const initial = names.length ? { ...job, memoryMiB: sharedMemory(requested) } : job;
+export function placeEnvironment(record: Environment, views: readonly ProviderView[], root?: GuestRoot) {
+  const { job, span, names, requested, sharedMemory, suited, initial } = guestRequest(record, views, root);
+  const eligible = (request: typeof job, view: ReadyProviderView) => {
+    const candidate = suited(request, view);
+    return candidate && placeFleetJob(request, [candidate])?.view;
+  };
   const candidates = requested.flatMap(view => {
     const candidate = eligible(initial, view);
     if (candidate) return [candidate];
@@ -54,4 +75,40 @@ export function placeEnvironment(record: EnvironmentConfig & { name: string }, v
   const others = members.filter(view => view !== origin);
   if (!names.length) others.sort((a, b) => a.capabilities.id.localeCompare(b.capabilities.id));
   return { providers: [origin, ...others], memoryMiB: sized.memoryMiB };
+}
+
+/** Why capacity is short now on providers that can run this guest later. Undefined when waiting cannot help. */
+function capacityWait(record: Environment, views: readonly ProviderView[], root?: GuestRoot) {
+  const { span, names, requested, suited, initial } = guestRequest(record, views, root);
+  const possible = requested.flatMap(view => {
+    const candidate = suited(initial, view);
+    const guest = candidate && evaluateGuest(initial, candidate, false);
+    return !guest || guest.verdict === "incompatible" ? [] : [{ name: view.capabilities.name, why: guest.why }];
+  });
+  if (possible.length < (names.length || (span ? 2 : 1))) return;
+  return possible.flatMap(({ name, why }) => why === undefined ? [] : [`${name}: ${why}`]).join("; ") || undefined;
+}
+
+/** Place an environment, waiting like a fleet run while suitable providers are paused or full. */
+export async function placeEnvironmentWhenReady(record: Environment, registry: {
+  list(): readonly ProviderView[]; refresh(options: { waitForUnreachable: boolean }): Promise<void>;
+}, { signal, deadlineAt, root, select = views => views, now = () => performance.now(),
+  pause = () => setTimeout(500, undefined, { signal }) }: {
+  signal: AbortSignal; deadlineAt: number; root?: GuestRoot | undefined;
+  select?: (views: readonly ProviderView[]) => readonly ProviderView[]; now?: () => number; pause?: () => Promise<unknown>;
+}) {
+  for (;;) {
+    signal.throwIfAborted();
+    const views = select(registry.list());
+    try { return placeEnvironment(record, views, root); }
+    catch (error) {
+      const why = capacityWait(record, views, root);
+      if (why === undefined) throw error;
+      if (now() >= deadlineAt) throw new Error(`${errorMessage(error)} ${why}.`, { cause: error });
+    }
+    try {
+      await pause();
+      await registry.refresh({ waitForUnreachable: false });
+    } catch (error) { signal.throwIfAborted(); throw error; }
+  }
 }

@@ -18,7 +18,7 @@
     "build": "npm run typecheck && npm run build:packages && npm run link:cli && npm run build:federation && npm run build:native",
     "typecheck": "tsc -b && tsc --pretty false -p third_party/unkernel",
     "build:packages": "node scripts/build-packages.mjs",
-    "build:cli": "rslib build --lib command && npm run link:cli",
+    "build:cli": "rslib build --lib command --lib session-host && npm run link:cli",
     "link:cli": "npm rebuild --workspace @fabric/cli --ignore-scripts",
     "build:federation": "node scripts/build-federation.mjs",
     "build:native": "node scripts/build-native.mjs",

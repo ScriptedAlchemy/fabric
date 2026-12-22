@@ -44,27 +44,44 @@ export class MembershipLease {
   readonly recipient: ProviderId;
   readonly #now: () => bigint;
   readonly #release: () => void;
+  readonly #lapse: { readonly limit: bigint; refresh(): void } | undefined;
+  #resumed: PromiseWithResolvers<void> | undefined;
   #deadline: bigint;
 
-  constructor(recipient: ProviderId, startingDeadline: bigint, now: () => bigint, release: () => void) {
+  constructor(recipient: ProviderId, startingDeadline: bigint, now: () => bigint, release: () => void,
+    lapse?: { readonly limit: bigint; refresh(): void }) {
     this.recipient = recipient;
     this.#now = now;
     this.#release = release;
+    this.#lapse = lapse;
     this.#deadline = startingDeadline;
   }
 
   get deadline() { return this.#deadline; }
 
-  /** Closes the lease once its deadline has passed and reports whether it did. */
+  /** Reports whether the deadline has passed. A lease that cannot lapse, or has lapsed past its limit, closes. */
   closeIfExpired() {
-    if (this.#deadline > this.#now()) return false;
-    this.close(expired());
+    const now = this.#now();
+    if (this.#deadline > now) return false;
+    if (!this.#lapse || now >= this.#deadline + this.#lapse.limit) this.close(expired());
     return true;
   }
 
+  /**
+   * Nothing while the lease is live. Once its deadline has passed, a promise that settles when a fresh view renews
+   * the lease or closes it, so a process that stalled past its deadline holds operations instead of losing the mount.
+   */
+  ready(): Promise<void> | undefined {
+    if (!this.closeIfExpired() || this.signal.aborted) return;
+    this.#resumed ??= Promise.withResolvers<void>();
+    this.#lapse?.refresh();
+    return this.#resumed.promise;
+  }
+
   check() {
-    this.closeIfExpired();
+    const late = this.closeIfExpired();
     this.signal.throwIfAborted();
+    if (late) throw expired();
   }
 
   admit(audit: LeaseAdmissions) {
@@ -72,8 +89,7 @@ export class MembershipLease {
     const deadline = this.#deadline;
     const allowed = !this.signal.aborted && time < deadline;
     audit.record(time, deadline, allowed);
-    if (!allowed && time >= deadline) this.close(expired());
-    this.signal.throwIfAborted();
+    if (!allowed) this.check();
   }
 
   renew(view: View, deadline: bigint) {
@@ -86,14 +102,21 @@ export class MembershipLease {
       this.close(new Error("Mount member revoked"));
       return;
     }
-    if (this.closeIfExpired()) return;
+    if (this.closeIfExpired() && (this.signal.aborted || deadline <= this.#now())) return;
     if (deadline > this.#deadline) this.#deadline = deadline;
+    this.#resume();
   }
 
   close(reason = new Error("Mount closed")) {
     if (this.signal.aborted) return;
     this.#controller.abort(reason);
     this.#release();
+    this.#resume();
+  }
+
+  #resume() {
+    this.#resumed?.resolve();
+    this.#resumed = undefined;
   }
 }
 
@@ -121,7 +144,8 @@ export class MembershipLeases {
     return { view, deadline };
   }
 
-  async bind(recipient: ProviderId, signal: AbortSignal, updateEngine: (deadline: bigint) => void) {
+  /** `lapseLimitNs` is how long a lease past its deadline waits for a fresh view. Without it the lease closes at once. */
+  async bind(recipient: ProviderId, signal: AbortSignal, updateEngine: (deadline: bigint) => void, lapseLimitNs?: bigint) {
     const { view, deadline } = await this.#request(signal);
     if (!view.has(recipient)) throw new Error("Mount member revoked");
     this.#lifetime.signal.throwIfAborted();
@@ -134,7 +158,7 @@ export class MembershipLeases {
         clearInterval(this.#timer);
         this.#timer = undefined;
       }
-    });
+    }, lapseLimitNs === undefined ? undefined : { limit: lapseLimitNs, refresh: () => { void this.refresh(); } });
     const abort = () => lease.close(signal.reason);
     signal.addEventListener("abort", abort, { once: true });
     this.#active.set(lease, updateEngine);

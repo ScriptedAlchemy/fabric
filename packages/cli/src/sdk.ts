@@ -23,6 +23,7 @@ import { executeCli, recordFd, settledJob, successful } from "./sdk-process.ts";
 import { parseRunPlan } from "./sdk-task-plan.ts";
 import { connectServices } from "./sdk-services.ts";
 import type { ServiceSession, ServiceSessionOptions } from "./sdk-services.ts";
+import { sessionReleases, type FabricSession } from "./sdk-session.ts";
 import { pinnedStep, plannedStep, settledStep, taskTracer, traceError } from "./sdk-trace.ts";
 import type { RunPlan } from "./sdk-task-plan.ts";
 import type { CommandIO, CommandResult, OutputSink } from "./sdk-process.ts";
@@ -40,6 +41,7 @@ export type { OpenSpan } from "./exposes/span.ts";
 export type { CapabilityAdvertisement, CapabilityLoadOptions, CapabilityOrigin, FabricReleaseOptions, LoadedCapability } from "./sdk-capabilities.ts";
 export { connectServices } from "./sdk-services.ts";
 export type { ServiceCallOptions, ServiceHandle, ServiceSession, ServiceSessionOptions } from "./sdk-services.ts";
+export type { FabricSession, SessionImportOptions } from "./sdk-session.ts";
 export type { TaskTraceEvent, ServiceTraceEvent, TraceEvent, TraceObserver, TraceOutcome, TraceExecution } from "./sdk-trace.ts";
 export type { BeforeTaskCall, BeforeDispatch, TaskArguments, TaskCallOptions, RemoteTask } from "./remote-task.ts";
 export type { ArtifactTask } from "@fabric/contract";
@@ -189,10 +191,11 @@ export function createFabric(options: { home?: string; project?: string; manifes
   const home = resolve(options.home ?? fabricHome()), project = resolve(options.project ?? ".");
   const source = String(options.manifestUrl ?? manifestUrl());
   const capabilities = discoverCapabilities(home, options.releases);
+  const releasesIn = sessionReleases(home, project, options.releases);
   const { beforeCall, beforeDispatch } = options.releases ?? {};
   const lifetime = new AbortController();
   const active = new Set<Promise<unknown>>();
-  const sessions = new Set<OpenSpan>();
+  const sessions = new Set<FabricSession>();
   const services = new Set<ServiceSession>();
   function retain<T>(promise: Promise<T>) {
     active.add(promise);
@@ -356,13 +359,27 @@ export function createFabric(options: { home?: string; project?: string; manifes
           return loadNodeRemote<typeof import("./exposes/span.ts")>(source, "span");
         }, signal);
         if (typeof remote?.openSpan !== "function") throw new Error("The selected Fabric remote does not expose span.openSpan().");
+        if (config.resources === "available" && remote.supportsAvailableResources !== true) {
+          throw new Error("The selected Fabric remote does not support resources: available.");
+        }
         const span = await remote.openSpan(config);
+        const application = releasesIn(span.workspace);
         let report: ReturnType<OpenSpan["close"]> | undefined;
-        const close = () => report ??= span.close().finally(() => { sessions.delete(handle); });
-        const handle: OpenSpan = { close, members: span.members, ended: () => span.ended(),
+        const close = () => report ??= (async () => {
+          let closed: Awaited<ReturnType<OpenSpan["close"]>>;
+          try { await application.close(); }
+          finally { closed = await span.close(); }
+          return closed;
+        })().finally(() => { sessions.delete(handle); });
+        const workspace = span.workspace?.path;
+        const handle: FabricSession = { close, members: span.members, ended: () => span.ended(),
+          ...(workspace && { workspace }),
+          import(contract, options) {
+            return retain(application.import(contract, { ...options, signal: clientSignal(options.signal) }));
+          },
           run(file, args, options = {}) {
-            const signal = options.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal;
-            return retain(span.run(file, args, { ...options, signal }));
+            const cwd = options.cwd ?? (config.resources === "available" ? workspace : undefined);
+            return retain(span.run(file, args, { ...options, ...(cwd && { cwd }), signal: clientSignal(options.signal) }));
           },
           async [Symbol.asyncDispose]() { await close(); } };
         sessions.add(handle);
