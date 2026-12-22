@@ -557,12 +557,10 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     const remaining = remainingBudget();
     const { availableMiB, headroomMiB } = liveMemory();
     const freeMemoryMiB = Math.min(remaining, headroomMiB);
-    // Even older clients check declared RAM against this field for every guest and pending reservation.
-    return { freeMemoryMiB, freeGuestBudgetMiB: protectedMemoryMiB ? freeMemoryMiB : remaining,
+    return { freeMemoryMiB, freeGuestBudgetMiB: remaining,
       ...(availableMiB !== undefined && Number.isSafeInteger(availableMiB) && availableMiB >= 0 && { hostAvailableMiB: availableMiB }) };
   }
   const freeMemoryMiB = () => memoryOffer().freeMemoryMiB;
-  const freeGuestBudgetMiB = () => protectedMemoryMiB ? memoryOffer().freeGuestBudgetMiB : remainingBudget();
   function admit(id: JobId, scope: JobScope, member: ProviderId,
     requestedCpus: number | undefined, memoryMiB: number, requestedTimeout: number | undefined, retry = () => {},
     cpuLimit = maxJobCpus, spanMember = false) {
@@ -961,7 +959,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       controller.abort(new DOMException("Provider is shutting down", "AbortError"));
     }
   };
-  return Object.assign(server, { active, cancelJobs, handlePeer, freeCores: () => freeCores(), memoryOffer, freeMemoryMiB, freeGuestBudgetMiB, reservedMemoryMiB, watchMemory, held,
+  return Object.assign(server, { active, cancelJobs, handlePeer, freeCores: () => freeCores(), memoryOffer, freeMemoryMiB, freeGuestBudgetMiB: remainingBudget, reservedMemoryMiB, watchMemory, held,
     /** Another build takes this provider's new work. */
     replaced: () => spans?.replaced(),
     freeSlots: () => closing ? 0 : Math.max(0, config.concurrency - usedSlots()) });

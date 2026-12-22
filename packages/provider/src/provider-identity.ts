@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { link, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { certificateIdentity } from "@fabric/contract/membership-tls";
+import { decodeJsonText } from "@fabric/contract";
 import { field } from "@fabric/contract/wire";
 
 const execute = promisify(execFile);
@@ -37,6 +38,8 @@ export async function privateWrite(file: string, data: string, create = false) {
 
 export async function providerIdentity(directory = fabricHome()) {
   await privateDirectory(directory);
+  // The record only helps to find the home later, so a machine that cannot hold it loses nothing else.
+  await recordHome(directory).catch(() => {});
   const file = join(directory, "identity.pem");
   let pem: string;
   try {
@@ -61,6 +64,44 @@ export async function providerIdentity(directory = fabricHome()) {
     pem = (await privateRead(file)).toString("utf8");
   }
   return parseIdentity(pem);
+}
+
+const homeRecords = () => join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "fabric", "homes");
+
+const homeRecord = (home: string) => join(homeRecords(), `${createHash("sha256").update(home).digest("hex")}.json`);
+
+/** Every home Fabric recorded as this user on this machine, with its last use. The home itself may be gone. */
+export async function recordedHomes() {
+  const homes: { path: string; used: number; record: string }[] = [];
+  const names = await readdir(homeRecords()).catch(error => {
+    if (field(error, "code") === "ENOENT") return [];
+    throw error;
+  });
+  for (const name of names) {
+    const record = join(homeRecords(), name);
+    // Another process can drop a record meanwhile.
+    const [text, info] = await Promise.all([readFile(record, "utf8"), stat(record)]).catch(() => []);
+    if (!text || !info) continue;
+    const value = decodeJsonText(text);
+    const path = value.ok ? field(value.value, "home") : undefined;
+    if (typeof path !== "string" || homeRecord(path) !== record) continue;
+    homes.push({ path, used: info.mtimeMs, record });
+  }
+  return homes;
+}
+
+/** Remember a home, so that `fabric storage` finds it when nothing else names it any more. */
+async function recordHome(directory: string) {
+  const home = await realpath(directory);
+  const record = homeRecord(home);
+  const now = new Date();
+  try { return await utimes(record, now, now); }
+  catch (error) { if (field(error, "code") !== "ENOENT") throw error; }
+  await privateDirectory(homeRecords());
+  await privateWrite(record, JSON.stringify({ home }) + "\n");
+  for (const { path, record: old } of await recordedHomes()) {
+    if (await lstat(path).then(() => false, error => field(error, "code") === "ENOENT")) await rm(old, { force: true });
+  }
 }
 
 export async function readProviderIdentity(directory: string) {

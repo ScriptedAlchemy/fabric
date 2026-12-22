@@ -12,6 +12,8 @@ if (!process.env.FABRIC_TEST_HOME || process.env.FABRIC_HOME !== process.env.FAB
   process.env.FABRIC_HOME = process.env.FABRIC_TEST_HOME = home;
   // Nor does a provider a test starts share images with the caller's own providers.
   process.env.FABRIC_MACHINE_IMAGES = join(home, "machine-images");
+  // Fabric records every home it uses here.
+  process.env.XDG_STATE_HOME = join(home, "state");
   process.on("exit", () => rmSync(home, { recursive: true, force: true }));
 }
 

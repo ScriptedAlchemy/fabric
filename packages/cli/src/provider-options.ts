@@ -19,6 +19,7 @@ export const providerFlagOptions = {
   "application-host": { type: "string" },
   workspace: { type: "string", multiple: true },
   "no-announce": { type: "boolean" },
+  "keep-running": { type: "boolean" },
   "invite-file": { type: "string" },
   "memory-budget-mib": { type: "string" },
   "memory-floor-mib": { type: "string" },
