@@ -64,17 +64,8 @@ node demos/span/span.mjs "$FABRIC_ORIGIN/node/mf-manifest.json"
 A program needs a provider running on its own machine, because members are
 submitted with that provider's enrollment. A browser page cannot open a span.
 
-## When to use Groups instead
-
-If two builds both write to `dist/` and need separate copies of the same
-checkout, use [Groups with a private workspace](../../docs/reference.md#give-each-group-a-private-checkout).
-Each group can have its own CPU and memory budget. Fabric checks the declared
-outputs and publishes them together after all groups succeed.
-
-If a compiler and linker need to exchange files during one build, keep the
-build command in Span and mount the same [export](../../docs/tour.md#share-a-directory)
-on every member. Processes can exchange files there. They cannot share a
-memory address space across machines.
+If two builds both write to `dist/`, give each its own guest with
+`fabric run --preset fleet`. Each guest works on a private copy of the project.
 
 ## Compare one machine with two
 

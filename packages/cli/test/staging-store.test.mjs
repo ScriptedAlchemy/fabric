@@ -62,7 +62,7 @@ test("staging that Fabric cannot prove is its own stays", async t => {
   const { home, abandon, listed } = await fixture(t);
   await abandon("inputs", "notes", 30);
   await abandon("span", `${deadPid}-aB3xyz`, 30);
-  await chmod(await abandon("groups"), 0o755);
+  await chmod(await abandon("inputs"), 0o755);
   await writeFile(join(await stagingDirectory(home, "releases"), `${deadPid}-aB3xyz`), "a file");
   const elsewhere = join(home, "elsewhere");
   await mkdir(elsewhere);

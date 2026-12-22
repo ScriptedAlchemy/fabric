@@ -111,7 +111,6 @@ const usage = {
   span: "  fabric span [--provider NAME]... [--origin NAME [--origin-cpus N] [--origin-memory-mib N]] [[--cpus N] [--memory-mib N] | --max-resources] [--backend wasm|native-vm] [--network isolated|direct] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--user USER] [--stdin] [--record FILE] [--deadline DURATION] [--report-fd FD] [--record-fd FD] -- COMMAND [ARG ...]",
   image: "  fabric image build RECIPE.mjs --out PATH [--platform linux/ARCH] [--replace] [--json]",
   batch: "  fabric batch FILE [--deadline DURATION] [--json]",
-  groups: "  fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR [--incremental]] [--deadline DURATION] [--json]",
   doctor: "  fabric doctor",
   ci: "  fabric ci doctor [WORKFLOW] [--job ID]",
   update: "  fabric update --preview COMMIT",
@@ -267,14 +266,6 @@ Networking defaults to isolated. --network direct requests outbound access for e
 Every selected Span provider must opt in with --allow-guest-network and advertise direct networking; otherwise the span refuses before reserving a member, allocating a work disk or booting a guest.`,
   batch: `Batch files accept guest shell commands or JSON objects, one job per line.
 In input order, each job's status line is followed by its output, each line prefixed with the job number, provider and stream. --json emits job records and a summary as JSON Lines.`,
-  groups: `fabric groups runs each plan command in its own native fleet guest from one image.
-Each group declares id, command (argv), cpus, memoryMiB, and outputs with paths relative to /out.
-A group can also name a provider and include a sha256 for any output.
---incremental reuses a cached workspace root for small file edits on a local filesystem.
---workspace DIR starts each command in a private copy-on-write /workspace from a stable source directory.
-Set changes to a list of relative files or subtrees to publish their differences. Keep NEW_DIR outside DIR.
---deadline bounds the wait for admission. --json emits one report with outcomes and verified hashes.
-NEW_DIR is published only after every group succeeds and all outputs are verified.`,
   open: `fabric open serves the browser guest on loopback. When this machine runs a provider, the page also lists
 the providers and sends commands to the fleet or to a workspace owner.
 Pass --no-browser to print the URL and leave the server running.`,

@@ -1,4 +1,4 @@
-import { archiveDigestStore, workspaceIndexStore } from "./record-store.ts";
+import { archiveDigestStore } from "./record-store.ts";
 import { buildStore } from "./build-store.ts";
 import { setupStore, stagingStore } from "./staging-store.ts";
 
@@ -22,7 +22,7 @@ export type HostStore = (home: string, unreadable: Set<string>) => Promise<Store
 
 /** Every store under a Fabric home, by its directory there, or `setup` for what lies at the top. A new store belongs here. */
 const hostStores: Readonly<Record<string, HostStore>> = {
-  staging: stagingStore, "root-digests": archiveDigestStore, "group-archives": workspaceIndexStore,
+  staging: stagingStore, "root-digests": archiveDigestStore,
   builds: buildStore, setup: setupStore,
 };
 

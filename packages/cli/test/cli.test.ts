@@ -96,7 +96,6 @@ test("each subcommand's help prints only its own usage and notes", () => {
     [["span", "--help"], [/^  fabric span .* --max-resources/m, /^--max-resources sizes each guest/m]],
     [["on", "--help"], [/--project DIR sends a private copy/, /--live to edit the original/, /--output PATH/]],
     [["batch", "--help"], [/^Batch files accept/m, /--json emits job records/]],
-    [["groups", "--help"], [/plan command in its own native fleet guest/, /paths relative to \/out/, /--workspace DIR/, /--json emits one report/]],
     [["doctor", "-h"], [/optional dependencies/, /--preset portable --no-project/]],
     [["init", "--help"], [/signed release/, /FABRIC_HOME\/service/, /fabric up/]],
     [["add", "--help"], [/trusted SSH alias/, /same release/, /fabric status/]],
@@ -124,17 +123,6 @@ test("each subcommand's help prints only its own usage and notes", () => {
     if (command !== "run") assert.doesNotMatch(result.stdout, /local prefers|Run reports/, args.join(" "));
     if (command !== "share" && command !== "unshare") assert.doesNotMatch(result.stdout, /--allow(?!-guest-network)/, args.join(" "));
   }
-});
-
-test("groups validates the entire plan before it opens the fleet", () => {
-  const file = join(missing, "groups.json");
-  const out = join(missing, "groups-output");
-  const group = { id: "first", command: ["true"], cpus: 1, memoryMiB: 128, outputs: [] };
-  writeFileSync(file, JSON.stringify({ groups: [group, { ...group, id: "second", outputs: [{ path: "../outside" }] }] }));
-  const result = call("groups", file, "--image", "fabric-test:current", "--out", out, "--deadline", "12m", "--json");
-  assert.equal(result.status, 2, result.stderr);
-  assert.equal(result.stdout, "");
-  assert.match(result.stderr, /groups\[1\]\.outputs\[0\]\.path needs a normalized relative file path under \/out/);
 });
 
 test("bench help and invalid-mode usage cover all benchmark modes and flags", () => {
