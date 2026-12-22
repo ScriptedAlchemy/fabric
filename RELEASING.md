@@ -78,7 +78,7 @@ The preview job verifies a global installation, runs `fabric doctor` and boots a
 `@fabric/cli` ships the Wasm kernels and Span programs. Fabric checks the Span and Bazel binaries against their SHA-256 manifests before it runs them.
 
 - **Wasm kernels** `unkernel.wasm`, `unkernel-memory64.wasm` and `unkernel-smp.wasm.gz` in `remote/node`. They run the portable guest on any macOS or Linux host with Node.js 24.20 or newer.
-- **Span guest programs** `fabric-span`, `span-stub`, `span-start` and `mix-work` in `remote/span/linux-arm64`. They run inside ARM64 Linux guests. The host can be any platform that boots such a guest.
+- **Span guest programs** `fabric-span`, `span-stub` and `span-start` in `remote/span/linux-arm64` and `remote/span/linux-amd64`, and the ARM64 `mix-work`. They run inside Linux guests of that architecture. The submitting host can be any platform.
 
 In a full preview, `@fabric/cli` declares four optional dependencies pinned to the same commit. npm can fetch all four to read their `os` and `cpu` fields. It installs only the matching package. Each includes its host's Bazel helper.
 

@@ -25,6 +25,8 @@ export interface SpanSpawn {
   env: string[];
   cwd: string;
   stdin: "stream" | "null-device" | "eof-pipe";
+  /** Bits 0 to 2 identify relayed anonymous stream socket stdio. */
+  sockets?: number;
   supervise?: true;
   uid?: number;
   gid?: number;
@@ -60,10 +62,16 @@ export interface SpanJobMember {
   readonly job: JobId;
 }
 
-/** The first job is the origin. */
+/** The frame format members relay to each other. Raise it with any change to those frames, so a provider with another format refuses its member before boot. */
+export const spanWire = 1;
+/** Where a refusal for another format points. A provider from before the number existed names the same unknown field. */
+export const spanWirePath = "$.span.wire";
+
+/** The first job is the origin. `wire` is present exactly when there is another member to relay to. */
 export interface SpanJob {
   readonly jobs: readonly SpanJobMember[];
   readonly agentBytes: number;
+  readonly wire?: typeof spanWire;
 }
 
 export interface SpanPeerOpen {
@@ -76,9 +84,14 @@ export function parseSpanJob(value: unknown): ParseResult<SpanJob> {
   const path = "$.span";
   const record = recordAt(value, path);
   if (!record.ok) return record;
-  const extra = onlyFields(record.value, ["agentBytes", "jobs"], path);
+  const { agentBytes, jobs, wire } = record.value;
+  const relays = Array.isArray(jobs) && jobs.length > 1;
+  // Compare this first, because another format can also change the fields below.
+  if (wire !== (relays ? spanWire : undefined)) {
+    return fail(spanWirePath, "invalid-value", `This provider relays Span streams in format ${spanWire}. Run the same Fabric version on every member and the submitter.`);
+  }
+  const extra = onlyFields(record.value, ["agentBytes", "jobs", "wire"], path);
   if (extra) return extra;
-  const { agentBytes, jobs } = record.value;
   if (!integer(agentBytes, 1, 32 * spanWindowBytes)) return fail(path, "invalid-value", "Invalid Span agent size.");
   if (!Array.isArray(jobs) || jobs.length < 1 || jobs.length > 64) {
     return fail(path, "invalid-value", "Expected one to 64 Span members.");
@@ -99,7 +112,7 @@ export function parseSpanJob(value: unknown): ParseResult<SpanJob> {
     }
     roster.push({ provider: provider.value, job: job.value });
   }
-  return ok({ agentBytes, jobs: roster });
+  return ok({ agentBytes, jobs: roster, ...(relays && { wire: spanWire }) });
 }
 
 export const encodeSpanPeerOpen = (open: SpanPeerOpen) => textEncoder.encode(JSON.stringify(open));
@@ -140,6 +153,7 @@ export type SpanAgentFrame = SpanHello | SpanSpawn
   | { t: "in"; id: string; data: Uint8Array }
   | { t: "in-end"; id: string }
   | { t: "out"; id: string; fd: 1 | 2; data: Uint8Array }
+  | { t: "out-end"; id: string; fd: 1 | 2 }
   | { t: "credit"; id: string; fd: 0 | 1 | 2; bytes: number }
   | { t: "closed"; id: string; fd: 1 | 2 }
   | { t: "signal"; id: string; signal: number }
@@ -221,16 +235,18 @@ function control(value: unknown): SpanFrame | undefined {
       return;
     }
     case "spawn": {
-      const { root, target, path, argv, env, cwd, stdin, supervise, uid, gid, groups, umask, rlimits } = record;
+      const { root, target, path, argv, env, cwd, stdin, sockets, supervise, uid, gid, groups, umask, rlimits } = record;
       if (stdin !== "null-device" && stdin !== "stream" && stdin !== "eof-pipe") return;
-      if (only("id", "root", "target", "path", "argv", "env", "cwd", "stdin", "supervise", "uid", "gid", "groups", "umask", "rlimits") && nonempty(path) &&
+      if (only("id", "root", "target", "path", "argv", "env", "cwd", "stdin", "sockets", "supervise", "uid", "gid", "groups", "umask", "rlimits") && nonempty(path) &&
           (supervise === true ? root === undefined && target === undefined : processId(root)) && (target === undefined || nonempty(target)) &&
-          (stdin === "null-device" || (stdin === "stream" ? supervise === true : supervise === undefined)) &&
+          (sockets === undefined || supervise === undefined && integer(sockets, 1, 7)) &&
+          (stdin !== "eof-pipe" || supervise === undefined) &&
+          ((typeof sockets === "number" && (sockets & 1) !== 0) === (supervise === undefined && stdin === "stream")) &&
           strings(argv) && nonempty(argv[0]) && strings(env) && text(cwd) && (cwd.startsWith("/") || (supervise === true && cwd === "")) &&
           (supervise === undefined || supervise === true) && (uid === undefined || linuxId(uid)) &&
           (gid === undefined || linuxId(gid)) && (groups === undefined || groupsArray(groups)) &&
           (umask === undefined || integer(umask, 0, 0o777)) && (rlimits === undefined || limitsArray(rlimits))) {
-        return { t, id, ...(processId(root) && { root }), ...(target !== undefined && { target }), path, argv, env, cwd, stdin, ...(supervise && { supervise }), ...(uid !== undefined && { uid }),
+        return { t, id, ...(processId(root) && { root }), ...(target !== undefined && { target }), path, argv, env, cwd, stdin, ...(typeof sockets === "number" && { sockets }), ...(supervise && { supervise }), ...(uid !== undefined && { uid }),
           ...(gid !== undefined && { gid }), ...(groups !== undefined && { groups }), ...(umask !== undefined && { umask }),
           ...(rlimits !== undefined && { rlimits }) };
       }
@@ -242,7 +258,7 @@ function control(value: unknown): SpanFrame | undefined {
       if (only("id", "fd", "bytes") && (fd === 0 || fd === 1 || fd === 2) && integer(bytes, 1, 0x7fffffff)) return { t, id, fd, bytes };
       return;
     }
-    case "closed": {
+    case "closed": case "out-end": {
       const { fd } = record;
       if (only("id", "fd") && (fd === 1 || fd === 2)) return { t, id, fd };
       return;

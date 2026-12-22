@@ -38,7 +38,7 @@ function checkout(t, files = {}) {
   symlinkSync(fileURLToPath(new URL("../node_modules/@rsbuild/core", import.meta.url)), join(root, "node_modules/@rsbuild/core"), "dir");
   for (const file of ["scripts/federation-inputs.mjs", "scripts/build-federation.mjs", "scripts/build-native.mjs", "scripts/test.mjs",
     "packages/cli/src/release-packages.ts", "scripts/pack.mjs", "scripts/native-assets.mjs", "scripts/package-scope.mjs", "scripts/native-image-check.mjs",
-    "test/built-checkout.mjs", "test/native-image-check.mjs", "test/private-home.mjs", "packages/guest/src/native-image.ts"]) {
+    "test/built-checkout.mjs", "test/native-image-check.mjs", "test/private-home.mjs", "test/fixtures/steady-host.mjs", "packages/guest/src/native-image.ts"]) {
     write(file);
     copyFileSync(new URL(`../${file}`, import.meta.url), join(root, file));
   }
@@ -153,6 +153,7 @@ test("the checkout packer takes CLI assets from the configured output directory"
     fixture.write(`packages/${name}/package.json`, "{}");
   }
   fixture.write("packages/cli/dist/cli/main.mjs");
+  fixture.write("packages/cli/dist/session/host.mjs");
   const result = fixture.run(["scripts/pack.mjs"]);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Missing custom-output\/node\/mf-manifest\.json/);

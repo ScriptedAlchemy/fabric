@@ -19,7 +19,7 @@ func TestChildStdinMatchesSpawnMode(t *testing.T) {
 		{StdinStream, os.ModeNamedPipe},
 	} {
 		t.Run(string(tc.stdin), func(t *testing.T) {
-			fds, err := newPipes(tc.stdin)
+			fds, err := newPipes(tc.stdin, 0)
 			if err != nil {
 				t.Fatal(err)
 			}

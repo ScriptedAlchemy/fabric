@@ -2,7 +2,7 @@ import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { encodeSpanPeerOpen, parseSpanControl, parseSpanJob, parseSpanPeerOpen, SpanFrameReader, spanControlBytes,
-  spanDataBytes, spanDataHeaderBytes, spanFrameParts } from "../src/span.ts";
+  spanDataBytes, spanDataHeaderBytes, spanFrameParts, spanWire, spanWirePath } from "../src/span.ts";
 
 const parse = (frame: object) => parseSpanControl(Buffer.from(JSON.stringify(frame)));
 const process = "00112233-4455-6677-8899-aabbccddeeff";
@@ -15,9 +15,18 @@ test("Span link and terminal documents identify the roster and distinguish lost 
   const owner = "SHA256:" + "a".repeat(64);
   const peer = "SHA256:" + "b".repeat(64);
   const jobs = [{ provider: owner, job: root }, { provider: peer, job: process }];
-  assert.deepEqual(parseSpanJob({ jobs, agentBytes: 16 }), { ok: true, value: { jobs, agentBytes: 16 } });
-  assert.equal(parseSpanJob({ jobs: [jobs[0], { provider: peer, job: root }], agentBytes: 16 }).ok, false);
-  assert.equal(parseSpanJob({ jobs, agentBytes: 16, address: "127.0.0.1" }).ok, false);
+  const roster = { jobs, agentBytes: 16, wire: spanWire };
+  assert.deepEqual(parseSpanJob(roster), { ok: true, value: roster });
+  assert.equal(parseSpanJob({ ...roster, jobs: [jobs[0], { provider: peer, job: root }] }).ok, false);
+  assert.equal(parseSpanJob({ ...roster, address: "127.0.0.1" }).ok, false);
+  // One member relays nothing, so it keeps working with a provider from before the format had a number.
+  const alone = { jobs: jobs.slice(0, 1), agentBytes: 16 };
+  assert.deepEqual(parseSpanJob(alone), { ok: true, value: alone });
+  for (const skewed of [{ jobs, agentBytes: 16 }, { ...roster, wire: spanWire + 1, later: true }, { ...alone, wire: spanWire }]) {
+    const parsed = parseSpanJob(skewed);
+    assert.equal(parsed.ok, false);
+    assert.equal(!parsed.ok && parsed.error.path, spanWirePath);
+  }
   const open = { owner, origin: root, target: process };
   const validated = parseSpanPeerOpen(Buffer.from(JSON.stringify(open)));
   assert.deepEqual(parseSpanPeerOpen(encodeSpanPeerOpen(validated)), open);

@@ -21,6 +21,8 @@ const needsBuild = needsFederationBuild || (!existsSync(join(root, "packages/cli
 test("the packed CLI ships JavaScript, and its bin runs from node_modules", { skip: needsBuild, timeout: 180_000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(), "fabric-packed-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
+  // A host without an AMD64 C toolchain builds only the ARM64 agent.
+  const amd64Agent = "linux-amd64" in JSON.parse(readFileSync(join(federationDirectory, "span/manifest.json"), "utf8"));
   const tarballs = packPackages(join(directory, "out"), { buildDir: federationDirectory });
   const cli = tarballs.find(tarball => tarball.name === "@fabric/cli");
   assert.ok(cli);
@@ -35,9 +37,11 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.deepEqual([...paths].filter(path => path.startsWith("dist/cli/")), [bin]);
   assert.ok(!paths.has("dist/src/command.js"), "the command runs only as the bundle");
   assert.ok(paths.has(bin));
+  assert.ok(paths.has("dist/session/host.mjs"), "the SDK carries its standalone guest host");
   for (const file of ["remote/package.json", "remote/node/mf-manifest.json", "remote/node/remoteEntry.js", "remote/node/unkernel.wasm",
     "remote/node/LICENSE", "remote/node/LICENSE-MIT", "remote/node/THIRD-PARTY.md",
-    "remote/span/linux-arm64/fabric-span", "remote/span/linux-arm64/mix-work", "remote/span/linux-arm64/span-stub", "remote/span/linux-arm64/span-start", "remote/span/manifest.json"]) {
+    "remote/span/linux-arm64/fabric-span", "remote/span/linux-arm64/mix-work", "remote/span/linux-arm64/span-stub", "remote/span/linux-arm64/span-start", "remote/span/manifest.json",
+    ...(amd64Agent ? ["fabric-span", "span-stub", "span-start"].map(name => "remote/span/linux-amd64/" + name) : [])]) {
     assert.ok(paths.has(file), file);
   }
   assert.deepEqual([...paths].filter(path => /^(?:setup|remote\/bazel|remote\/node\/native)\//.test(path)), []);

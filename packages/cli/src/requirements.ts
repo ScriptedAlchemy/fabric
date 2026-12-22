@@ -48,7 +48,8 @@ export function requirements(tokens: readonly string[], host = false): Requireme
   return result;
 }
 
-export function matchesRequirements(needs: Requirements, provider: ProviderCapabilities) {
+export function matchesRequirements(needs: Requirements,
+  provider: Pick<ProviderCapabilities, "platform" | "architecture" | "nativeAdmissionRefusal"> & { backends: readonly { kind: string }[] }) {
   return (!needs.platform || provider.platform === needs.platform) &&
     (!needs.architecture || provider.architecture === needs.architecture) &&
     (!needs.backend || provider.backends.some(backend => backend.kind === needs.backend)) &&

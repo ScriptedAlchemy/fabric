@@ -25,6 +25,7 @@ import { projectExport } from "./project.ts";
 import { parseSpanScratch, releaseSpanScratch } from "./span-scratch.ts";
 import { openSpan } from "./span-open.ts";
 import type { OpenSpan } from "./span-open.ts";
+import { guestAdmissionMs } from "./usage.ts";
 import { namedReadyProvider } from "./provider-names.ts";
 
 const maxCommandBytes = 1024 * 1024;
@@ -137,16 +138,17 @@ export async function guestSession(home: string, path: string, record: Environme
     let image = record.image;
     let memoryMiB = record.memoryMiB;
     let chosen: readonly import("@fabric/contract").ReadyProviderView[];
+    const { placeEnvironmentWhenReady } = await import("./environment-placement.ts");
+    const waiting = { signal, deadlineAt: performance.now() + guestAdmissionMs(image !== undefined) };
     if (record.placement) {
-      const { placeEnvironment } = await import("./environment-placement.ts");
-      let placement = placeEnvironment(record, registry.list());
+      let placement = await placeEnvironmentWhenReady(record, registry, waiting);
       if (image !== undefined) {
         const { inspectContainerImage, prepareImageArchive } = await import("./container-image.ts");
         const inspected = await inspectContainerImage(image, "linux/arm64", signal);
         const archive = resources.use(await prepareImageArchive(inspected, signal, home));
         image = inspected.identity;
         await registry.refresh();
-        placement = placeEnvironment(record, registry.list(), archive.root);
+        placement = await placeEnvironmentWhenReady(record, registry, { ...waiting, root: archive.root });
       }
       chosen = placement.providers;
       memoryMiB = placement.memoryMiB;
@@ -156,9 +158,9 @@ export async function guestSession(home: string, path: string, record: Environme
       if (record.network === "direct") {
         assertDirectNetworkingConsent([selected], record.provider ? `environment provider ${record.provider}` : "the local provider");
       }
-      const { placeEnvironment } = await import("./environment-placement.ts");
-      placeEnvironment(record, [selected]);
-      chosen = [selected];
+      const placement = await placeEnvironmentWhenReady(record, registry, { ...waiting,
+        select: views => [namedReadyProvider(views, selected.capabilities.id)] });
+      chosen = placement.providers;
     }
     signal.throwIfAborted();
     const providers = chosen.map(view => view.capabilities.id);
