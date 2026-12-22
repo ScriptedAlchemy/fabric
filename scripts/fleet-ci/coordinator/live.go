@@ -31,9 +31,12 @@ const (
 	stopAfter    = spanLifetime - finishWithin
 	replaceAfter = stopAfter - 2*spanStartup
 	// A member that came back joins with a new Span, at most this often.
-	rejoinAfter  = 10 * time.Minute
-	reopenAfter  = 10 * time.Second
-	liveVariable = "FABRIC_LIVE_SPAN"
+	rejoinAfter = 10 * time.Minute
+	// Providers updated one after another cost one new Span, opened once none has changed for this long. An updated
+	// provider keeps its old guests for an hour, which leaves the old Span's jobs time to end.
+	updateSettles = 5 * time.Minute
+	reopenAfter   = 10 * time.Second
+	liveVariable  = "FABRIC_LIVE_SPAN"
 	// GitHub ends a queued job after this, so an older offer is void.
 	offerLifetime = 24 * time.Hour
 	// A runner that lasts this long has started. One that ends sooner without success has failed to.
@@ -154,6 +157,8 @@ type dispatcher struct {
 
 	upAt       atomic.Int64 // When jobs were last seen able to start, or zero while they are not.
 	opened     time.Time
+	builds     map[string]string // The last Fabric version seen on each machine under the Span.
+	updatedAt  time.Time         // When one of them last changed.
 	openFailed int
 	kept       map[string]time.Time // When to ask again about ended runners that GitHub would not remove.
 	failing    map[string]failure
@@ -338,6 +343,19 @@ func (d *dispatcher) freshLoads(s heldSpan) map[string]MemberLoad {
 	return loads
 }
 
+// updated tells whether a provider under the Span runs another Fabric version than when the Span opened. Its guests there
+// belong to a replaced build, which ends them within the hour.
+func (d *dispatcher) updated(s heldSpan) bool {
+	changed := false
+	for name, build := range d.hosts().builds(s.generation) {
+		if d.builds[name] != build {
+			d.builds[name], d.updatedAt = build, d.now()
+		}
+		changed = changed || s.Builds[name] != build
+	}
+	return changed && d.now().Sub(d.updatedAt) >= updateSettles
+}
+
 // current picks the Span that takes new work, retires older ones, and opens the next one when it is due.
 func (d *dispatcher) current(held []heldSpan) *heldSpan {
 	now := d.now()
@@ -366,7 +384,7 @@ func (d *dispatcher) current(held []heldSpan) *heldSpan {
 			d.openFailed = 0
 		}
 		age := now.Sub(current.Opened)
-		due = current.Recipe != d.next.Recipe || age >= replaceAfter
+		due = d.updated(*current) || current.Recipe != d.next.Recipe || age >= replaceAfter
 		if !due && (age < rejoinAfter || len(d.freshLoads(*current)) == len(d.next.Config.Members)) {
 			return current
 		}
@@ -374,7 +392,8 @@ func (d *dispatcher) current(held []heldSpan) *heldSpan {
 	if now.Before(d.opened.Add(min(10*time.Minute, reopenAfter<<min(d.openFailed, 6)))) {
 		return current
 	}
-	members := d.hosts().members(d.next.Config, now)
+	hosts := d.hosts()
+	members := hosts.members(d.next.Config, now)
 	if len(members) == 0 {
 		return current
 	}
@@ -388,6 +407,7 @@ func (d *dispatcher) current(held []heldSpan) *heldSpan {
 	log.Printf("%s opens a live Span on %s", d.pool.label, strings.Join(members, ", "))
 	next := d.next
 	next.Members, next.Opened = members, now
+	next.Builds = hosts.builds(next)
 	if err := d.spans.open(next); err != nil {
 		log.Printf("%s could not open a live Span: %s", d.pool.label, err)
 	}
@@ -665,7 +685,7 @@ func signalAt(pools []*dispatcher, now time.Time, stopping bool) liveSignal {
 
 func newDispatcher(p pool, c spanConfig, dir string, wake func()) *dispatcher {
 	return &dispatcher{pool: p, next: newGeneration(c, p.platform, runnerCommand), dir: dir, spans: spanDir(dir), now: time.Now, wake: wake,
-		kept: map[string]time.Time{}, failing: map[string]failure{}, proven: map[string]bool{}}
+		builds: map[string]string{}, kept: map[string]time.Time{}, failing: map[string]failure{}, proven: map[string]bool{}}
 }
 
 func live(ctx context.Context, configPath, dir string) error {
