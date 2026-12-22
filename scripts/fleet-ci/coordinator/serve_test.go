@@ -293,7 +293,7 @@ func TestScaleSetCapacityAndSessionFailuresWithdrawReadiness(t *testing.T) {
 			case "acquire":
 				f.acquireErr = errFixture
 			case "session":
-				err = s.runSession(t.Context(), func(context.Context, listener.Scaler) error { return errFixture })
+				err = s.follower("", "").runSession(t.Context(), func(context.Context, listener.Scaler) error { return errFixture })
 			}
 			if failure != "session" {
 				err = s.Scale(t.Context(), jobAvailable(100))

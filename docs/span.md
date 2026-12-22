@@ -41,6 +41,8 @@ On two 20-core ARM64 hosts, this took 1.7 seconds from command to exit. A [span 
 | --- | --- |
 | `--provider NAME` | Picks a machine. Repeat it for each member. |
 | `--origin NAME` | Picks the guest where the command starts |
+| `--origin-cpus N`, `--origin-memory-mib N` | Sizes the origin on its own. Needs `--origin`. Use a small origin when it only starts work on the other members. |
+| `--user USER` | Runs the command as this user instead of the image's |
 | `--image REF`, `--root FILE.tar` | Boots every guest from your Docker image or root archive |
 | `--platform linux/ARCH` | Picks the platform of `--image` or `--root` when the ready providers run more than one |
 | `--backend wasm\|native-vm` | Pins every member to one backend. Without it, each provider chooses. |
