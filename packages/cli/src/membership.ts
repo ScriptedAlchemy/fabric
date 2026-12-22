@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIPv4 } from "node:net";
 import type { Server } from "node:net";
-import { availableParallelism, homedir, networkInterfaces, userInfo } from "node:os";
+import { availableParallelism, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -40,7 +40,7 @@ import { publishPeerReleases } from "@fabric/provider/peer-releases";
 import { createFileExports } from "@fabric/provider/file-exports";
 import { computeMembership, membershipResponse, requestDocument } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
-import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
+import { fabricHome, machineImages, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
 import { savedState } from "@fabric/provider/saved-state";
 import { addHeld, nativeVmUnsupported, nothingHeld, wasmUnsupported } from "@fabric/provider/job-server";
 import { defaultMemoryFloorMiB, hostMemorySampler } from "@fabric/provider/host-memory";
@@ -254,13 +254,6 @@ async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin, spa
     const failed = cleanup.find(item => item.status === "rejected");
     if (failed && !signal.aborted) throw failed.reason;
   }
-}
-
-/** Where all of this user's providers on this machine share the images they fetch. */
-function machineImages() {
-  if (process.env.FABRIC_MACHINE_IMAGES) return resolve(process.env.FABRIC_MACHINE_IMAGES);
-  const cache = process.env.XDG_CACHE_HOME || (process.platform === "darwin" ? join(homedir(), "Library", "Caches") : join(homedir(), ".cache"));
-  return join(cache, "fabric", "images");
 }
 
 type FileExports = Awaited<ReturnType<typeof createFileExports>>;

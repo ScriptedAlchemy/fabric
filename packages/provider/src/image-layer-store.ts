@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, lstatSync, readdirSync, unlinkSync } from "node:fs";
+import { createReadStream, lstatSync } from "node:fs";
 import { link, mkdir, open, readFile, rename, rm, utimes } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -14,7 +14,8 @@ import type { LinkInterface } from "@fabric/contract/transports";
 import { errorMessage, field } from "@fabric/contract/wire";
 import { namedFiles, openRegistryImage, writeVerified } from "./image-registry.ts";
 import type { DocumentCache, ImageFile, Patience } from "./image-registry.ts";
-import { processEnded, startOf } from "./machine-images.ts";
+import { processEnded, readNames, startOf, unlink } from "./machine-images.ts";
+import type { IdleFile } from "./machine-images.ts";
 import { membershipResponse } from "./membership-service.ts";
 
 /** The disk has no room for an image's files now. */
@@ -129,6 +130,32 @@ function limiter({ forOthers, ...all }: typeof registryDownloads) {
   };
 }
 
+/** An unfinished download that its provider left, by its name. */
+function abandoned(name: string) {
+  const [, pid, started] = /^\.(\d+)\.([a-z0-9]+)\..*\.partial$/.exec(name) ?? [];
+  return !!pid && !!started && processEnded(Number(pid), started);
+}
+
+/** The kept layers that no job uses and what ended providers did not finish, without changing anything. */
+export function idleLayers(directory: string): IdleFile[] {
+  return readNames(directory).flatMap(name => {
+    const path = join(directory, name), leftover = abandoned(name);
+    if (!leftover && !parseSha256(name).ok) return [];
+    // A job that uses a layer has one more link to it.
+    const idle = () => {
+      const info = lstatSync(path, { throwIfNoEntry: false });
+      return info?.isFile() && info.nlink === 1 && (!process.getuid || info.uid === process.getuid()) ? info : undefined;
+    };
+    const info = idle();
+    return info ? [{ path, bytes: info.blocks * 512, used: info.mtimeMs, leftover, remove() {
+      const now = idle();
+      if (now?.ino !== info.ino || now.mtimeMs !== info.mtimeMs) return false;
+      unlink(path);
+      return true;
+    } }] : [];
+  });
+}
+
 /** Disk space promised to files that are still being written. */
 interface Claim { bytes: number; path?: string }
 
@@ -139,17 +166,9 @@ interface Claim { bytes: number; path?: string }
 export async function openImageLayers(directory: string, { room, fetch, network, log, timing: changed }: ImageLayerStoreOptions) {
   const timing = { ...defaultTiming, ...changed };
   const pathOf = (digest: Sha256) => join(directory, digest);
-  /** The directory exists once a job has named an image. */
-  function names() {
-    try { return readdirSync(directory); }
-    catch (error) {
-      if (field(error, "code") === "ENOENT") return [];
-      throw error;
-    }
-  }
+  const names = () => readNames(directory);
   for (const name of names()) {
-    const [, pid, started] = /^\.(\d+)\.([a-z0-9]+)\..*\.partial$/.exec(name) ?? [];
-    if (pid && started && processEnded(Number(pid), started)) await rm(join(directory, name), { force: true });
+    if (abandoned(name)) await rm(join(directory, name), { force: true });
   }
   const downloading = limiter(registryDownloads);
   const stop = new AbortController();
@@ -173,14 +192,10 @@ export async function openImageLayers(directory: string, { room, fetch, network,
     for (const { path, bytes, idle } of files().sort((a, b) => a.used - b.used)) {
       if (enough()) break;
       if (!idle || path === keep) continue;
-      forget(path);
+      unlink(path);
       removed += bytes;
     }
     return removed;
-  }
-  function forget(path: string) {
-    try { unlinkSync(path); }
-    catch (error) { if (field(error, "code") !== "ENOENT") throw error; }
   }
 
   const claims = new Set<Claim>();
@@ -240,7 +255,7 @@ export async function openImageLayers(directory: string, { room, fetch, network,
       throw error;
     });
     if (!body || createHash("sha256").update(body).digest("hex") === digest) return body;
-    forget(pathOf(digest));
+    unlink(pathOf(digest));
   }
 
   /** Download one file from its registry into the store. Returns its size. */
@@ -421,7 +436,7 @@ export async function openImageLayers(directory: string, { room, fetch, network,
       for (const { sha256, path } of layers) {
         if (await digestOf(path) === sha256) continue;
         found = true;
-        if (lstatSync(pathOf(sha256), { throwIfNoEntry: false })?.ino === lstatSync(path).ino) forget(pathOf(sha256));
+        if (lstatSync(pathOf(sha256), { throwIfNoEntry: false })?.ino === lstatSync(path).ino) unlink(pathOf(sha256));
         log?.(`fabric: removed a damaged image layer ${sha256}`);
       }
       return found;
@@ -496,7 +511,7 @@ export async function openImageLayers(directory: string, { room, fetch, network,
         }
       }, response).catch(() => {});
       // The caller finds out itself. The next one should not get the same bytes.
-      if (sent === size && hash.digest("hex") !== wanted.sha256) forget(pathOf(wanted.sha256));
+      if (sent === size && hash.digest("hex") !== wanted.sha256) unlink(pathOf(wanted.sha256));
     },
   };
 }

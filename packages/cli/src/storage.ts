@@ -250,7 +250,7 @@ export async function storageOverview(home = fabricHome()) {
     // Everything outside verified idle entries stays protected, even when
     // the cache directories contain unknown files or unfinished builds.
     const idle = bytesOf(cache.entries.filter(entry => entry.kind === name && !protectedImage(entry)));
-    const unused = bytesOf(stores.filter(item => item.store === name || item.path === path));
+    const unused = bytesOf(stores.filter(item => item.store.split("/")[0] === name || item.path === path));
     const reclaimable = bytesOf(cache.actions.filter(entry => entry.kind === name)) + unused;
     usage.push({ name, path, bytes, owner, incomplete,
       reclaimable, protectedBytes: Math.max(0, bytes - idle - unused) });
