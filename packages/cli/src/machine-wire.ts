@@ -16,7 +16,7 @@ export interface WireError {
   fields?: Record<string, unknown>;
 }
 export type WireThrown = { error: WireError } | { value: unknown };
-export type Reply = { type: "return"; value?: unknown } | { type: "throw"; thrown: WireThrown };
+export type Reply = { type: "yield"; value: unknown } | { type: "return"; value?: unknown } | { type: "throw"; thrown: WireThrown };
 
 /** Refuse a value that would arrive as something else, instead of changing it silently. */
 export function requireJson(value: unknown, path: string, above: readonly object[] = []): void {

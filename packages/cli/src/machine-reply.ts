@@ -27,17 +27,23 @@ function decodeThrown(thrown: unknown, depth = 0): unknown {
   return result;
 }
 
-function decodeReply(text: string): Settled {
+function decodeReply(text: string): Settled | { type: "yield"; value: unknown } {
   const decoded = decodeJsonText(text, { maxBytes: replyLimit });
   if (!decoded.ok) invalid(decoded.error.message);
   const reply = decoded.value;
-  if (isRecord(reply) && reply.type === "return") return { type: "return", value: reply.value };
+  if (isRecord(reply) && (reply.type === "return" || reply.type === "yield")) return { type: reply.type, value: reply.value };
   if (isRecord(reply) && reply.type === "throw") return { type: "throw", reason: decodeThrown(reply.thrown) };
   invalid("unknown type");
 }
 
+interface ReplySinks {
+  readonly output?: JobSink | undefined;
+  /** Takes one item. The next is read when it settles. */
+  readonly item?: (value: unknown) => void | Promise<void>;
+}
+
 /** Take the reply out of a job's stdout and pass on the rest, which is the function's own output. */
-export function replyReader(nonce: string, output?: JobSink) {
+export function replyReader(nonce: string, { output, item }: ReplySinks) {
   const start = Buffer.from(replyStart(nonce)), end = Buffer.from(replyEnd);
   let pending = Buffer.alloc(0);
   let within = false;
@@ -57,22 +63,26 @@ export function replyReader(nonce: string, output?: JobSink) {
   return {
     async write(bytes: Uint8Array) {
       pending = Buffer.concat([pending, bytes]);
-      if (!within) {
-        const at = pending.indexOf(start);
-        if (at < 0) return pass(pending.length - partial());
-        await pass(at);
-        pending = pending.subarray(start.length);
-        within = true;
+      for (;;) {
+        if (!within) {
+          const at = pending.indexOf(start);
+          if (at < 0) return pass(pending.length - partial());
+          await pass(at);
+          pending = pending.subarray(start.length);
+          within = true;
+        }
+        const stop = pending.indexOf(end);
+        if (stop < 0) {
+          if (pending.length > replyLimit + end.length) invalid("too large");
+          return;
+        }
+        if (settled) invalid("one after the last");
+        const reply = decodeReply(pending.toString("utf8", 0, stop));
+        pending = pending.subarray(stop + end.length);
+        within = false;
+        if (reply.type === "yield") await item?.(reply.value);
+        else settled = reply;
       }
-      const stop = pending.indexOf(end);
-      if (stop < 0) {
-        if (pending.length > replyLimit + end.length) invalid("too large");
-        return;
-      }
-      if (settled) invalid("more than one");
-      settled = decodeReply(pending.toString("utf8", 0, stop));
-      pending = pending.subarray(stop + end.length);
-      within = false;
     },
     async finish() {
       if (!within) await pass(pending.length);

@@ -2,10 +2,13 @@ import type { JobOptions, JobResult, Outcome } from "@fabric/contract";
 import { createFabric } from "./sdk.ts";
 import type { CommandResult } from "./sdk.ts";
 
-/** What a call needs, of what `run()` can do today. Relative paths start at the file that names the machine, and its directory is the default `source`. */
+/** What a call needs, of what `run()` can do today. Relative paths start at the file that names the machine. */
 export type MachineOptions = Pick<JobOptions, "image" | "platform" | "cpus" | "memoryMiB" | "env" | "cwd" | "user" | "network" |
-  "inputs" | "timeout" | "deadline" | "onStdout" | "onStderr" | "signal"> & { readonly source?: string | false };
-export type Run = (command: readonly [string, ...string[]], options: MachineOptions & { readonly source: string | false; readonly stdin: string }) => Promise<JobResult>;
+  "inputs" | "timeout" | "deadline" | "onStdout" | "onStderr" | "signal"> & {
+  /** A project directory to copy into each job. No files when absent, because every call would copy them again. */
+  readonly source?: string | false;
+};
+export type Run = (command: readonly [string, ...string[]], options: MachineOptions & { readonly source: string | false; readonly stdin: readonly Uint8Array[] }) => Promise<JobResult>;
 
 export function outcome({ settled, diagnostics }: Pick<CommandResult, "settled" | "diagnostics">): Outcome {
   switch (settled?.state) {

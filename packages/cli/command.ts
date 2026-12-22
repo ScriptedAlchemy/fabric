@@ -90,11 +90,6 @@ async function bench(args: string[]) {
       const [{ runBenchCommand }, { benchLocations }] = await Promise.all([import(/* webpackIgnore: true */ "@fabric/bench/cli"), import("./src/build-dir.ts")]);
       return await runBenchCommand(mode, rest, benchLocations);
     }
-    if (mode === "browser") {
-      const [{ browserBenchmarkCommand }, { startBrowserUi }, { buildDir, resultsDir }] =
-        await Promise.all([import(/* webpackIgnore: true */ "@fabric/bench/browser"), import("./src/open.ts"), import("./src/build-dir.ts")]);
-      return await browserBenchmarkCommand(rest, startBrowserUi, { buildDir, resultsDir });
-    }
     if (mode === "mount") {
       const { mountBenchCommand } = await import("./src/bench-mount.ts");
       return await withJobSignals(signal => mountBenchCommand(rest, signal));
@@ -185,15 +180,13 @@ async function dispatch(command: Command, args: string[]): Promise<number> {
     case "quiet": return (await import("./src/quiet.ts")).quietCommand(args).catch(usageFromArguments);
     case "discover": return (await import("./src/status.ts")).discoverCommand(args).catch(usageFromArguments);
     case "status": return (await import("./src/status.ts")).statusCommand(args).catch(usageFromArguments);
+    case "uninstall": return (await import("./src/uninstall.ts")).uninstallCommand(args).catch(usageFromArguments);
     case "storage":
     case "clean": return (await import("./src/storage.ts")).storageCommand(command, args).catch(usageFromArguments);
     case "span": return (await import("./src/span.ts")).spanCommand(args, help).catch(usageFromArguments);
     case "doctor":
       if (args.length) throw new UsageError("fabric doctor takes no arguments.");
       return doctor();
-    case "open":
-      await (await import("./src/open.ts")).openCommand(args);
-      return 0;
     case "share": return job(async signal => (await import("./src/share.ts")).shareCommand(args, signal));
     case "unshare": return job(async signal => (await import("./src/share.ts")).unshareCommand(args, signal));
     case "shell": return (await import("./src/shell.ts")).shellCommand(args);

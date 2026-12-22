@@ -12,6 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { mainModule as bin } from "../packages/cli/src/build-dir.ts";
 import { installService, providerArgs, readServiceRecord, serviceLayout } from "../packages/cli/src/service.ts";
+import { gpuPeakFile } from "../packages/cli/src/host-pressure.ts";
 import { savedState, unreadableSavedState } from "../packages/provider/src/saved-state.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
@@ -127,8 +128,9 @@ test("a restarted join without the invite rejoins the same fabric, and a crashed
   assert.match(unshared.stdout, /Stopped exporting/);
   await share.stop();
   // Install reads the files in `savedState` before it replaces a running service. A JSON file a provider saves and
-  // that table does not list would escape that check.
-  const listedFiles = Object.values(savedState).map(entry => entry.file);
+  // that table does not list would escape that check. The GPU memory peaks, which a GB10 provider keeps, stop no start:
+  // a damaged file counts as no history.
+  const listedFiles = [...Object.values(savedState).map(entry => entry.file), gpuPeakFile];
   for (const home of [seedEnv.FABRIC_HOME, memberHome]) {
     const unlisted = (await readdir(home)).filter(name => name.endsWith(".json") && !listedFiles.includes(name));
     assert.deepEqual(unlisted, [], `${home} holds a saved file that packages/provider/src/saved-state.ts does not list`);

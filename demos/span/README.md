@@ -46,12 +46,10 @@ It covers the core count, a fan-out and the proof of where each worker ran.
 
 For a program, follow these steps on an enrolled machine with a running provider:
 
-1. Start `fabric open --no-browser`.
-2. In another terminal, set `FABRIC_ORIGIN` to the printed URL without `/?guest`.
-3. Keep the same `FABRIC_HOME` as the provider, and run the program:
+Keep the same `FABRIC_HOME` as the provider, and run the program against the build's Node remote:
 
 ```sh
-node demos/span/span.mjs "$FABRIC_ORIGIN/node/mf-manifest.json"
+node demos/span/span.mjs dist/node/mf-manifest.json
 ```
 
 | Variable | Sets |

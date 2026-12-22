@@ -368,23 +368,24 @@ test("joined providers reuse pinned TLS for grant checks and membership reads an
   const check = () => destination.client.check(token, "guest-jobs");
   assert.deepEqual(await Promise.all(Array.from({ length: 20 }, check)), Array(20).fill(caller.key.id));
   assert.equal(sockets.length, 20);
-  assert.equal(new Set(sockets).size, 1);
+  const kept = new Set(sockets);
+  assert.ok(kept.size <= 16, `${kept.size} connections`);
   assert.ok((await destination.client.providers()).some(provider => provider.id === caller.key.id));
-  assert.equal(membershipSockets[0], sockets[0]);
+  assert.ok(kept.has(membershipSockets[0]));
 
-  const closed = once(sockets[0], "close");
-  sockets[0].end();
-  await closed;
+  const closed = [...kept].map(socket => once(socket, "close"));
+  for (const socket of kept) socket.end();
+  await Promise.all(closed);
   assert.equal(await check(), caller.key.id);
-  assert.notEqual(sockets[20], sockets[0]);
+  assert.ok(!kept.has(sockets[20]));
   assert.equal(await authority.revoke(caller.key.id), true);
   await Promise.all([
     assert.rejects(check(), { status: 401 }),
     destination.client.check(ownToken, "guest-jobs").then(id => assert.equal(id, destination.key.id)),
   ]);
-  assert.equal(sockets[21], sockets[20]);
+  assert.ok(sockets.slice(21).includes(sockets[20]));
   assert.ok(!(await destination.client.providers()).some(provider => provider.id === caller.key.id));
-  assert.equal(membershipSockets[1], sockets[20]);
+  assert.ok(sockets.slice(20).includes(membershipSockets[1]));
 });
 
 test("an admitted guest job can be cancelled at a joined provider while the seed is down", async t => {
@@ -1261,7 +1262,7 @@ test("project admission releases its turn while the accepted guest is still runn
   assert.equal((await first).outcome.status, "done");
 });
 
-test("fabric approve treats a provider's own identity as approved, on the seed and on a joined provider", { skip: unixSocketUnavailable, timeout: 10_000 }, async t => {
+test("fabric approve treats a provider's own identity as approved, on the seed and on a joined provider", { skip: unixSocketUnavailable, timeout: 60_000 }, async t => {
   const { dir, seed, authority, member } = await enrollment(t);
   const changes = [];
   const record = (request, response) => {

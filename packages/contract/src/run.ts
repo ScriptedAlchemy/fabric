@@ -43,6 +43,12 @@ export interface GitSource {
   readonly commit: string;
   /** A clone on the submitter that has the commit. What the remote lacks travels from it. */
   readonly repository?: string;
+  /**
+   * Also bring the commits behind this one, without their old files: enough for `git log` and `git merge-base`. `base` is
+   * the full name of a commit to compare with, never a branch: the submitter resolves it, for example to the tip of the
+   * target branch. Its files and those of the merge base come too, for `git diff base...HEAD`.
+   */
+  readonly history?: boolean | { readonly base: string };
 }
 
 export type JobSink = (bytes: Uint8Array) => void | Promise<void>;

@@ -13,7 +13,7 @@ A preset says where one guest runs. `fabric run --preset PRESET` picks it.
 | `local` | This machine | The native VM when this machine has a usable hypervisor, helper and image, otherwise the Wasm guest | `fabric run` |
 | `fleet` | One ready enrolled provider with room. That can be the provider on this machine. | The native VM when that provider's probe passes, otherwise Wasm. Jobs below 128 MiB use Wasm. | `fabric batch`, `fabric run --preset fleet` |
 | `workspace` | The provider that owns the worktree of the current directory | A native process as that provider's OS user | `fabric shell` |
-| `portable` | This machine or this browser tab | The Wasm guest, always | `fabric run --preset portable`, `fabric open` |
+| `portable` | This machine | The Wasm guest, always | `fabric run --preset portable` |
 
 `fabric on TERMS` and `fabric run --requires` select a fleet provider by architecture, backend and host OS. Set the same terms in `fabric.ts` with a static `project` declaration and pass `--placement project`.
 
@@ -21,7 +21,7 @@ A preset says where one guest runs. `fabric run --preset PRESET` picks it.
 export const project = { placement: { requires: ["arm", "host=linux"] } };
 ```
 
-[Choose a machine](placement.md#requirement-terms) lists the terms. [Project settings](project-commands.md#choose-providers-for-a-repository) lists the other `placement` values, including `"auto"`, and the `cache` setting.
+[Choose a machine](placement.md#requirement-terms) lists the terms. [Project settings](project-commands.md#choose-providers-for-a-repository) lists the other `placement` values, and the `cache` setting.
 
 Walkthroughs: [local and portable guests](operators/local-guests.md) · [images and roots](operators/images-and-roots.md) · [fleet run and batch](operators/fleet-jobs.md) · [workspace shell](operators/workspace-shell.md)
 
@@ -58,8 +58,10 @@ A fleet run or span whose image is named by digest, such as `--image alpine@sha2
 
 - The guest finds the digest in `FABRIC_IMAGE`, and the receipt in `root.image.identity`.
 - Providers of one user on one machine keep one copy of the built image in `~/.cache/fabric/images`, or `~/Library/Caches/fabric/images` on a Mac. Set `FABRIC_MACHINE_IMAGES` in the provider's environment to use another directory. It must be on the filesystem of `FABRIC_HOME`, otherwise the provider keeps its own copy and says so in its log.
+- Providers on one local network copy images from each other. A provider first asks all of them for the image. If none has it, one provider downloads it for the whole network: the one with the fastest declared link, and among equals the lowest ID. One that is off, refuses or takes too long is passed over, and the registry comes last. The neighbours together get ten seconds without a new byte of the image. A provider that waits for another's download sees how much has arrived there, so a large layer can take longer. A tailnet does not count as a local network. Every file is checked against the image's digest, whoever sent it, and a provider passes on only files that the named image has.
+- Compressed layers stay in the `layers` directory beside the shared images, 16 GiB at most, for other providers and for later images that share them. They are the first thing a provider removes when it needs space.
 - An image goes when a provider needs its space and no job on the machine uses it. Those unused for longest go first.
-- A provider downloads at most three layers at a time, over HTTPS and from public addresses only. A registry on a private network, a tailnet or the machine itself is refused. So is one whose login tokens come from another domain, such as `lscr.io`, which uses `ghcr.io`. Name the image at that domain instead if it is there. An image may name at most 1,500,000 files. For a private image, name a tag: Docker on the submitting machine then exports it with your login.
+- A provider downloads at most three files at a time from one registry and six in all, for itself and others together, of which others get at most two and three, over HTTPS and from public addresses only. A registry on a private network, a tailnet or the machine itself is refused. So is one whose login tokens come from another domain, such as `lscr.io`, which uses `ghcr.io`. Name the image at that domain instead if it is there. An image may name at most 1,500,000 files. For a private image, name a tag: Docker on the submitting machine then exports it with your login.
 - An image whose user names a group needs `--user` with a numeric group. File capabilities and other extended attributes are not kept.
 - Local runs and `fabric groups` still use Docker.
 
@@ -404,7 +406,7 @@ Load the Node manifest and run `uname -sm`. It prints `Booted Linux aarch64 from
 node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
 ```
 
-- For Chromium, `npm run serve:federation` serves the build with a test page at `http://127.0.0.1:4173/`. Enter `http://127.0.0.1:4173/web/mf-manifest.json` in **HTTP manifest** and click **Boot HTTP remote**. A browser remote needs cross-origin isolation for shared Wasm memory, and that server and `fabric open` set the headers. [Run Linux in a browser tab](operators/browser.md)
+- For Chromium, `npm run serve:federation` serves the build with a test page at `http://127.0.0.1:4173/`. Enter `http://127.0.0.1:4173/web/mf-manifest.json` in **HTTP manifest** and click **Boot HTTP remote**. A browser remote needs cross-origin isolation for shared Wasm memory, and that server sets the headers.
 - `npm test` checks the Node and browser remotes.
 - More Node entry points are in the [Node and Module Federation walkthrough](operators/node-and-federation.md).
 
@@ -603,6 +605,8 @@ The default is a provisional 8192 MiB per disk. Set `--work-disk-mib` on `fabric
 
 On Linux the host creates a private file under `FABRIC_HOME/work-disks`, allocates its blocks with `fallocate`, and formats it with `mkfs.ext4`. It checks the allocated blocks and free inodes after formatting. A direct `runNativeJob()` call uses `work-disks` under the native helper cache unless it receives `workDiskDir`. A caller supplying `workDisk` must provide a private, writable, fully allocated regular file and the filesystem information. `runNativeJob()` verifies the file before taking ownership. QEMU receives the verified open file. The guest checks its size and, when the host formatted it, the filesystem UUID. KVM disables discard and write-zeroes on this device because those operations can release blocks from the host file. The guest limits requests to this disk to 1 MiB and QEMU does not merge them. Larger writes make a Linux host whose free memory is fragmented reclaim and swap memory. Once QEMU holds the disk, Fabric unlinks its pathname. The kernel frees the blocks when the final descriptor closes.
 
+A guest that serves many jobs can use a growing disk on Linux: `workDisks.allocate(mib, signal, { grows: true })`. Its size is a limit, not a reservation. The file takes host space as the guest writes, and the guest agent returns deleted space every minute. It needs 16 GiB free above the disk floor and pending root uploads to start, and `growthRefusal()` says when the guest should take no more jobs. Nothing reserves those 16 GiB, so two guests can start on the same room and an ordinary disk can take it. If the host falls below 5 GiB free, not counting space promised to an upload, Fabric pauses all growing guests and resumes them at 7.5 GiB. Everything in them stops meanwhile, and their filesystems see no failed write. The job's time limits stop too. Below 10 GiB free the provider removes idle cached root images first. After five minutes Fabric ends the guest that grew most since the host last had 10 GiB free, and gives the others five more minutes. Each `openWorkDisks()` store looks after its own guests. A provider opens one, so only an old build and its replacement can each end a guest. No provider asks for such a disk yet.
+
 Work disks on Linux require ext4 or XFS on verified block backing. Fabric follows directory links at setup and refuses an allocation if the resolved directory changes. It refuses loop devices and overlays for work disks. The allocation and format tools operate on the same open file. If the named file changes, Fabric refuses the disk and leaves the replacement alone. A provider that cannot make work disks still advertises its native VM and refuses native jobs with the reason. A local `fabric run` reports the storage error and names `--preset portable`.
 
 The provider keeps 10 GiB free on each filesystem used for work disks and root staging. It allocates a work disk before admitting a native job. If the preparation deadline fires, the provider returns `WorkDiskTimeout` and starts no guest. A root upload's unwritten bytes count against work disks on the same filesystem. The provider reserves the builder's work disk before accepting an archive over TLS or RoCEv2. A compatible ready-built image needs no builder disk. The provider can reclaim idle roots if a disk needs space. Cancellation before publication leaves no new root. A root published before cancellation remains cached.
@@ -687,7 +691,7 @@ npm test -- --project federation test/rstest/federation/release-gate.test.mjs
 <details>
 <summary>What each test command covers</summary>
 
-`npm run test:demos` runs hello, fleet, workspace, share, browser, consumer and application. `npm run test:application` runs the application lifecycle and transport checks plus its real Federation demo without a kernel build. The guest services smoke uses separate guest runtime archives.
+`npm run test:demos` runs hello, fleet, workspace, share, consumer and application. `npm run test:application` runs the application lifecycle and transport checks plus its real Federation demo without a kernel build. The guest services smoke uses separate guest runtime archives.
 
 `npm test` runs the Node suite with Node's test runner and the Federation and Chromium projects with Rstest. When the Wasm kernel is present, Rstest builds and serves the remotes in a temporary directory. A checkout without a kernel still runs the Node tests and prints the reason it skips remote execution.
 

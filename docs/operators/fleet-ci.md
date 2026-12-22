@@ -17,13 +17,14 @@ The [workflow](../../.github/workflows/unkernel.yml) sends every job to a Fabric
 | ARM64 smoke, and the Span and Bazel race tests | `fabric-live-arm64` |
 | Linux helpers | `fabric-live-arm64` |
 | The `arm64` and `arm64-64k` guest images, in one job | `fabric-live-arm64` |
-| Wasm kernel, and the `x86_64` guest image | `fabric-live-x64` |
+| Stored Wasm kernels, and the `x86_64` guest image | `fabric-live-x64` |
+| Wasm kernels built from source | `fabric-live-arm64` |
 | Signed preview on `main` | `fabric-live-x64` |
 | macOS helper | `fabric-macos-arm64`, or `fabric-macos-arm64-main` for `main` |
 
 A guest image without a cached result is built in its job. A job has no Docker, so [`buildah`](../../native/vm-image/container-build.sh) builds the same recipes there. `buildah` calls `newuidmap` first, which a job may not use, and logs that it falls back to a single mapping. That is expected.
 
-The Wasm kernel cannot be built in a job yet. The `kernel` job uses the pair in `.github/kernel` while its sources match, or a cached pair. A pull request that changes the sources must also bring the new pair, built on a machine with Docker.
+The `kernel` job only restores the Wasm kernels. When neither `.github/kernel` nor the cache holds the pair for their sources, the `kernel-build` job builds them the same way. That takes about 15 minutes on ARM64, most of it for LLVM's linker. On x64 it does not finish within a job's 35 minutes.
 
 A pull request from a fork starts no job, because its code must not run on these machines.
 
@@ -90,7 +91,7 @@ The dispatcher publishes whether it takes jobs to `FABRIC_LIVE_SPAN` in the `fab
 - **Damaged state.** A runner or Span file that cannot be read is renamed to `NAME.json.bad` and logged. The dispatcher rebuilds what it needs from the name and from the Spans, and goes on.
 - **Restarts.** Each Span belongs to a holder process that outlives the dispatcher, also through `systemctl --user restart`. A restarted dispatcher finds its Spans and runners under `~/.local/share/fabric-ci/live-state`.
 - **Members.** A Span opens on the configured machines that have memory for its guest at that moment, so one full machine does not keep the others closed. List every machine that may take part.
-- **Replacement.** The dispatcher opens the next Span when its configuration or its own Span code changes, after 6.5 hours, or when more machines have room than the current one uses. New jobs go to the next Span once it is ready. The old one ends with its last job, or after 60 minutes. Members need a provider that allows 8-hour jobs. The next guest is admitted only while its full size is free beside the old one, so leave that much room when you choose `memoryMiB`. If it never fits, the old Span stops taking jobs an hour before the limit and the signal goes down until the next one opens.
+- **Replacement.** The dispatcher opens the next Span when its configuration or its own Span code changes, after 6.5 hours, or when more machines have room than the current one uses. New jobs go to the next Span once it is ready. The old one ends with its last job, or after 60 minutes. Members need a provider that allows 8-hour jobs. The next guest is admitted only while its full size is free beside the old one, so leave that much room when you choose `memoryMiB`. If it does not fit within five minutes after a configuration change, the old Span stops taking jobs and makes room as they end, because a Fabric update ends its guests within the hour. Otherwise the old Span stops taking jobs an hour before the limit. Either way the signal goes down until the next one opens.
 - **Slow disks.** Neither the dispatcher nor the origin needs a particular machine. Any enrolled Linux host will do, but choose one whose disk is not busy, such as gx10-dd3d or gx10-6a8d for ARM64 and ubuntu-main for x64. A slow state write delays only the next start. A runner's own output stays in memory, and its last 2,000 characters are logged if it fails.
 
 `systemctl --user stop fabric-ci-live` stops the dispatcher and leaves its Spans and jobs running. To end them too, run `pkill -f 'fabric-ci-coordinator span '` afterwards.

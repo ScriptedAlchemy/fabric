@@ -6,14 +6,14 @@ import test from "node:test";
 import { jobCaches } from "@fabric/provider/job-caches";
 import { cleanStores } from "../src/host-store.ts";
 
-const signal = AbortSignal.timeout(60_000);
+const { signal } = new AbortController();
 
 /** One entry of a pax tar, as the job launcher and GNU tar write an overlay's upper directory. */
-function entry(name, { type = "0", data = "", link = "", mode = 0o644, major = 0, minor = 0, records = {} } = {}) {
+function entry(name, { type = "0", data = "", link = "", mode = 0o644, major = 0, minor = 0, records = {}, time = 0 } = {}) {
   const block = (name, type, size, link = "") => {
     const header = Buffer.alloc(512);
     header.write(name.slice(0, 100), 0);
-    for (const [value, at] of [[mode, 100], [0, 108], [0, 116], [size, 124], [0, 136], [major, 329], [minor, 337]]) {
+    for (const [value, at] of [[mode, 100], [0, 108], [0, 116], [size, 124], [time, 136], [major, 329], [minor, 337]]) {
       header.write(value.toString(8).padStart(at === 124 || at === 136 ? 11 : 7, "0"), at);
     }
     header.write(type, 156);
@@ -144,6 +144,11 @@ test("an archive from a job cannot reach outside its cache or change an older ve
   await refused(/ends inside an entry/, entry("cut", { data: "x".repeat(2000) }).subarray(0, 600));
   await symlink(await archive(entry("x")), join(home, "link.tar"));
   await assert.rejects(cache.keep(join(home, "link.tar"), signal), { code: "ELOOP" });
+  // A directory's time is set last. By then its parent may be a link to the host.
+  await mkdir(join(outside, "inner"));
+  const before = (await lstat(join(outside, "inner"))).mtimeMs;
+  await cache.keep(await archive(directory("p"), directory("p/inner", { time: 1 }), deleted("p"), entry("p", { type: "2", link: outside })), signal);
+  assert.equal((await lstat(join(outside, "inner"))).mtimeMs, before);
   // Replacing the link and writing the shared file leave the old version alone.
   await cache.keep(await archive(entry("out", { data: "a file now" }), entry("kept", { data: "new", mode: 0o6755 })), signal);
   assert.equal(await read(cache, "kept"), "kept");
@@ -184,6 +189,41 @@ test("a cache whose current version is gone starts again from empty", async t =>
   await keep(entry("b", { data: "b" }));
   const after = await open();
   assert.equal(await read(after, "b"), "b");
+  await after.close();
+});
+
+test("kept files and directories have the times their job left, so tools that compare times stay quiet", async t => {
+  const { open, keep } = await fixture(t);
+  await keep(directory("d", { time: 1000 }), entry("d/old", { data: "a", time: 2000 }),
+    entry("d/exact", { data: "b", records: { mtime: "3000.5" } }), entry("d/link", { type: "2", link: "old", time: 4000 }));
+  const times = async () => {
+    const cache = await open();
+    const found = await Promise.all(["d", "d/old", "d/exact", "d/link"].map(async name => (await lstat(join(cache.directory, name))).mtimeMs / 1000));
+    await cache.close();
+    return found;
+  };
+  assert.deepEqual(await times(), [1000, 2000, 3000.5, 4000]);
+  // A version made from this one keeps them, for directories too.
+  await keep(entry("other", { data: "c" }));
+  assert.deepEqual(await times(), [1000, 2000, 3000.5, 4000]);
+});
+
+test("a cache that would outgrow its limit starts again from empty", async t => {
+  const { machine, caches, archive } = await fixture(t);
+  const limited = jobCaches(machine, { floorBytes: 0, maxBytes: 100_000 });
+  const keep = async name => {
+    const cache = await limited.open("p", "pnpm", "me", signal);
+    const note = await cache.keep(await archive(entry(name, { data: "x".repeat(60_000) })), signal);
+    const before = await readdir(cache.directory);
+    await cache.close();
+    return { note, before };
+  };
+  assert.equal((await keep("first")).note, undefined);
+  const second = await keep("second");
+  assert.match(second.note, /over its limit/);
+  assert.deepEqual(second.before, ["first"], "the job's own version stays as it was");
+  const after = await limited.open("p", "pnpm", "me", signal);
+  assert.deepEqual(await readdir(after.directory), []);
   await after.close();
 });
 
