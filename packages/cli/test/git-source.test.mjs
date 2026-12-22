@@ -146,6 +146,9 @@ test("an address or name that could carry a login, an option or another object i
     assert.throws(() => checkCommit({ git, commit: first }), error => error.name === "GitSourceError" && !error.message.includes("secret"));
   }
   for (const commit of ["main", first.slice(0, 12), "--all", `${first}^`]) assert.throws(() => checkCommit({ git: "https://host/a", commit }), /full object name/);
+  for (const history of [{ base: "main" }, { base: first.slice(0, 12) }, { base: "0".repeat(64) }, {}, "main", null, 1]) {
+    assert.throws(() => checkCommit({ git: "https://host/a", commit: first, history }), /full object name|history is/, JSON.stringify(history));
+  }
   git(clone, ["tag", "-am", "tag", "v1"]);
   const tag = git(clone, ["rev-parse", "v1"]);
   const pack = execFileSync("git", ["pack-objects", "-q", "--stdout"], { cwd: clone, env: environment, input: `${tag}\n${git(clone, ["rev-list", "--objects", "--all"])}\n` });

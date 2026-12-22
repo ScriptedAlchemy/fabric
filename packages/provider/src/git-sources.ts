@@ -62,6 +62,9 @@ export function checkCommit({ git, commit, history }: GitCommit, protocol = "htt
   if (url.username || url.password || url.search || url.hash) {
     throw new GitSourceError("The address of a Git source cannot hold credentials, a query or a fragment. Name a local clone as repository instead.");
   }
+  if (history !== undefined && typeof history !== "boolean" && typeof history?.base !== "string") {
+    throw new GitSourceError("A Git source's history is true, false or { base }.");
+  }
   const base = typeof history === "object" ? history.base : undefined;
   if (!objectName.test(commit) || base !== undefined && (!objectName.test(base) || base.length !== commit.length)) {
     throw new GitSourceError("A Git source needs the commit's full object name.");
