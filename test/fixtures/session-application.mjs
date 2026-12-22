@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -30,12 +31,21 @@ export const { descriptor, open } = expose(CI, ({ resources, readAsset, configur
         return null;
       } finally { await writeFile(join(workspace, "cancelled"), "yes"); }
     },
+    block(ms) {
+      writeFileSync(join(workspace, "blocking"), "");
+      const end = Date.now() + ms;
+      while (Date.now() < end);
+      return null;
+    },
     fail() { throw new Error("fixture build failed"); },
     crash() { process.exit(71); },
     async *events() {
       try { yield 1; yield 2; }
       finally { await writeFile(join(workspace, "stream-returned"), "yes"); }
     },
-    async close() { await writeFile(join(workspace, "service-closed"), "yes"); },
+    async close() {
+      if (configuration?.failClose) throw new Error("fixture close failed");
+      await writeFile(join(workspace, "service-closed"), "yes");
+    },
   };
 });
