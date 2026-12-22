@@ -18,7 +18,8 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # so pinning the indexes pins the toolchain and BusyBox. The base image was
 # built from one snapshot of the same three suites, so apt must read that
 # snapshot: an older one cannot install development packages for the newer
-# libraries the base already holds.
+# libraries the base already holds. apt downloads as root, because a build with
+# one user ID has no other user to switch to.
 RUN base="$({ grep -o 'snapshot\.debian\.org/archive/debian\(-security\)\?/[0-9]*T[0-9]*Z' /etc/apt/sources.list.d/debian.sources || true; } | sed 's|.*/||' | sort -u | paste -sd ' ' -)" && \
     if [ "$base" != "${DEBIAN_SNAPSHOT}" ]; then \
       echo "The base image was built from Debian snapshot '$base', not ${DEBIAN_SNAPSHOT}. Set DEBIAN_SNAPSHOT and the three InRelease digests to that snapshot." >&2; \
@@ -27,6 +28,7 @@ RUN base="$({ grep -o 'snapshot\.debian\.org/archive/debian\(-security\)\?/[0-9]
     rm -f /etc/apt/sources.list.d/* && \
     printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/%s/%s %s main\n' \
       debian "${DEBIAN_SNAPSHOT}" trixie debian "${DEBIAN_SNAPSHOT}" trixie-updates debian-security "${DEBIAN_SNAPSHOT}" trixie-security > /etc/apt/sources.list && \
+    echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/sandbox && \
     apt-get -o Acquire::Retries=5 update && \
     test "$(ls /var/lib/apt/lists/*_InRelease | wc -l)" -eq 3 && \
     printf '%s  /var/lib/apt/lists/snapshot.debian.org_archive_%s_%s_dists_%s_InRelease\n' \
@@ -66,7 +68,7 @@ RUN case "$TARGETARCH" in \
     make -j"$(nproc)" ARCH=$karch $target && \
     mkdir -p /out && cp "arch/$karch/boot/$target" "/out/$target" && cp .config /work/kernel.final.config && \
     echo "$target" > /work/kernel.name
-COPY kernel.Dockerfile build-kernel.sh ./
+COPY kernel.Dockerfile build-kernel.sh container-build.sh ./
 ARG DEBIAN_IMAGE
 RUN cp /usr/bin/busybox /out/busybox && chmod 0755 /out/busybox && \
     kernel="$(cat kernel.name)" && \
@@ -97,7 +99,7 @@ RUN cp /usr/bin/busybox /out/busybox && chmod 0755 /out/busybox && \
       echo '  ],'; \
       echo "  \"packages\": {\"busybox-static\": \"$(version busybox-static)\", \"gcc\": \"$(version gcc)\", \"binutils\": \"$(version binutils)\"},"; \
       echo '  "sources": {'; \
-      for file in kernel.Dockerfile build-kernel.sh kernel.config "kernel.$TARGETARCH.config" patches/*.patch; do echo "    \"$file\": \"$(digest "$file")\","; done; \
+      for file in kernel.Dockerfile build-kernel.sh container-build.sh kernel.config "kernel.$TARGETARCH.config" patches/*.patch; do echo "    \"$file\": \"$(digest "$file")\","; done; \
       if [ "$NATIVE_VM_VARIANT" = arm64-64k ]; then echo "    \"kernel.arm64-64k.config\": \"$(digest kernel.arm64-64k.config)\","; fi; \
       echo "    \"kernel.final.config\": \"$(digest kernel.final.config)\""; \
       echo '  }'; \
