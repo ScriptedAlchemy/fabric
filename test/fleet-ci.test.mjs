@@ -13,7 +13,7 @@ import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
 import slotLimits from "../scripts/fleet-ci/coordinator/slots.json" with { type: "json" };
-import { advertiser, buildTemplate, prepareJob, serveSlots, tools, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
+import { advertiser, buildTemplate, prepareJob, serveSlots, startService, tools, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
 import { downloadGoModules } from "../scripts/go-download.mjs";
 import { lockedPackages, lockOf } from "../scripts/fleet-ci/npm-cache.mjs";
 import { chooseRunners, kernelRunner, placesTaken } from "../scripts/fleet-ci/routing.mjs";
@@ -317,6 +317,14 @@ test("the Mac runner stays advertised while any slot is online, and updates appl
   gates[2].resolve();
   await retried;
   assert.deepEqual(calls, [true, false, false]);
+});
+
+test("a Mac install outlasts the old service's shutdown, and reports a service that never starts", async () => {
+  let attempts = 0, waited = 0;
+  const pause = async milliseconds => { waited += milliseconds; };
+  await startService(() => { if (++attempts <= 31) throw new Error("Bootstrap failed: 5"); }, pause);
+  assert.equal(waited, 31_000);
+  await assert.rejects(startService(() => { throw new Error("Bootstrap failed: 5"); }, pause), /Bootstrap failed/);
 });
 
 test("a Mac runner counts as working only once it listens for jobs", async t => {
