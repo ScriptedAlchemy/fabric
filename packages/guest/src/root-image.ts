@@ -61,13 +61,13 @@ const inodeBytes = 256;
 const compressed: [magic: number[], name: string][] = [[[0x1f, 0x8b], "gzip"], [[0x42, 0x5a, 0x68], "bzip2"],
   [[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00], "xz"], [[0x28, 0xb5, 0x2f, 0xfd], "zstd"]];
 
-export function text(header: Buffer, start: number, length: number) {
+function text(header: Buffer, start: number, length: number) {
   const end = header.indexOf(0, start);
   return header.toString("latin1", start, end === -1 || end > start + length ? start + length : end);
 }
 
 /** A tar number is octal text, or base-256 when the first byte has its high bit set. */
-export function number(header: Buffer, start: number, length: number) {
+function number(header: Buffer, start: number, length: number) {
   if (header[start]! & 0x80) {
     let value = header[start]! & 0x7f;
     for (let index = start + 1; index < start + length; index++) value = value * 256 + header[index]!;
@@ -77,14 +77,14 @@ export function number(header: Buffer, start: number, length: number) {
   return Number.isNaN(value) ? -1 : value;
 }
 
-export function checksumMatches(header: Buffer) {
+function checksumMatches(header: Buffer) {
   let sum = 8 * 32;
   for (let index = 0; index < block; index++) if (index < 148 || index >= 156) sum += header[index]!;
   return sum === number(header, 148, 8);
 }
 
 /** The records of a pax extended header: `LENGTH KEY=VALUE\n`, where LENGTH counts the whole record. */
-export function paxRecords(data: Buffer) {
+function paxRecords(data: Buffer) {
   const records = new Map<string, string>();
   for (let offset = 0; offset < data.length;) {
     const space = data.indexOf(0x20, offset);
