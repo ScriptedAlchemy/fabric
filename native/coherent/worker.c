@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <linux/psci.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -396,6 +397,18 @@ static void timeout_socket(int fd, int option, int seconds) {
         die("configure connected stream");
 }
 
+/* The controller holds stdin open until both workers exit. Without it nothing else would stop a guest that
+ * prints nothing, and the guest would keep its memory on both hosts. */
+static void *controller(void *unused) {
+    (void)unused;
+    struct pollfd in = {.fd = STDIN_FILENO};
+    while (poll(&in, 1, -1) < 0)
+        if (errno != EINTR)
+            die("watch controller");
+    fprintf(stderr, "controller disconnected\n");
+    _exit(1);
+}
+
 static void *console(void *unused) {
     (void)unused;
     uint8_t buf[128];
@@ -491,6 +504,7 @@ int main(int argc, char **argv) {
     }
     timeout_socket(CONTROL, SO_RCVTIMEO, 0);
     atomic_store(&has_remote, !primary);
+    pthread_detach(thread(controller, NULL));
     pthread_t receiver = thread(receive, NULL);
     for (unsigned i = 0; i < ncpus; i++)
         if (local(i))

@@ -66,6 +66,10 @@ guest CPU whose feature registers differ from those of the first. A host also
 refuses unless `--reserve-mib`, 4096 by default, stays available beyond its
 contribution.
 
+Both workers exit when the controller disconnects. The host counts driver memory
+that it can reclaim as available, so a large contribution can still cause memory
+pressure within the reserve.
+
 ```sh
 python3 native/coherent/run.py \
   --primary primary-host --primary-workdir /path/to/coherent \
