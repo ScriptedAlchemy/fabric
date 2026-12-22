@@ -49,6 +49,71 @@ The guest writes outside mounts to a [work disk](../reference.md#work-disks). Th
 
 A host can run this job when `fabric doctor` prints a line such as `native-vm (native) ready via kvm. Image SHA-256 2ffb…0d3d.`
 
+## Import a pinned application into a Span session
+
+Use `createFabric` from `@fabric/cli/sdk` with the contract and release pin supplied by your publisher. Native Span guests run `linux/arm64` or `linux/amd64`. The image must have Node.js 24.20 or newer on its `PATH`. This example uses a local sealed release directory containing `artifact-manifest.json`, `mf-manifest.json`, and the files named by the seal.
+
+```ts
+import { createFabric } from "@fabric/cli/sdk";
+import { CI, pin } from "./ci-contract.js";
+
+await using fabric = createFabric({
+  releases: {
+    pins: [pin],
+    directories: { [pin.artifactManifest]: "./dist/ci-release" },
+  },
+});
+await using span = await fabric.session({
+  resources: "available",
+  image: "node:26.13.1-bookworm-slim",
+});
+const ci = await span.import(CI, { release: pin.artifactManifest });
+```
+
+Each pin has a publisher ID and the SHA-256 digest of its artifact manifest, in the form `{ publisher, artifactManifest }`. Relative directory paths resolve against `createFabric({ project })`, which defaults to the caller's working directory. Omit a digest's directory entry to fetch its pinned bytes from a ready enrolled provider that publishes it with `--publish-release DIR`. Fabric checks the pin and staged files before the guest adopts the release through its verified loader.
+
+`resources: "available"` uses the same per-provider native guest admission as `fabric span --max-resources`. For a prepared filesystem, pass `root: "/path/to/root.tar"` and `platform: "linux/arm64"` in place of `image`. Use `providers` to require specific members and `origin` to choose where the resident Node host starts. Without either, the host starts on the submitting machine’s own provider when it is a member, because that provider exports the session workspace. Otherwise it starts on the first member by name. The session creates an empty writable directory shared by its members. The guest path is available as `span.workspace` and as `resources.workspace` in the capability's `open()` context. The directory is the default working directory for commands in an available-resources session. The session removes it after the members stop. A new session gets a fresh directory. Use an explicit mount for files you need to retain.
+
+Pass `platform: "linux/amd64"` for checks that must run on x86-64, such as a build that ships an x86-64 binary. Fabric picks the eligible x86-64 providers, so the caller names no machine. The guests run natively and Fabric never emulates the other architecture. If no ready provider can run the platform, the session is refused. All members of a session run one instruction set, so a session cannot combine ARM64 and x86-64 machines. The resident application sees `process.arch` as `x64`. An available-resources member on x86-64 gets at most 64 vCPUs, the most its guest kernel brings online.
+
+Pass `platform: "linux/amd64"` for checks that must run on x86-64, such as a build that ships an x86-64 binary. Fabric picks the eligible x86-64 providers, so the caller names no machine. The guests run natively and Fabric never emulates the other architecture. If no ready provider can run the platform, the session is refused. All members of a session run one instruction set, so a session cannot combine ARM64 and x86-64 machines. The resident application sees `process.arch` as `x64`. An available-resources member on x86-64 gets at most 64 vCPUs, the most its guest kernel brings online.
+
+An available-resources session gives each member its own Linux guest and places processes between them at `exec`. Guests [do not share memory](../span.md#what-span-does-not-do). The two-host coherent guest in [PR #73](https://github.com/ScriptedAlchemy/fabric/pull/73) is a separate backend and is intended to run behind this same session API later.
+
+The first import that passes release checks starts the guest Node host. Later imports create their own typed service instances in that same process. Call the contract's unary methods with `await` and its streaming methods with `for await`. Both accept `{ signal }` as a second argument. Instance creation, calls and pending stream pulls have no default time limit, so pass a signal to bound them. One message carries at most 1 MiB of JSON, and each string in it at most 65,536 characters. The guest host itself must start within 30 seconds. If it does not start, a later import can try again. If it exits after starting, open a new session. An import accepts `signal` and JSON `configuration` alongside `release`. Calling `ci.close()` ends that instance. Closing the session disposes its instances and stops the guest host and Span members.
+
+Build the release as a Node Module Federation remote with the container name `RELEASE_NAME_PLACEHOLDER` from `@fabric/client/release/bytes`. Export `descriptor` and `open` from the remote expose with `expose(CI, factory)` from `@fabric/application/expose`. Bundle JS dependencies into the sealed output. A verified release can require Node built-ins and load its own verified chunks. Seal the output with `sealRelease` from `@fabric/client/release/seal`, map the contract ID and version to its expose, and distribute the resulting digest and publisher ID with the contract. Import only the contract and pin on the caller. [Build and seal a release](../module-federation.md#how-a-release-gets-from-a-publisher-to-a-consumer) · [Example Node release build](../../demos/application/rsbuild.config.mjs)
+
+### Session workspace storage
+
+Fabric serves `span.workspace` to each member over 9P from the submitting host. The files live under `FABRIC_HOME/staging/span` unless you [place Span scratch on a data volume](../span.md#put-shared-files-on-a-data-volume). Native guests keep their private work disks and cached root images in separate locations.
+
+The volume rarely limits small writes. A program that writes 4 KiB at a time waits for the export owner after each write, so the network round trip sets its speed. On December 21, 2026 a TraceDecay session started on a MacBook on Wi-Fi while a Mac Studio exported the workspace. `git fetch` wrote its pack in 4 KiB steps at about 0.55 MiB/s. The ping between the two averaged 4.6 ms.
+
+A native guest on the busy Mac Studio reproduced that rate with `dd` when each export operation was delayed by 5 ms. One run per row, with the export on the external volume:
+
+| Added delay | 4 KiB writes | 1 MiB writes |
+| --- | --- | --- |
+| None | 7.58 MiB/s | 178 MiB/s |
+| 5 ms | 0.60 MiB/s | 9.33 MiB/s |
+
+The delay in that table is simulated on one machine.
+
+Small writes are only part of the cost. Linux asks the export owner about each directory on a path at every lookup, so programs that touch many small files wait far longer than their bytes suggest. A complete fetch of the same repository (544 MiB, 436,758 objects, 3,098 branches) ran once each way in one session that started on the exporting Mac Studio:
+
+| Command | Time | Branches stored as |
+| --- | --- | --- |
+| `git fetch` of every branch into an empty repository | 570 s | 3,098 files |
+| `git clone --no-checkout` | 225 s | One `packed-refs` file |
+
+The pack stopped growing after about 110 seconds. Git then resolved deltas until about 200 seconds and spent the last 360 creating one file per branch, with about 28 file calls for each. The host was busy, and the same fetch took 33 seconds on its own disk. From a member on Wi-Fi every one of those calls also waits for the network, so a fetch can look stalled for many minutes after its pack is complete.
+
+- Use `git clone` for the first copy of a repository with many branches, or fetch only the branches you need.
+- Git refuses a repository whose files belong to another user, and guests see workspace files as owned by the exporter's user. Set `safe.directory` for repositories you create in the workspace.
+- Leave `origin` unset, or name the submitting machine’s provider, so a fetch into `span.workspace` stays beside the export.
+- When the origin must be another machine, fetch into a directory under `/span-local` and copy the finished pack or bundle into `span.workspace` with large writes. Processes that name `/span-local` paths stay on that member. [Span storage and lifetime](../span.md#files)
+- Keep shared storage for files that members exchange.
+
 ## Add Fabric to your own Module Federation host
 
 A host that already uses `@module-federation/runtime` adds Fabric as one more remote and a plugin. Save this as `host.mjs`:

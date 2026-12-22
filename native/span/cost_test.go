@@ -75,7 +75,7 @@ func TestPlacementCostObservations(t *testing.T) {
 	if probes(unknown) {
 		t.Fatal("a probe is already outstanding")
 	}
-	p.probing = false
+	p.probeFamily = 0
 	if probes(unknown) {
 		t.Fatal("another probe is too soon")
 	}
@@ -86,6 +86,64 @@ func TestPlacementCostObservations(t *testing.T) {
 	p.observeRemote(heavy, 500*ms, 40*ms, 40*ms, false)
 	if facts(heavy).setup <= 40*ms {
 		t.Fatal("a slower transfer did not raise the measured setup cost")
+	}
+}
+
+// Local wall time bounds useful work from above, so it can lower an estimate but never raise it. The numbers are from a
+// Node child that echoes 2 MiB: a remote run spends 35 ms of its 313 ms on CPU and a contended local run takes 130 ms.
+func TestLocalWallTimeNeverRaisesAMeasuredEstimate(t *testing.T) {
+	const ms = time.Millisecond
+	const echo, small, shrunk = 1, 2, 3
+	var p placementCosts
+	p.observeRemote(echo, 337*ms, 313*ms, 35*ms, true)
+	p.observeRemote(small, 700*ms, 54*ms, 35*ms, true)
+	p.observeRemote(shrunk, 400*ms, 300*ms, 280*ms, true)
+	p.setup, p.deviation = 200*ms, 0
+	for range 24 {
+		p.observeLocal(echo, 130*ms)
+		p.observeLocal(small, 55*ms)
+		p.observeLocal(shrunk, 20*ms)
+	}
+	if got := p.families[echo].cpu; got != 0 {
+		t.Errorf("waiting in contended local runs became %v of useful CPU", got)
+	}
+	if got := p.families[small].cpu; got != 35*ms {
+		t.Errorf("contended local runs changed a 35 ms measurement to %v", got)
+	}
+	if got := p.families[shrunk].cpu; got >= 40*ms {
+		t.Errorf("short local runs left a stale estimate of %v", got)
+	}
+	p.setup = 40 * ms
+	if d, probe := p.decide(busyProbeFacts(), echo, costHint{}, true); d.Reason != ReasonBreakEven || probe {
+		t.Errorf("a stream-heavy child went remote again: %+v, probe %v", d, probe)
+	}
+}
+
+// A family seen only in contended local runs has an upper bound, not a measurement. The bound can show that it is too
+// cheap to offload. When it cannot, one remote run measures the family before the model places more of it.
+func TestLocalWallTimeAloneOnlyEarnsAProbe(t *testing.T) {
+	const ms = time.Millisecond
+	const echo, tiny = 1, 2
+	facts := busyProbeFacts()
+	facts.Running = 16
+	p := placementCosts{setup: 150 * ms, attempt: attemptsBetweenProbes}
+	p.observeLocal(echo, 130*ms)
+	p.observeLocal(tiny, 2*ms)
+	if d, probe := p.decide(facts, tiny, costHint{}, true); d.Reason != ReasonBreakEven || probe {
+		t.Fatalf("a command bounded at 2 ms left the origin: %+v, probe %v", d, probe)
+	}
+	if d, probe := p.decide(facts, echo, costHint{}, true); d.Where != Remote || !probe {
+		t.Fatalf("a bounded family was not measured first: %+v, probe %v", d, probe)
+	}
+	p.startProbe(echo)
+	if d, probe := p.decide(facts, echo, costHint{}, true); d.Where != Local || probe {
+		t.Fatalf("a bound placed a second process during the probe: %+v, probe %v", d, probe)
+	}
+	// A sibling's result can arrive first. It replaces the bound instead of averaging with it.
+	p.observeRemote(echo, 337*ms, 313*ms, 35*ms, false)
+	p.probeFamily, p.attempt = 0, p.nextProbe
+	if d, probe := p.decide(facts, echo, costHint{}, true); d.Reason != ReasonBreakEven || probe || p.families[echo].cpu != 0 {
+		t.Fatalf("a measured waiting family stayed remote: %+v, probe %v, cpu %v", d, probe, p.families[echo].cpu)
 	}
 }
 
@@ -131,18 +189,20 @@ func TestPlaceColdBurst(t *testing.T) {
 		name                  string
 		remote                int
 		hint                  string
+		sockets               bool
 		wantLocal, wantRemote int
 	}{
-		{"two peers, a hint below the cold floor", 10, "cpu:5s", 27, 53},
-		{"one peer", 5, "cpu:1s", 40, 40},
-		{"short CPU", 10, "cpu:1ms", 79, 1},
-		{"unknown", 10, "", 79, 1},
-		{"shared data", 10, "io", 80, 0},
+		{"two peers, a hint below the cold floor", 10, "cpu:5s", false, 27, 53},
+		{"one peer", 5, "cpu:1s", false, 40, 40},
+		{"short CPU", 10, "cpu:1ms", false, 79, 1},
+		{"unknown", 10, "", false, 79, 1},
+		{"unknown independent subprocesses", 10, "", true, 70, 10},
+		{"shared data", 10, "io", false, 80, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			const family = 1
 			var p placementCosts
-			f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 5, RemoteCapacity: c.remote}
+			f := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 5, RemoteCapacity: c.remote, SocketStdio: c.sockets}
 			hint := costHintFromEnv([]string{"FABRIC_SPAN_COST=" + c.hint})
 			reasons := make(map[Reason]int)
 			// All execs arrive before the first remote exit supplies a setup sample.
@@ -167,6 +227,18 @@ func TestPlaceColdBurst(t *testing.T) {
 				t.Fatalf("got %d local and %d remote, want %d and %d: %v", f.Running, f.RemoteRunning, c.wantLocal, c.wantRemote, reasons)
 			}
 		})
+	}
+}
+
+func TestSocketStdioBurstUsesOnlyTheFamilyBeingMeasured(t *testing.T) {
+	var p placementCosts
+	facts := ExecFacts{PathLen: 9, StubPathLen: 3, CPUs: 1, Running: 1, RemoteCapacity: 4, SocketStdio: true}
+	p.startProbe(1)
+	if d, probe := p.decide(facts, 1, costHint{}, true); d.Where != Remote || probe {
+		t.Fatalf("a sibling can use an idle peer without a second probe: %+v (%v)", d, probe)
+	}
+	if d, probe := p.decide(facts, 2, costHint{}, true); d.Where != Local || probe {
+		t.Fatalf("an unrelated family waits for its own probe: %+v (%v)", d, probe)
 	}
 }
 
