@@ -25,7 +25,7 @@ export function guestResult(job, result = {}) {
 
 /** Exercise the provider's TLS routes and peer job calls with an in-process guest adapter. */
 export async function providerFixture(t, { cleanup = () => {}, startGuest = () => ({}), guestBackends = [wasmBackend],
-  owner, connectSpanPeer, observePeer, workspaces, roots, workDisks, admissionRefusal, idleCores, protectedMemoryMiB, admissionLog, directory: suppliedDirectory, host = {}, limits = {},
+  owner, connectSpanPeer, observePeer, workspaces, roots, workDisks, admissionRefusal, idleCores, heldElsewhere, protectedMemoryMiB, admissionLog, directory: suppliedDirectory, host = {}, limits = {},
   allowGuestNetwork = false, nativeDirectNetwork, nativeDirectNetworkReason,
   readAvailableMemoryMiB = () => 65_536 } = {}) {
   const directory = suppliedDirectory ?? await mkdtemp(join(tmpdir(), "fabric-provider-test-"));
@@ -58,7 +58,7 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
     requestCert: true, rejectUnauthorized: false, minVersion: "TLSv1.3" }, ...adapter, guestBackends,
     allowGuestNetwork, ...(nativeDirectNetwork !== undefined && { nativeDirectNetwork }),
     ...(nativeDirectNetworkReason !== undefined && { nativeDirectNetworkReason }),
-    idleCores, protectedMemoryMiB, admissionLog, readAvailableMemoryMiB, roots, ...(connectSpanPeer && { connectSpanPeer }), ...(workDisks && { workDisks }) };
+    idleCores, heldElsewhere, protectedMemoryMiB, admissionLog, readAvailableMemoryMiB, roots, ...(connectSpanPeer && { connectSpanPeer }), ...(workDisks && { workDisks }) };
   server = workspaces ? await createWorkspaceServer({ ...common, workspaces, name: host.name ?? "test",
     cpus: config.maxCpus, concurrency: config.concurrency, maxSeconds: config.maxSeconds, memoryFloorMiB: config.memoryFloorMiB,
     maxMemoryMiB: config.maxMemoryMiB, memoryBudgetMiB: config.memoryBudgetMiB })

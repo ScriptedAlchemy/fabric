@@ -599,6 +599,9 @@ export async function createFileExports(options: {
       }));
     },
 
+    /** Whether anything still depends on this process: a published export, one on its way in or out, or a mount. */
+    busy: () => published.size + publishing.size + retiring.size + bindings.size > 0,
+
     async publish(value: unknown, hold?: ServerResponse, publicationId?: string): Promise<PublishedExport> {
       if (closing) throw new MembershipError(503, "The file exports are shutting down");
       const parsed = parseFilePublication(value);

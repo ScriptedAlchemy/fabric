@@ -37,8 +37,8 @@ async function fixture(t) {
   t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2030, 0, 1) });
   t.mock.method(console, "log", () => {});
   Object.assign(control, { self, stage: Promise.withResolvers(), done: Promise.withResolvers(), handoffs: 0,
-    atHandoff: undefined, beforeWrite: undefined, afterWrite: undefined, beforeRemove: undefined });
-  const host = { home, self, busy: () => undefined, signal: new AbortController().signal };
+    atHandoff: undefined, beforeWrite: undefined, afterWrite: undefined });
+  const host = { home, self, signal: new AbortController().signal };
   const provider = await providerUpdates(host);
   const id = randomUUID();
   async function send(kind, requestId = id) {
@@ -56,67 +56,15 @@ async function fixture(t) {
   return { home, host, provider, send, run };
 }
 
-for (const when of ["acquiring", "releasing"]) {
-  test(`a manual pause survives ${when} the update pause`, async t => {
-    const { home, host, run } = await fixture(t);
-    const manual = join(home, "quiet-until");
-    control[when === "acquiring" ? "beforeWrite" : "beforeRemove"] = async file => {
-      if (file.endsWith("quiet-until")) await quietCommand(["2h"]);
-    };
-    host.busy = () => { t.mock.timers.tick(1_800_000); return "active job"; };
-    assert.equal((await run()).phase, "busy");
-    const expected = when === "acquiring" ? "2030-01-01T02:00:00.000Z" : "2030-01-01T02:30:00.000Z";
-    assert.equal(await readFile(manual, "utf8"), expected);
-    assert.equal(quietState(home).reason, `This provider is quiet until ${expected}`);
-    await quietCommand(["off"]);
-    assert.equal(quietState(home), undefined);
-    assert.equal(control.handoffs, 0);
-  });
-}
-
-for (const action of ["expires", "is cleared"]) {
-  test(`the provider stays quiet through handoff when a manual pause ${action}`, async t => {
-    const { home, run } = await fixture(t);
-    await quietCommand(["1s"]);
-    let atSwap, atHandoff;
-    control.beforeWrite = async (_file, state) => {
-      if (state?.phase !== "swapping") return;
-      if (action === "expires") t.mock.timers.tick(1_000);
-      else await quietCommand(["off"]);
-      atSwap = quietState(home);
-    };
-    control.atHandoff = () => { atHandoff = quietState(home); };
-    assert.match((await run()).why, /fixture stopped at helper launch/);
-    assert.equal(control.handoffs, 1);
-    assert.match(atSwap?.reason ?? "", /00:45:00/);
-    assert.deepEqual(atHandoff, atSwap);
-    assert.equal(quietState(home), undefined);
-  });
-}
-
-test("the original provider stays quiet even if the update deadline passes after handoff", async t => {
+test("an update never pauses its provider and leaves a manual pause alone", async t => {
   const { home, run } = await fixture(t);
-  let overdue, expiry;
-  control.beforeWrite = (_file, state) => {
-    if (state?.phase === "swapping") expiry = Date.parse(state.quietUntil);
-  };
-  control.atHandoff = () => {
-    t.mock.timers.tick(expiry - Date.now());
-    overdue = quietState(home);
-  };
+  let atHandoff = "unset";
+  control.atHandoff = () => { atHandoff = quietState(home); };
   assert.match((await run()).why, /fixture stopped at helper launch/);
-  assert.match(overdue?.reason ?? "", /fleet update/);
-  assert.equal(quietState(home), undefined);
-});
-
-test("an update that outlives its pause before handoff stops without restarting", async t => {
-  const { home, run } = await fixture(t);
-  control.beforeWrite = (_file, state) => {
-    if (state?.phase === "swapping") t.mock.timers.tick(Date.parse(state.quietUntil) - Date.now());
-  };
-  assert.match((await run()).why, /pause expired/);
-  assert.equal(control.handoffs, 0);
-  assert.equal(quietState(home), undefined);
+  assert.equal(control.handoffs, 1);
+  assert.equal(atHandoff, undefined);
+  await quietCommand(["2h"]);
+  assert.equal(await readFile(join(home, "quiet-until"), "utf8"), "2030-01-01T02:00:00.000Z");
 });
 
 for (const when of ["beforeWrite", "afterWrite"]) {
@@ -127,7 +75,7 @@ for (const when of ["beforeWrite", "afterWrite"]) {
       if (state?.phase === "swapping") reply = await send("cancel");
     };
     const terminal = await run();
-    assert.equal(reply.state.phase, "draining");
+    assert.equal(reply.state.phase, "staging");
     assert.equal(terminal.phase, "cancelled");
     assert.equal(control.handoffs, 0);
     assert.equal(quietState(home), undefined);
@@ -148,8 +96,8 @@ test("a different update ID cannot cancel the swap", async t => {
 test("a cancellation after helper handoff is refused", async t => {
   const { run, send } = await fixture(t);
   let reply;
-  control.beforeRemove = async file => {
-    if (file.endsWith("quiet-until")) reply = await send("cancel");
+  control.beforeWrite = async (_file, state) => {
+    if (state?.phase === "failed") reply = await send("cancel");
   };
   assert.match((await run()).why, /fixture stopped at helper launch/);
   assert.match(reply.refused, /swapping/);
