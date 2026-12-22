@@ -22,6 +22,7 @@ import { vitestCommand } from "./vitest-guest.ts";
 import type { Timing } from "./vitest-plan.ts";
 import type { GuestRequest } from "./local.ts";
 import type { ProjectCopy } from "./project-copy.ts";
+import type { LiveSpan } from "./live-span.ts";
 import { parseMountArgument, processMountRefusal } from "./mount-argument.ts";
 import { checkInputs, parseInputs } from "./job-inputs.ts";
 import type { StagedInputs } from "./job-inputs.ts";
@@ -483,7 +484,8 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   using store = await history();
   const previous = options.span ? vitestHistory(store.list(), workload) : undefined;
   let selected: Submission;
-  if (sources.length > 1 && mode === "fleet") {
+  const live = mode === "fleet" && action === "run" ? await liveSpanFor(plan, fabricHome(), cancelled) : undefined;
+  if (!live && sources.length > 1 && mode === "fleet") {
     const { selectSubmission, typicalExecMs } = await import("./fleet-selection.ts");
     const execMs = options.target || primaryOnly || options.stdin ? undefined : typicalExecMs(store.list(), workload);
     selected = await selectSubmission(sources, {
@@ -504,14 +506,28 @@ export async function run(args: RunArguments, cancelled: AbortSignal, help: () =
   const policy = cache?.cachePolicy();
   const reports = runReporter(options.reportFd);
   try {
-    const jobSpec = selected ? { ...spec, reason: spec.reason + " " + selected.reason } : spec;
+    const jobSpec = live ? { ...spec, reason: `${spec.reason} It runs beside other jobs in the live Span ${live.record.name}.` } : selected ? { ...spec, reason: spec.reason + " " + selected.reason } : spec;
     return await reports.finish(store, cancelled, store.track(jobSpec, cancelled, job =>
-      execute(plan, reports.started(job), reports, { selected, cacheEnv, previous }), options.recordFd));
+      execute(plan, reports.started(job), reports, { selected, cacheEnv, previous, live }), options.recordFd));
   } finally {
     if (cache && policy) {
       await cache.manageCache(fabricHome(), policy, false).catch(error => reports.report(`fabric: cache cleanup failed ${error.message}`));
     }
   }
+}
+
+/** The running live Span that can take this run, or undefined when it needs a guest of its own. */
+async function liveSpanFor({ options, gitMounts, projectCache }: PlannedRun, home: string, signal: AbortSignal) {
+  const { request, project } = options;
+  if (!request.root || !request.command || request.user !== undefined || options.stdin || options.live || options.mounts.length || projectCache) return;
+  const directories = gitMounts.map(mount => mount.host);
+  if (project) {
+    const git = join(project, ".git");
+    if ((await lstat(git).catch(() => undefined))?.isDirectory()) directories.push(git);
+  }
+  const { findLiveSpan } = await import("./live-span.ts");
+  return findLiveSpan(home, { root: request.root, network: options.network, size: request.size, target: options.target,
+    needs: options.needs, architecture: options.architecture, directories }, signal);
 }
 
 /** Lines about a run go to stderr, or to --report-fd, which also takes the JSON receipt. */
@@ -581,8 +597,9 @@ export function recordReceipt(job: Pick<JobContext, "update">, receipt: Receipt,
 }
 
 async function execute({ options, access, members, gitMounts, rootDeadline }: PlannedRun, job: JobContext, reports: ReturnType<typeof runReporter>,
-  { selected, cacheEnv, previous }: {
+  { selected, cacheEnv, previous, live }: {
     selected: Submission;
+    live: LiveSpan | undefined;
     cacheEnv: CacheEnvironment | undefined;
     previous: readonly Timing[] | undefined;
   }) {
@@ -641,6 +658,7 @@ async function execute({ options, access, members, gitMounts, rootDeadline }: Pl
   };
 
   let staged: StagedInputs | undefined;
+  let folder: { directory: string; discard(): Promise<void> } | undefined;
   try {
     const status = await guest();
     const network = isolatedNetworkFailure(options.network, status !== 0, tail.bytes);
@@ -651,12 +669,14 @@ async function execute({ options, access, members, gitMounts, rootDeadline }: Pl
     // A fleet guest read its inputs through an export, which must be gone before the staged files are.
     const kept = await staged?.discard(preset === "fleet");
     if (kept) report(`fabric: kept ${kept} because its export could not be confirmed withdrawn.`);
+    await folder?.discard();
   }
 
   async function guest() { try {
     const { fabricHome } = await import("@fabric/provider/provider-identity");
     const home = selected?.home ?? fabricHome();
-    if (options.inputs.length) staged = await (await import("./job-inputs.ts")).stageInputs(home, job.id, options.inputs, signal);
+    if (live) folder = await (await import("./live-span.ts")).liveJobDirectory(live, job.id);
+    if (options.inputs.length) staged = await (await import("./job-inputs.ts")).stageInputs(home, job.id, options.inputs, signal, folder?.directory);
     for (const { name, bytes, sha256 } of staged?.inputs ?? []) report(`fabric: input ${jobInputPath(name)} · ${bytes} bytes · sha256 ${sha256}`);
     const { id } = preset === "fleet" ? { id: undefined } : await (await import("@fabric/provider/provider-identity")).providerIdentity().catch(error => {
       throw new Error(`Could not initialize Fabric provider identity. ${errorMessage(error)}`, { cause: error });
@@ -669,9 +689,15 @@ async function execute({ options, access, members, gitMounts, rootDeadline }: Pl
         ...(members && { members }), ...(options.needs && { needs: options.needs }), ...(cacheEnv && { cacheEnv }), project: options.project, projectGit: gitMounts, stdin: !!options.stdin, job,
         ...(previous && { vitest: { previous, verified: result => job.update({ vitest: result }) } }), ...(staging && { copy: staging }),
         ...(staged && { inputs: staged }) });
-      if (access !== "copy") return await fleet();
+      const start = async (copy?: Promise<ProjectCopy>) => {
+        const status = live && folder ? await (await import("./live-span.ts")).runLive(live, folder.directory, requested, io,
+          { target: options.target, projectGit: gitMounts, job, ...(copy && { copy }), ...(staged && { inputs: staged }) }) : undefined;
+        // The live Span ended before it started the command. The job gets a guest of its own.
+        return status ?? await fleet(copy);
+      };
+      if (access !== "copy") return await start();
       const { runOnCopy } = await import("./project-copy.ts");
-      return await runOnCopy(home, options.project!, options.outputs, job, report, signal, fleet);
+      return await runOnCopy(home, options.project!, options.outputs, job, report, signal, start, folder?.directory);
     }
     const { request, image } = await resolveGuestRequest(requested,
       reference === undefined ? undefined : { reference, platform: guestPlatform(hostArchitecture) }, signal);

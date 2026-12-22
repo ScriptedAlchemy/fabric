@@ -259,6 +259,27 @@ Guests default to `--network isolated`. `fabric env create dev --network direct`
 
 Direct networking needs the selected provider's approval. Start that provider with `--allow-guest-network`, or start the local provider with it when `--on` is omitted. `start`, `exec` and `shell` check approval when the guest starts. If approval is missing, they refuse before publishing the workspace export or booting a guest. A provider also refuses a direct job before reservation, work disk allocation or boot. Creating an environment with direct networking does not start a guest, and missing approval does not fail `create`. Snapshots and forks keep the network setting, and environment jobs record it.
 
+## Run many jobs in standing guests
+
+Create an environment with `--jobs` to keep guests running for `fabric run`. Later runs with the same root start inside them instead of booting a guest and reserving its cores and memory.
+
+```sh
+fabric env create live --jobs --root dev.tar --span --provider small --provider gx10-a --provider gx10-b \
+  --cpus 20 --memory-mib 65536 --network direct --share ~/projects/app/.git
+fabric run --preset fleet --project . --root dev.tar -- pnpm test
+```
+
+The run needs no new flag, and nobody has to start the guests. A run that finds them down boots its own guest as usual and starts them for the next one. `fabric env stop live` keeps them down until `fabric env start live`.
+
+Each job gets a fresh copy of the project, its own processes and a private writable copy of the root on the disk of the machine Span picks. Everything it wrote is removed when it ends, except files named with `--output`. The first provider only relays output and gets a small guest. The others get the size you name, reserved once for the life of the environment.
+
+- `--memory-mib` on a run limits that job, 2048 MiB when omitted. It reserves nothing. A job that passes the limit is killed and exits 137. `--cpus` gives it that many of the guest's cores, one when omitted, and `nproc` shows them. Other jobs can use the same cores.
+- `--share DIR` lets jobs read a host directory. A project's Git directory must be inside one, or the run boots its own guest.
+- A run also boots its own guest when it uses another root, `--image`, `--stdin`, `--mount`, `--live` or `--user`, asks for more cores or memory than a member has, or names a provider or requirement the Span does not meet.
+- A job is root in its own files and processes only. It has its own range of user IDs, its own loopback and its own memory limit, but it shares the kernel and the disk's free space with the others. A guest of its own is the stronger separation.
+- A command killed by a signal exits 128 plus the signal. In a guest of its own the run exits 1.
+- The guests take no more jobs after seven hours, when a machine is lost or when Fabric is updated. They end with the last running job, or an hour later. A lost machine ends its own jobs as `lost`. If all the guests are lost, their jobs end as `unknown`. Fabric repeats neither. `last-error` in the environment's directory says why it ended.
+
 ## Input, output and files
 
 - `exec` forwards arguments after `--` and returns the guest command's exit status. Use `--stdin` to stream input. Otherwise the command sees EOF.

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createWriteStream } from "node:fs";
 import type { BigIntStats } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readdir, readlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, readlink, writeFile } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -176,6 +176,9 @@ async function* tree(project: string, prefix: string, entries: FrozenEntry[], si
   yield* fromDisk(project, files.disk.map(relative).filter(wanted), entries, signal);
 }
 
+/** Every directory above a relative path, outermost first. */
+const parents = (path: string) => path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"));
+
 /** The archive in megabyte writes, closed by the two zero blocks that end a tar. */
 async function* batched(chunks: AsyncIterable<Buffer>) {
   let held: Buffer[] = [], bytes = 0;
@@ -195,14 +198,18 @@ async function* batched(chunks: AsyncIterable<Buffer>) {
  * A Git project contributes its tracked and unignored files; any other directory everything but node_modules.
  * Declared outputs are left out so that a result the command did not produce cannot be published.
  */
-export async function stageProjectCopy(home: string, project: string, outputs: readonly string[], signal: AbortSignal): Promise<ProjectCopy> {
+export async function stageProjectCopy(home: string, project: string, outputs: readonly string[], signal: AbortSignal, parent?: string): Promise<ProjectCopy> {
   const started = performance.now();
-  const scratch = await mkdtemp(join(await stagingDirectory(home, "project-copy"), "copy-"));
+  const scratch = await mkdtemp(join(parent ?? await stagingDirectory(home, "project-copy"), "copy-"));
   const discard = () => removeTree(scratch);
   try {
     const archiveDirectory = join(scratch, "archive"), outputsDirectory = join(scratch, "outputs");
-    await mkdir(archiveDirectory, { mode: 0o700 });
-    await mkdir(outputsDirectory, { mode: 0o700 });
+    // Only this user can enter the scratch directory above. On a live Span the job is another user to these files.
+    for (const [directory, mode] of [[archiveDirectory, 0o755], [outputsDirectory, 0o777],
+      ...outputs.flatMap(path => parents(path).map(parent => [join(outputsDirectory, parent), 0o777] as const))] as const) {
+      await mkdir(directory, { recursive: true });
+      await chmod(directory, mode);
+    }
     const dotGit = await lstat(join(project, ".git")).catch(() => undefined);
     const entries: FrozenEntry[] = [];
     async function* contents() {
@@ -210,8 +217,8 @@ export async function stageProjectCopy(home: string, project: string, outputs: r
       if (dotGit?.isFile()) yield* fromDisk(project, [".git"], entries, signal);
       yield* tree(project, "", entries, signal, new Set(outputs));
     }
-    await pipeline(batched(contents()), createWriteStream(join(archiveDirectory, "project.tar"), { flags: "wx", mode: 0o600 }), { signal });
-    await writeFile(join(archiveDirectory, "outputs"), outputs.map(path => path + "\n").join(""), { flag: "wx", mode: 0o600 });
+    await pipeline(batched(contents()), createWriteStream(join(archiveDirectory, "project.tar"), { flags: "wx", mode: 0o644 }), { signal });
+    await writeFile(join(archiveDirectory, "outputs"), outputs.map(path => path + "\n").join(""), { flag: "wx", mode: 0o644 });
     const digest = createHash("sha256");
     for (const entry of entries) digest.update(JSON.stringify(entry) + "\n");
     const files = entries.filter(entry => entry.type === "file");
@@ -285,13 +292,13 @@ export function gitTrust(env: Readonly<Record<string, string>> | undefined) {
 
 /**
  * Run `run` on a copy of `project` staged while the fleet opens. After a zero exit the declared outputs are published to
- * the job's artifacts. The copy is removed unless the provider cannot confirm that its exports were withdrawn.
+ * the job's artifacts. `live` stages the copy in a job folder of a live Span. The copy is removed unless the provider cannot confirm that its exports were withdrawn.
  */
 export async function runOnCopy(home: string, project: string, outputs: readonly string[], job: Pick<JobContext, "id" | "update">,
-  report: (line: string) => void, signal: AbortSignal, run: (staging: Promise<ProjectCopy>) => Promise<number>) {
+  report: (line: string) => void, signal: AbortSignal, run: (staging: Promise<ProjectCopy>) => Promise<number>, live?: string) {
   // A run refused before it needs the copy stops the copy too.
   const refused = new AbortController();
-  const staging = stageProjectCopy(home, project, outputs, AbortSignal.any([signal, refused.signal]));
+  const staging = stageProjectCopy(home, project, outputs, AbortSignal.any([signal, refused.signal]), live);
   staging.catch(() => {});
   let status;
   try { status = await run(staging); }

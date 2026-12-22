@@ -84,9 +84,9 @@ async function digest(path: string, signal: AbortSignal) {
  * Copy each input into private staging under `home` and hash the copy, so that the digest describes the bytes the job
  * reads even when the original changes afterwards.
  */
-export async function stageInputs(home: string, job: string, requested: readonly RequestedInput[], signal: AbortSignal): Promise<StagedInputs> {
+export async function stageInputs(home: string, job: string, requested: readonly RequestedInput[], signal: AbortSignal, parent?: string): Promise<StagedInputs> {
   await checkInputs(requested);
-  const scratch = await mkdtemp(join(await stagingDirectory(home, "inputs"), "job-"));
+  const scratch = await mkdtemp(join(parent ?? await stagingDirectory(home, "inputs"), "job-"));
   const directory = join(scratch, "files");
   const name = "inputs-" + job;
   const publication = randomUUID();
