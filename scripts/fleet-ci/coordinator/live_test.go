@@ -513,6 +513,26 @@ func TestASpanTakesNoJobItsProvidersMightEnd(t *testing.T) {
 	}
 }
 
+func TestAMemberThatWaitsForItsDiskTakesNoRunner(t *testing.T) {
+	f := opened(t, 40, 60000)
+	slow := func(waiting float64) {
+		for name, load := range f.fake.span("span-1").status.Loads {
+			load.Waiting, load.At = waiting, f.now()
+			f.fake.span("span-1").status.Loads[name] = load
+		}
+	}
+	slow(3)
+	f.step(0, jobAvailable(1, 2))
+	if len(f.fake.started) != 0 {
+		t.Fatalf("started %d runners on members with 3 of 20 CPUs waiting for the disk", len(f.fake.started))
+	}
+	slow(2)
+	f.step(0, nil)
+	if len(f.fake.started) != 2 {
+		t.Fatalf("started %d runners once the disk kept up, want 2", len(f.fake.started))
+	}
+}
+
 func TestAnOldSpanStillUsesTheMachinesItShares(t *testing.T) {
 	f := opened(t, 8, 60000)
 	c := f.next.Config
@@ -833,7 +853,7 @@ PATH="$FABRIC_HOME/bin:$PATH" exec "$@"
 // fakeTool stands in for what a member asks its kernel.
 const fakeTool = `#!/bin/sh
 case "$1" in
-  ^cpu) now=$(date +%s); echo "cpu  $now 0 0 $((now * 3)) 0 0 0 0"; for i in 0 1 2 3; do echo "cpu$i 0 0 0 0"; done;;
+  ^cpu) now=$(date +%s); echo "cpu  $now 0 0 $((now * 2)) $now 0 0 0"; for i in 0 1 2 3; do echo "cpu$i 0 0 0 0"; done;;
   *) echo "MemTotal:       16777216 kB"; echo "MemAvailable:   8388608 kB";;
 esac
 `
@@ -899,7 +919,7 @@ while [ ! -e "$FABRIC_HOME/$1.go" ]; do sleep 0.05; done; echo bye; exit "$(cat 
 		t.Fatal("ready before a member was measured")
 	}
 	name := held[0].name
-	if load := held[0].status.Loads["one"]; load.CPUs != 4 || load.Idle != 3 || load.MemoryMiB != 16384 || load.AvailableMiB != 8192 {
+	if load := held[0].status.Loads["one"]; load.CPUs != 4 || load.Idle != 2 || load.Waiting != 1 || load.MemoryMiB != 16384 || load.AvailableMiB != 8192 {
 		t.Fatalf("measured %+v", load)
 	}
 	args, err := os.ReadFile(filepath.Join(string(d), "args"))
