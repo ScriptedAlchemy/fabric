@@ -50,9 +50,12 @@ export function jobCaches(machine = machineDirectory(), { floorBytes = diskFloor
         const id = await current(cache);
         if (id === undefined) break;
         const version = join(cache, "versions", id);
-        held = await lockVersion(version, "read");
-        if (held && await lstat(join(version, "tree")).catch(absent)) { base = join(version, "tree"); break; }
-        held?.[Symbol.dispose]();
+        const lock = await lockVersion(version, "read");
+        const there = await lstat(join(version, "tree")).catch(absent);
+        if (lock && there) { held = lock; base = join(version, "tree"); break; }
+        lock?.[Symbol.dispose]();
+        // A version that was just replaced is no longer the current one. One that still is, and is gone, never comes back.
+        if (!there && await current(cache) === id) break;
         await delay(20, undefined, { signal });
       }
       const now = new Date();
