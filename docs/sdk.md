@@ -156,16 +156,15 @@ console.log(result.exitCode, result.stdout.toString());
 
 `fabric.run(file, args, options)` starts one Linux guest on this machine with the project mounted read-write at `/workspace`, waits for the command and returns its result. Arguments travel individually and no shell parses them. A nonzero exit is an ordinary result with the exit code and the guest's output. `result.id` identifies the job in history.
 
-## Run the same command many times
+To run several commands, start them together. The fleet queues each job until a machine has room.
 
 ```ts
-const test = fabric.task("npm", ["test"], { placement: "fleet", image: "node:24-bookworm" });
-await test.run();
-await test.run(["--", "--runInBand"]);
-const results = await test.map([["--", "src/a.test.ts"], ["--", "src/b.test.ts"]], { concurrency: 2 });
+const tests = ["src/a.test.ts", "src/b.test.ts"];
+const results = await Promise.all(tests.map(file =>
+  fabric.run("npm", ["test", "--", file], { placement: "fleet", image: "node:24-bookworm" })));
 ```
 
-`fabric.task(file, args, options)` fixes a program, its leading arguments and its options. Every `run`, `submit`, `map`, `mapSettled` and `plan` call adds its own arguments after the leading ones, so `test.run(["--", "--runInBand"])` runs `npm test -- --runInBand`. The task copies the leading arguments, options, environment variables and stdin when you create it, and later changes to your arrays or objects do not reach it. `fabric.task(file, options)` without leading arguments still works. A task places each job on the fleet unless its options say otherwise.
+A nonzero exit does not reject. A lost submission does, so use `Promise.allSettled` to keep the other results. After an uncertain submission or a lost job, check its effects before you run the command again.
 
 ## Preview a run
 
@@ -176,7 +175,7 @@ const live = await fabric.plan("uname", ["-sm"], { placement: "fleet", project: 
 console.table(live.eligibility);
 ```
 
-Both `fabric.plan(file, args, options)` and `task.plan(args)` return the CLI's JSON plan. It includes the program, placement, project access, mounts, network, requested resources and any explicit platform or time limits. Arguments and environment values stay private. Planning starts no guest, pulls no image, executes no project code and records no job.
+`fabric.plan(file, args, options)` returns the CLI's JSON plan. It includes the program, placement, project access, mounts, network, requested resources and any explicit platform or time limits. Arguments and environment values stay private. Planning starts no guest, pulls no image, executes no project code and records no job.
 
 Pass `checkProviders: true` for a fleet or Span plan to [sample current offers](project-commands.md#choose-where-to-run). Check `verification` before reading `eligibility`. A snapshot reserves nothing. The provider checks admission when the job runs. The SDK rejects invalid plan fields and reports CLI usage errors.
 
@@ -203,9 +202,9 @@ console.log(result.exitCode, (await fabric.inspect(await job.id)).placement);
 
 Pass an `AbortSignal` as `signal` or call `job.cancel()` to cancel a submission. The local result rejects. A second client sharing the home can request cancellation with `fabric.cancel(id)`. Inspect the job to see its final state. Client disposal cancels outstanding submissions and closes owned sessions. Named environments persist across clients.
 
-The project is mounted read-write at `/workspace` by default. With `placement: "fleet"` or `{ on: name }` the guest gets a [private copy](project-commands.md#copied-and-live-project-files) instead, and `live: true` mounts the directory itself. Pass `project: false` to omit it. Pass `placement: "project"` to use the [placement in `fabric.ts`](project-commands.md#choose-providers-for-a-repository), or choose `"local"`, `"fleet"`, `"distributed"`, `"auto"` or `{ on: name }` explicitly. Pass `requires: ["arm", "host=linux"]` to accept only providers that match those [requirement terms](placement.md#requirement-terms). `"portable"` starts a local Wasm guest with the stock filesystem and takes an explicit project directory to mount files. Set `network: "isolated"` (the default) or `"direct"`. [Direct networking](project-commands.md#choose-a-toolchain-and-network) requests outbound access for local, portable, fleet, distributed, image and root runs. Placement `"auto"` cannot be combined with `"direct"`. Fleet placement uses only providers that advertise direct networking, named and distributed placements require every selected provider to advertise it, and an operator enables that advertisement with `--allow-guest-network`. A provider without approval refuses a direct job before reserving it, allocating a work disk or booting. Job history records the requested network and guest receipts include it. These commands run in Linux guests. Host workspace commands use `fabric shell` or [`fabric on ... --workspace NAME`](placement.md#run-macos-tools-or-cuda-on-a-host) and require separate approval.
+The project is mounted read-write at `/workspace` by default. With `placement: "fleet"` or `{ on: name }` the guest gets a [private copy](project-commands.md#copied-and-live-project-files) instead, and `live: true` mounts the directory itself. Pass `project: false` to omit it. Pass `placement: "project"` to use the [placement in `fabric.ts`](project-commands.md#choose-providers-for-a-repository), or choose `"local"`, `"fleet"`, `"distributed"` or `{ on: name }` explicitly. Pass `requires: ["arm", "host=linux"]` to accept only providers that match those [requirement terms](placement.md#requirement-terms). `"portable"` starts a local Wasm guest with the stock filesystem and takes an explicit project directory to mount files. Set `network: "isolated"` (the default) or `"direct"`. [Direct networking](project-commands.md#choose-a-toolchain-and-network) requests outbound access for local, portable, fleet, distributed, image and root runs. Fleet placement uses only providers that advertise direct networking, named and distributed placements require every selected provider to advertise it, and an operator enables that advertisement with `--allow-guest-network`. A provider without approval refuses a direct job before reserving it, allocating a work disk or booting. Job history records the requested network and guest receipts include it. These commands run in Linux guests. Host workspace commands use `fabric shell` or [`fabric on ... --workspace NAME`](placement.md#run-macos-tools-or-cuda-on-a-host) and require separate approval.
 
-Pass `inputs: { NAME: path }` to hand the command files of any size. The guest reads each one read-only at `/fabric/inputs/NAME`, a relative path is resolved against the project, and the job receipt lists each input's `name`, `bytes` and `sha256`. The file is read when the job starts, not when a task is created. Distributed placement refuses inputs. [Named inputs](operators/local-guests.md#pass-files-as-named-inputs)
+Pass `inputs: { NAME: path }` to hand the command files of any size. The guest reads each one read-only at `/fabric/inputs/NAME`, a relative path is resolved against the project, and the job receipt lists each input's `name`, `bytes` and `sha256`. The file is read when the job starts. Distributed placement refuses inputs. [Named inputs](operators/local-guests.md#pass-files-as-named-inputs)
 
 Pass `stdin` as a string or byte array. The SDK copies the bytes at submission. Output callbacks receive bytes as the CLI delivers them, including bytes beyond the capture limit, and can return promises to apply backpressure. If a peer job stops at its deadline while output is still waiting for the submitter, the provider can discard that output and report the undelivered bytes in the job receipt or loss reason. The result captures the first 1 MiB of each output stream and diagnostics separately. Check `clipped` before parsing captured output. `fabric.jobs()`, `fabric.inspect(id)` and `fabric.logs(id)` read the same retained history as the CLI without creating a database. Logs contain combined raw output, capped at 1 MiB per retained job.
 
@@ -225,32 +224,7 @@ console.log(result.stdout.toString());
 
 `buildImage` runs a JS setup recipe against a Docker base image and saves the result as a root tar. The recipe runs as trusted code on this machine, outside any guest. [Build a root image with a script](image-build.md) covers recipes, inputs and what the saved tar does and does not carry.
 
-## Task maps and reusable sessions
-
-```ts
-const check = fabric.task("sh", {
-  placement: "fleet",
-  image: "node:24-bookworm",
-  cpus: 2,
-  memoryMiB: 1024,
-});
-const results = await check.map([["scripts/lint.sh"], ["scripts/unit.sh"]], { concurrency: 2 });
-for (const r of results) console.log(r.id, r.exitCode, r.stderr.toString());
-```
-
-Each task invocation submits a fresh guest job. Use `check.run(args)` for one result or `check.submit(args)` to get a cancellable submission. The fleet scheduler chooses a provider with capacity for each job. A command can write to the shared project, so give concurrent writers separate output paths.
-
-Both map methods validate arguments before dispatch, preserve input order and accept `{ concurrency, signal }`. Concurrency defaults to four. Nonzero exits are ordinary command results. If a submission rejects, `map` cancels the remaining work and rejects. Use `mapSettled` to keep each outcome and let the other inputs continue.
-
-```ts
-const outcomes = await check.mapSettled([["scripts/lint.sh"], ["scripts/unit.sh"]]);
-for (const outcome of outcomes) {
-  if (outcome.status === "fulfilled") console.log(outcome.value.id, outcome.value.exitCode);
-  else console.error(outcome.id, outcome.reason);
-}
-```
-
-Aborting a map cancels active submissions and leaves queued inputs unstarted. `mapSettled` reports rejected entries for both, with a job ID when available. The scheduler may move a confirmed admission refusal. After an uncertain submission or a lost accepted job, inspect the receipt and effects before issuing a new command.
+## Reusable sessions
 
 For repeated commands in already booted guests, open one session and reuse it. Eligible child processes can execute on a second member. The command’s threads run in the member that starts it.
 

@@ -12,7 +12,8 @@ const day = 86_400_000;
 const unownedDays = 7;
 const owned = /^([1-9]\d{0,9})-[A-Za-z0-9]{6}$/;
 const staged = /^(?:[1-9]\d{0,9}|[a-z]+)-[A-Za-z0-9]{6}$/;
-const setup = /^\.(?:enroll|identity|peer-setup|service-setup|speed-(?:disk|export|native-mount|root))-[A-Za-z0-9]{6}$/;
+/** Directories that a setup, enrollment or speed benchmark makes at the top of a home. */
+export const setup = /^\.(?:enroll|identity|peer-setup|service-setup|speed-(?:disk|export|native-mount|root))-[A-Za-z0-9]{6}$/;
 
 async function privateDirectory(path: string) {
   const info = await lstat(path, { bigint: true });

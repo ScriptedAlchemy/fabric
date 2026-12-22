@@ -4,7 +4,7 @@ import type { FileHandle } from "node:fs/promises";
 import { pipeline } from "node:stream";
 import { createGunzip, createZstdDecompress } from "node:zlib";
 import type { GuestRoot, Sha256 } from "@fabric/contract";
-import { archiveRoot, block, checksumMatches, number, paxRecords, RootArchiveError, text } from "./root-image.ts";
+import { archiveRoot, block, paxRecords, RootArchiveError, tarChecksumMatches, tarNumber, tarText } from "./root-image.ts";
 
 /** One layer of a container image as its registry serves it. The caller has checked the file against the manifest. */
 export interface ImageLayerFile {
@@ -69,21 +69,21 @@ async function* readTar(source: AsyncIterable<Buffer>, label: string): AsyncGene
 
   function entryAt(header: Buffer, type: string): TarEntry {
     for (const key of pax.keys()) if (key.startsWith("GNU.sparse.")) throw refuse("holds a sparse file, which Fabric cannot unpack.");
-    const prefix = text(header, 257, 6) === "ustar" ? text(header, 345, 155) : "";
-    const path = pax.get("path") ?? longName ?? (prefix ? `${prefix}/` : "") + text(header, 0, 100);
+    const prefix = tarText(header, 257, 6) === "ustar" ? tarText(header, 345, 155) : "";
+    const path = pax.get("path") ?? longName ?? (prefix ? `${prefix}/` : "") + tarText(header, 0, 100);
     const field = (key: string, start: number, length: number) => {
-      const value = pax.has(key) ? Math.floor(Number(pax.get(key))) : number(header, start, length);
+      const value = pax.has(key) ? Math.floor(Number(pax.get(key))) : tarNumber(header, start, length);
       if (!Number.isSafeInteger(value) || value < 0 && key !== "mtime") throw refuse(`gives ${JSON.stringify(path)} an invalid ${key}.`);
       return Math.max(0, value);
     };
-    const link = pax.get("linkpath") ?? longLink ?? text(header, 157, 100);
+    const link = pax.get("linkpath") ?? longLink ?? tarText(header, 157, 100);
     if (path.length > longestPath || link.length > longestPath) throw refuse(`holds a path of more than ${longestPath} bytes.`);
     const kind = type === "7" ? fileType : type;
     if (!"0123456".includes(kind)) throw refuse(`holds ${JSON.stringify(path)} of tar type ${JSON.stringify(type)}, which Fabric cannot unpack.`);
     return { path, type: kind === fileType && path.endsWith("/") ? directoryType : kind, mode: field("mode", 100, 8) & 0o7777,
       uid: field("uid", 108, 8), gid: field("gid", 116, 8), mtime: field("mtime", 136, 12),
       size: kind === fileType ? field("size", 124, 12) : 0, link,
-      major: kind === "3" || kind === "4" ? number(header, 329, 8) : 0, minor: kind === "3" || kind === "4" ? number(header, 337, 8) : 0 };
+      major: kind === "3" || kind === "4" ? tarNumber(header, 329, 8) : 0, minor: kind === "3" || kind === "4" ? tarNumber(header, 337, 8) : 0 };
   }
 
   for await (const chunk of source) {
@@ -98,8 +98,8 @@ async function* readTar(source: AsyncIterable<Buffer>, label: string): AsyncGene
         if (left === 0 && meta) {
           const bytes = Buffer.concat(meta.data);
           if (meta.type === "x") pax = paxRecords(bytes);
-          else if (meta.type === "L") longName = text(bytes, 0, bytes.length);
-          else if (meta.type === "K") longLink = text(bytes, 0, bytes.length);
+          else if (meta.type === "L") longName = tarText(bytes, 0, bytes.length);
+          else if (meta.type === "K") longLink = tarText(bytes, 0, bytes.length);
           meta = undefined;
         }
         continue;
@@ -118,10 +118,10 @@ async function* readTar(source: AsyncIterable<Buffer>, label: string): AsyncGene
       pending = Buffer.alloc(0);
       if (header.equals(zeros)) { zeroBlocks++; continue; }
       zeroBlocks = 0;
-      if (!checksumMatches(header)) throw refuse("is not a valid tar archive.");
+      if (!tarChecksumMatches(header)) throw refuse("is not a valid tar archive.");
       const type = String.fromCharCode(header[156] || 0x30);
       if ("xgLK".includes(type)) {
-        const size = number(header, 124, 12);
+        const size = tarNumber(header, 124, 12);
         if (!Number.isSafeInteger(size) || size < 0 || size > 1 << 20) throw refuse("has an oversized extended header.");
         meta = size ? { type, data: [] } : undefined;
         left = size;

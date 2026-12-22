@@ -1,4 +1,4 @@
-import { archiveDigestStore } from "./record-store.ts";
+import { archiveDigestStore, imageDocumentStore } from "./record-store.ts";
 import { buildStore } from "./build-store.ts";
 import { cacheStore, checkoutStore, repositoryStore } from "./machine-store.ts";
 import { setupStore, stagingStore } from "./staging-store.ts";
@@ -26,7 +26,7 @@ export type HostStore = (home: string, unreadable: Set<string>) => Promise<Store
  * machine's own directory as `machine/...`. A new store belongs here.
  */
 const hostStores: Readonly<Record<string, HostStore>> = {
-  staging: stagingStore, "root-digests": archiveDigestStore,
+  staging: stagingStore, "root-digests": archiveDigestStore, "image-documents": imageDocumentStore,
   builds: buildStore, setup: setupStore, "machine/git": repositoryStore, "machine/checkouts": checkoutStore, "machine/caches": cacheStore,
 };
 

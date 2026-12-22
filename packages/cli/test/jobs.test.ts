@@ -42,7 +42,6 @@ test("project commands forward program flags and require explicit access before 
   assert.equal(explicit.image, undefined);
   assert.equal(explicit.project, undefined);
   assert.deepEqual(explicit.localMounts, []);
-  assert.throws(() => parseRunArgs(["--auto", "--on", "peer", "echo"]), /Choose one/);
   assert.throws(() => parseRunArgs(["--distributed", "--on", "peer", "echo"]), /Choose one/);
   assert.throws(() => parseRunArgs(["--project", ".", "--mount", "./foo:/workspace", "echo"]), /already occupies/);
   for (const flags of [["--local"], ["--preset", "local"], ["--on", "peer"], ["--distributed"], ["--image", "test:tools"]]) {
@@ -51,7 +50,6 @@ test("project commands forward program flags and require explicit access before 
     assert.equal(requested.request.network, "direct");
   }
   assert.throws(() => parseRunArgs(["--network", "unknown", "npm", "test"]), /isolated or direct/);
-  assert.throws(() => parseRunArgs(["--auto", "--network", "direct", "true"]), /explicit placement/);
   const portable = parseRunArgs(["--preset", "portable", "--network", "direct", "--project", ".", "./tools/node"]);
   assert.ok(!portable.help);
   assert.equal(portable.image, undefined);
@@ -697,15 +695,14 @@ test("preview explains project mounts and defaults without running code or creat
   const project = await mkdtemp(join(tmpdir(), "fabric-plan-"));
   const root = await mkdtemp(join(tmpdir(), "fabric-plan-state-"));
   t.after(() => Promise.all([project, root].map(path => rm(path, { recursive: true, force: true }))));
-  const plan = spawnSync(process.execPath, [mainModule, "run", "--dry-run", "--json", "--auto",
+  const plan = spawnSync(process.execPath, [mainModule, "run", "--dry-run", "--json",
     "--env", "KEY=private-value", "npm", "test", "--secret"], {
     cwd: project, encoding: "utf8", env: { ...process.env, FABRIC_HOME: join(root, "absent") },
   });
   assert.equal(plan.status, 0, plan.stderr);
   assert.doesNotMatch(plan.stdout, /private-value|secret/);
-  const { mode, files, reason, network, filesystem } = JSON.parse(plan.stdout);
+  const { mode, files, network, filesystem } = JSON.parse(plan.stdout);
   assert.deepEqual([mode, network, filesystem], ["local", "isolated", "node:24-bookworm"]);
-  assert.match(reason, /baseline/);
   assert.equal(files[0].at, "/workspace");
   assert.equal(files[0].mode, "rw");
   assert.deepEqual(await readdir(root), []);

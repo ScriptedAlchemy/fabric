@@ -79,7 +79,7 @@ const usage = {
   bindgen: "  fabric bindgen [--pin PUBLISHER@DIGEST] [--out FILE] [--check]",
   on: `  fabric on REQUIREMENT ... [--project DIR] [RUN OPTIONS] -- COMMAND [ARG ...]
   fabric on REQUIREMENT ... --workspace NAME [--workspace NAME ...] [--image REF] [--cpus N] [--timeout DURATION] [--dry-run [--json]] -- COMMAND [ARG ...]`,
-  run: `  fabric run [--dry-run [--check-providers] [--json]] [--auto | --local | --distributed | --span | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--live | --output PATH ...] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
+  run: `  fabric run [--dry-run [--check-providers] [--json]] [--local | --distributed | --span | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--live | --output PATH ...] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
   fabric run [--preset local|portable|fleet] [--network isolated|direct] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--input [NAME=]FILE] [--deadline DURATION] [--report-fd FD] [--record-fd FD] [-- COMMAND [ARG ...]]`,
   prepare: "  fabric prepare [--dry-run [--json]] [--project DIR] [--on NAME | --requires LIST | --placement project] [--image REF] [--network isolated|direct] TOOL",
   dev: `  fabric dev [NAME] --from-task TASK --pin PUBLISHER@DIGEST [--forward auto|[LOCAL:]PORT]... [--idle-timeout DURATION]
@@ -102,6 +102,7 @@ const usage = {
   env: environmentUsage,
   storage: "  fabric storage [--json]",
   clean: "  fabric clean [--dry-run] [--budget-mib N] [--older-than-days N] [--json]",
+  uninstall: "  fabric uninstall [--dry-run] [--yes]",
   ps: "  fabric ps [--json]",
   top: "  fabric top [--watch | --json]",
   logs: "  fabric logs JOB|last [--follow | --json]",
@@ -172,6 +173,7 @@ const guides: Record<Command, string> = {
   explain: "Show where a job ran, why it ran there, what it used and why it failed. Use last for the most recent job. A fleet receipt links the local and provider job IDs. A lost fleet job shows the last confirmed stage. Check for side effects before retrying.",
   storage: "Count disk blocks used in this Fabric home. Run fabric clean --dry-run to review eligible cache entries.",
   clean: "Remove expired and over-budget idle images, abandoned image builds and abandoned Span scratch. Use --dry-run first. A zero budget selects every eligible image. Leased images, environments and projects are protected.",
+  uninstall: "Remove Fabric from this machine for this user: the service, every home it recorded with its enrollment and environments, shared caches and the installation. It lists everything and asks first. It refuses while Fabric runs outside the installed service, and leaves files it did not make.",
   run: `fabric run COMMAND mounts this project read-write at /workspace in a Linux guest. Use --no-project to omit it.
 One fleet guest (--on, --requires, --preset fleet) gets a private copy. Writes disappear at exit.
 Use --output PATH to keep a file after success in artifacts/JOB in your Fabric home.
@@ -179,7 +181,7 @@ Use --live to write to the original directory. Use --project DIR to choose anoth
 
 Project settings
 Set defaults in fabric.ts with export const project = { cpus: 2, placement: "fleet" }.
-Use --placement project to apply the provider choice from fabric.ts. Project placement "auto" can select an eligible fleet guest or Span. Set cache: true to keep tool caches in .fabric-cache.
+Use --placement project to apply the provider choice from fabric.ts. Set cache: true to keep tool caches in .fabric-cache.
 Use --no-profile to skip project settings and toolchain inference. It cannot be combined with --placement project.
 Use --dry-run to see placement, file access, networking and time limits without starting a guest or pulling an image.
 Add --check-providers to sample fleet offers and runtime caps without reserving capacity.
@@ -200,11 +202,10 @@ Network
 Networking defaults to isolated. --network direct requests outbound access subject to host policy.
 On macOS, native guests use the system resolver and host sockets for outbound IPv4 TCP and UDP.
 The Mac helper blocks access to host loopback, link-local addresses and the Mac's own IPs. QEMU uses user-mode networking with DHCP.
-Direct networking cannot use --auto. With --on NAME that provider must opt in with --allow-guest-network; fleet placement considers only opted-in providers, and a Span requires every selected member to opt in.
+With --on NAME that provider must opt in with --allow-guest-network; fleet placement considers only opted-in providers, and a Span requires every selected member to opt in.
 A provider refuses a direct job before reserving it, allocating a work disk or booting. Guest receipts include the requested network, and job history records it.
 
 Guest selection
---auto uses previous local and distributed invocations to choose placement. It may share this project with ready providers.
 --local stays here. --on pins one provider. --distributed runs a span on providers with room for the guest. Combine it with --requires to narrow the pool.
 --span -- pnpm test splits independent Vitest 5 files and cases using the last successful run. It shares this project read-only with eligible native providers unless you use --no-project with a prepared --root or --image.
 For other runs with a leading --, choose --project DIR or --no-project unless using --mount or --preset portable. Use fabric shell for a trusted host workspace.

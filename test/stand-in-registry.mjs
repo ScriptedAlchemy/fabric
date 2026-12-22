@@ -61,5 +61,5 @@ export function standInRegistry(layers, { config = {}, architecture = guestArchi
     }));
   }
   const digest = descriptor => descriptor.digest.slice(7);
-  return { fetch, requests, layers: described, busiest: () => busiest, image: { image: "registry.test/team/tool", sha256: digest(index) }, manifest: digest(manifest) };
+  return { fetch, requests, bytes: wanted => [...contents].find(([name]) => name.endsWith(wanted))?.[1].bytes, layers: described, busiest: () => busiest, image: { image: "registry.test/team/tool", sha256: digest(index) }, manifest: digest(manifest) };
 }

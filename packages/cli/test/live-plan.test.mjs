@@ -134,8 +134,6 @@ test("a CLI and SDK provider check shows effective time and quiet state without 
   assert.equal(cli.timeoutMs, 19_000);
   assert.equal(cli.deadlineMs, 2000);
   assert.doesNotMatch(JSON.stringify(sdk), /private-value|private-argument/);
-  const task = fabric.task("sh", args.slice(2), { project: false, placement: options.placement, timeout: options.timeout, memoryMiB: 64 });
-  assert.equal((await task.plan([], { checkProviders: true })).eligibility[0].effectiveTimeoutMs, 11_000);
   const text = await fleet.run(["run", "--dry-run", "--check-providers", ...flags, ...args]);
   assert.match(text.stdout, /Queue deadline 2s[\s\S]*Requested timeout 19s[\s\S]*fleet-1 · available.*1 matching job fits now.*11s/);
 

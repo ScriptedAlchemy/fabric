@@ -33,7 +33,7 @@ Each call is a job on a machine of your fleet that has room. A call that finds n
 
 ## Options
 
-`machine()` takes `image`, `platform`, `source`, `cpus`, `memoryMiB`, `env`, `cwd`, `user`, `network`, `inputs`, `timeout`, `deadline`, `onStdout`, `onStderr` and `signal`. Relative paths start at the file that calls `machine()`. The job gets a copy of that file's directory, another one with `source: "../app"`, or none with `source: false`. The image needs Node.js 24 or newer.
+`machine()` takes `image`, `platform`, `source`, `cpus`, `memoryMiB`, `env`, `cwd`, `user`, `network`, `inputs`, `timeout`, `deadline`, `onStdout`, `onStderr` and `signal`. Relative paths start at the file that calls `machine()`. A job has none of your project's files. Ask for a copy of a directory with `source: "."` or `source: "../app"`, which each call copies again. A function that fails for want of a file says so in its error. The image needs Node.js 24 or newer.
 
 Change them for some calls with `with`:
 
@@ -47,6 +47,20 @@ Or let them depend on the call:
 machine<typeof import("./ci/checks.ts")>("./ci/checks.ts", import.meta.url, ({ name, args }) => ({ image: "node:26", env: { CHECK: name } }));
 ```
 
+## Streams
+
+An async generator stays one. Its items arrive while it runs:
+
+```ts
+// ci/checks.ts
+export async function* build(target: string) { yield { step: "compile", target }; }
+
+// anywhere
+for await (const step of checks.build("release")) console.log(step);
+```
+
+The function waits for each item to be on its way, so a slow reader slows it down. Leaving the loop stops the job.
+
 ## Values and errors
 
 Arguments and results are JSON values. A `Date`, a `Map` or a class instance is refused with its path, because it would arrive as something else. A result can be up to 4 MiB.
@@ -55,8 +69,24 @@ An error the function throws rejects the call with the same name, message, stack
 
 When the function gave no answer, the call rejects with a `MachineError`. Its `outcome` is `timed-out`, `machine-lost`, `refused`, `cancelled` or `failed`, and `job` is the ID for `fabric logs`. A guest that ran out of memory or disk is reported as `failed` or `machine-lost` for now. Fabric never repeats a call.
 
+## In a federation host
+
+A program that already runs Module Federation can load a machine as a remote. The calls are the same ones:
+
+```ts
+import { createInstance } from "@module-federation/runtime";
+import { fabricPlugin } from "@fabric/cli/machine-plugin";
+import { checks } from "./fabric.config.ts";
+
+const host = createInstance({ name: "app", remotes: [{ name: "checks", entry: "fabric:checks" }], plugins: [fabricPlugin({ checks })] });
+const test = await host.loadRemote("checks/test");
+await test(pull);
+```
+
+`loadRemote("checks")` answers the whole machine. This covers the machines in your own program. A machine that somebody else publishes is not loaded this way yet.
+
 ## What is sent
 
-Fabric bundles the module with what it imports, once for each `machine()`, without running it here. The bundle is named by its SHA-256. Every call sends its own read-only copy, and the machine checks the digest before it runs any of it. A call shares nothing with another.
+Fabric bundles the module with what it imports, once for each `machine()`, without running it here. The bundle is named by its SHA-256. Every call sends it over the job's own input, after the arguments, and the machine checks the digest before it runs any of it. A call without `source` or `inputs` publishes nothing, and the machine never has to connect back to you. A call shares nothing with another.
 
 Bundling needs the module's source when the program runs. A deployed program without its sources cannot use this yet.
