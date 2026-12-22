@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
-import { advertiser, serveSlots } from "../scripts/fleet-ci/mac-runner.mjs";
+import { advertiser, serveSlots, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
 import { chooseRunners, kernelRunner } from "../scripts/fleet-ci/routing.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
@@ -174,6 +174,17 @@ test("the Mac runner stays advertised while any slot is online, and updates appl
   gates[2].resolve();
   await retried;
   assert.deepEqual(calls, [true, false, false]);
+});
+
+test("a Mac runner counts as working only once it listens for jobs", async t => {
+  const start = script => {
+    const child = spawn("sh", ["-c", script]);
+    t.after(() => child.kill("SIGKILL"));
+    return child;
+  };
+  await untilListening(start("echo Connected; echo 'now: Listening for Jobs'; exec sleep 60"), 60_000);
+  await assert.rejects(untilListening(start("echo 'Runner connect error: no domain'; exec sleep 60"), 1000), /waited 1 s before it listened.*\nRunner connect error: no domain/s);
+  await assert.rejects(untilListening(start("echo refused >&2; exit 3"), 60_000), /exited before it listened.*\nrefused/s);
 });
 
 test("a stuck Mac job and a failing one leave the other slots serving", async t => {

@@ -33,7 +33,7 @@
   (sysctl-name-prefix "kern.os")
   (sysctl-name "kern.argmax") (sysctl-name "kern.bootargs") (sysctl-name "kern.boottime") (sysctl-name "kern.clockrate") (sysctl-name "kern.hostname")
   (sysctl-name "kern.hv_vmm_present") (sysctl-name "kern.iossupportversion") (sysctl-name "kern.maxfiles") (sysctl-name "kern.maxfilesperproc")
-  (sysctl-name "kern.maxproc") (sysctl-name "kern.maxprocperuid") (sysctl-name "kern.ngroups") (sysctl-name "kern.secure_kernel")
+  (sysctl-name "kern.maxproc") (sysctl-name "kern.maxprocperuid") (sysctl-name "kern.ngroups") (sysctl-name "kern.nisdomainname") (sysctl-name "kern.secure_kernel")
   (sysctl-name "kern.tcsm_available") (sysctl-name "kern.tcsm_enable") (sysctl-name "kern.usrstack64") (sysctl-name "kern.version") (sysctl-name "kern.willshutdown"))
 ; pgrep and top ask this service about other processes.
 (deny mach-lookup (global-name "com.apple.sysmond"))
