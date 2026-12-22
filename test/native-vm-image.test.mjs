@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync, globSync, readFileSync, statSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,6 +76,7 @@ test("a host without Docker builds the same recipe with buildah and leaves no st
   const log = join(scratch, "log"), storage = join(scratch, "tmp");
   await mkdir(storage);
   await writeFile(join(scratch, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  await writeFile(join(scratch, "crun"), "", { mode: 0o700 });
   await writeFile(join(scratch, "buildah"), `#!/bin/bash
 set -eu
 root="$2"
@@ -95,6 +96,11 @@ exit "\${BUILD_STATUS:-0}"
   assert.deepEqual(await readdir(storage), []);
   await assert.rejects(execute("native/vm-image/container-build.sh", recipe, { env: { ...env, BUILD_STATUS: "7" } }), { code: 7 });
   assert.deepEqual(await readdir(storage), []);
+  const bare = join(scratch, "bare");
+  await mkdir(bare);
+  await symlink("/bin/bash", join(bare, "bash"));
+  await assert.rejects(execute("/bin/bash", ["native/vm-image/container-build.sh", ...recipe], { env: { ...env, PATH: bare } }),
+    { code: 1, stderr: /needs Docker, or buildah.*This machine has no buildah.*outdated runner image/s });
 });
 
 test("the Debian recipes read apt from the snapshot their base image was built from", async t => {
