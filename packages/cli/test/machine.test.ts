@@ -131,6 +131,17 @@ test("a slow reader holds the generator back, and leaving the loop stops its job
   assert.equal(calls[0]!.signal!.aborted, true);
 });
 
+test("a call that misses the project's files says how to get them", async () => {
+  const { connect } = local();
+  const without = connect(), given = connect({ source: "." });
+  const hint = /source: "\."/;
+  await assert.rejects(without.read("no-such-file.json"), { code: "ENOENT", message: hint });
+  await assert.rejects(without.command("cat", ["no-such-file"]), { message: hint });
+  const plain = (error: Error) => !hint.test(error.message);
+  await assert.rejects(given.read("no-such-file.json"), plain);
+  await assert.rejects(without.command("no-such-program", []), plain);
+});
+
 test("options can depend on the call, and with() overrides them for one use", async () => {
   const { connect, calls } = local();
   const checks = connect(call => ({ env: { CALL: call.name === "add" ? String(call.args[0]) : call.name }, timeout: "1m" }));

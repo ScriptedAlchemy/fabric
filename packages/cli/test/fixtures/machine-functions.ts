@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { greeting } from "./machine-greeting.ts";
 
@@ -45,3 +46,5 @@ export async function* endless(size: number) {
     yield "x".repeat(size);
   }
 }
+export async function read(path: string) { return (await readFile(path, "utf8")).trim(); }
+export function command(file: string, args: string[]) { execFileSync(file, args, { stdio: "pipe" }); }
