@@ -13,7 +13,7 @@ A preset says where one guest runs. `fabric run --preset PRESET` picks it.
 | `local` | This machine | The native VM when this machine has a usable hypervisor, helper and image, otherwise the Wasm guest | `fabric run` |
 | `fleet` | One ready enrolled provider with room. That can be the provider on this machine. | The native VM when that provider's probe passes, otherwise Wasm. Jobs below 128 MiB use Wasm. | `fabric batch`, `fabric run --preset fleet` |
 | `workspace` | The provider that owns the worktree of the current directory | A native process as that provider's OS user | `fabric shell` |
-| `portable` | This machine or this browser tab | The Wasm guest, always | `fabric run --preset portable`, `fabric open` |
+| `portable` | This machine | The Wasm guest, always | `fabric run --preset portable` |
 
 `fabric on TERMS` and `fabric run --requires` select a fleet provider by architecture, backend and host OS. Set the same terms in `fabric.ts` with a static `project` declaration and pass `--placement project`.
 
@@ -397,7 +397,7 @@ Load the Node manifest and run `uname -sm`. It prints `Booted Linux aarch64 from
 node demos/fabric/import-machine.mjs dist/node/mf-manifest.json
 ```
 
-- For Chromium, `npm run serve:federation` serves the build with a test page at `http://127.0.0.1:4173/`. Enter `http://127.0.0.1:4173/web/mf-manifest.json` in **HTTP manifest** and click **Boot HTTP remote**. A browser remote needs cross-origin isolation for shared Wasm memory, and that server and `fabric open` set the headers. [Run Linux in a browser tab](operators/browser.md)
+- For Chromium, `npm run serve:federation` serves the build with a test page at `http://127.0.0.1:4173/`. Enter `http://127.0.0.1:4173/web/mf-manifest.json` in **HTTP manifest** and click **Boot HTTP remote**. A browser remote needs cross-origin isolation for shared Wasm memory, and that server sets the headers.
 - `npm test` checks the Node and browser remotes.
 - More Node entry points are in the [Node and Module Federation walkthrough](operators/node-and-federation.md).
 
@@ -680,7 +680,7 @@ npm test -- --project federation test/rstest/federation/release-gate.test.mjs
 <details>
 <summary>What each test command covers</summary>
 
-`npm run test:demos` runs hello, fleet, workspace, share, browser, consumer and application. `npm run test:application` runs the application lifecycle and transport checks plus its real Federation demo without a kernel build. The guest services smoke uses separate guest runtime archives.
+`npm run test:demos` runs hello, fleet, workspace, share, consumer and application. `npm run test:application` runs the application lifecycle and transport checks plus its real Federation demo without a kernel build. The guest services smoke uses separate guest runtime archives.
 
 `npm test` runs the Node suite with Node's test runner and the Federation and Chromium projects with Rstest. When the Wasm kernel is present, Rstest builds and serves the remotes in a temporary directory. A checkout without a kernel still runs the Node tests and prints the reason it skips remote execution.
 

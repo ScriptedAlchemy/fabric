@@ -250,7 +250,7 @@ export function packPackages(out, { buildDir = federationDirectory, packages: re
         for (const notice of ["LICENSE", "LICENSE-MIT", "THIRD-PARTY.md"]) {
           cpSync(join(root, "third_party/unkernel", notice), join(stage, "remote/node", notice));
         }
-        // fabric open serves the browser page and web remote. Their kernels are the
+        // The browser page and web remote ship too. Their kernels are the
         // Node remote's files byte for byte, so they ship once, in remote/node.
         const kernels = join(buildDir, "node");
         cpSync(join(buildDir, "client"), join(stage, "remote/client"), { recursive: true });

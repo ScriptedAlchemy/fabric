@@ -1,15 +1,12 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
-import { runInNewContext } from "node:vm";
-import { launchChromium } from "../demos/consumer/chromium.mjs";
 import { packPackages } from "../scripts/pack.mjs";
 import { root } from "../scripts/package-scope.mjs";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
@@ -199,31 +196,26 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.equal(bench.status, 0, bench.stderr + bench.stdout);
   assert.equal(readdirSync(directory).filter(name => /^portable-.*\.json$/.test(name)).length, 1);
 
-  const browser = await launchChromium();
-  await browser?.close();
   const checkoutMain = join(root, "packages/cli", bin);
   for (const [name, cliMain] of [["checkout", checkoutMain], ["installed", main]]) {
-    for (const mode of ["browser", "mount"]) {
-      await t.test(`${name} bench ${mode} finds its build from an empty directory`, {
-        skip: mode === "browser" && !browser && "needs Chromium",
-      }, () => {
-        const cwd = join(directory, `${name}-${mode}`);
-        mkdirSync(cwd);
-        const result = spawnSync(process.execPath, [
-          cliMain, "bench", mode, "--rounds", "1", ...(name === "checkout" ? ["--out", "."] : []),
-        ], { cwd, encoding: "utf8", timeout: 90_000, env: {
-          ...env, FABRIC_HOME: join(cwd, "home"), ...(name === "checkout" && { UNKERNEL_BUILD_DIR: federationDirectory }),
-        } });
-        assert.ifError(result.error);
-        assert.equal(result.status, 0, result.stderr + result.stdout);
-        const records = readdirSync(cwd).filter(file => file.startsWith(`${mode}-`) && file.endsWith(".json"));
-        assert.equal(records.length, 1);
-        const record = JSON.parse(readFileSync(join(cwd, records[0]), "utf8"));
-        assert.equal(record.schema, 2);
-        assert.equal(record.mode, mode);
-        assert.equal(record.runs[0].status, "passed");
-      });
-    }
+    const mode = "mount";
+    await t.test(`${name} bench ${mode} finds its build from an empty directory`, () => {
+      const cwd = join(directory, `${name}-${mode}`);
+      mkdirSync(cwd);
+      const result = spawnSync(process.execPath, [
+        cliMain, "bench", mode, "--rounds", "1", ...(name === "checkout" ? ["--out", "."] : []),
+      ], { cwd, encoding: "utf8", timeout: 90_000, env: {
+        ...env, FABRIC_HOME: join(cwd, "home"), ...(name === "checkout" && { UNKERNEL_BUILD_DIR: federationDirectory }),
+      } });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr + result.stdout);
+      const records = readdirSync(cwd).filter(file => file.startsWith(`${mode}-`) && file.endsWith(".json"));
+      assert.equal(records.length, 1);
+      const record = JSON.parse(readFileSync(join(cwd, records[0]), "utf8"));
+      assert.equal(record.schema, 2);
+      assert.equal(record.mode, mode);
+      assert.equal(record.runs[0].status, "passed");
+    });
   }
 
   await t.test("the installed span loads its agent and runs a Wasm guest", { skip: unixSocketUnavailable }, async t => {
@@ -254,28 +246,5 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
     assert.equal(span.status, 0, span.stderr);
     assert.equal(span.stdout, "packed span\n");
     assert.match(span.stderr, /\nfabric: exit 0 · packed-span wasm · processes on 1 of 1 providers · \d+\.\d s · fabric explain [0-9a-f]{8}\n$/);
-  });
-
-  // Keep package and guest coverage when only the control-socket capability is unavailable.
-  await t.test("the packed fabric open serves its page, web remote and kernel", { skip: unixSocketUnavailable, timeout: 30_000 }, async t => {
-    const open = spawn(process.execPath, [main, "open", "--no-browser"], { cwd: directory, env: { ...env, FABRIC_HOME: join(directory, "home") } });
-    const exited = once(open, "close");
-    t.after(async () => { if (open.exitCode === null && open.signalCode === null) open.kill("SIGKILL"); await exited; });
-    const [line] = await Promise.race([
-      once(open.stdout.setEncoding("utf8"), "data", { signal: t.signal }),
-      exited.then(([code, signal]) => { throw new Error(`fabric open exited before readiness (${code ?? signal})`); }),
-    ]);
-    const page = new URL(line.trim());
-    assert.match(await (await fetch(page)).text(), /Fabric browser guest/);
-    const worker = await fetch(new URL("/disk-worker.js", page));
-    assert.equal(worker.status, 200);
-    assert.match(worker.headers.get("content-type"), /javascript/);
-    const events = [];
-    runInNewContext(await worker.text(), { self: { addEventListener: event => events.push(event) } });
-    assert.deepEqual(events, ["install", "activate", "fetch"]);
-    assert.equal((await fetch(new URL("/web/mf-manifest.json", page))).status, 200);
-    const kernel = new Uint8Array(await (await fetch(new URL("/web/unkernel.wasm", page))).arrayBuffer());
-    const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
-    assert.equal(sha256(kernel), sha256(readFileSync(join(modules, "@fabric/cli/remote/node/unkernel.wasm"))));
   });
 });
