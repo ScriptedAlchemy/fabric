@@ -59,6 +59,7 @@ const guestJobFields = [
   "workspaceChanges",
   "workspaceEdits",
   "workspaceOverlay",
+  "machineStore",
   "root",
   "architecture",
 ] as const;
@@ -195,6 +196,8 @@ function mountsAt(value: unknown, path: string): ParseResult<Mount[]> {
 
 /** Where a guest finds its job's named inputs, one file for each name. */
 export const jobInputsAt = "/fabric/inputs";
+/** Where a native guest that asks for it finds its provider's machine store. */
+export const machineStoreAt = "/fabric/machine";
 export const jobInputPath = (name: string) => `${jobInputsAt}/${name}`;
 /** A job that needs more files than this mounts a directory export instead. */
 export const maxJobInputs = 256;
@@ -456,6 +459,12 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
         "A workspace overlay is true on a native-vm job with one live read-only /workspace mount and no workspace changes.");
     }
     job.workspaceOverlay = true;
+  }
+  if (Object.hasOwn(record, "machineStore")) {
+    if (record.machineStore !== true || !(job.root || job.architecture || job.backend === "native-vm")) {
+      return fail(child(path, "machineStore"), "invalid-value", "The machine store is true on a native-vm job.");
+    }
+    job.machineStore = true;
   }
   return ok(job);
 }

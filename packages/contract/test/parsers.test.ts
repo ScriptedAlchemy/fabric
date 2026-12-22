@@ -457,6 +457,17 @@ test("a workspace overlay is true on a native job over one live read-only /works
   }
 });
 
+test("only a native guest can ask for its machine's store", () => {
+  const job = { isolation: "guest", where: { kind: "any" }, command: "true" } as const;
+  for (const native of [{ backend: "native-vm" }, { architecture: "amd64" }, { root: { sha256: "a".repeat(64), archiveBytes: 512, imageBytes: 4096 } }]) {
+    const parsed = parseJob({ ...job, ...native, machineStore: true });
+    assert.ok(parsed.ok && parsed.value.isolation === "guest" && parsed.value.machineStore === true);
+  }
+  errorAt(parseJob({ ...job, machineStore: true }), "$.machineStore");
+  errorAt(parseJob({ ...job, backend: "wasm", machineStore: true }), "$.machineStore");
+  errorAt(parseJob({ ...job, backend: "native-vm", machineStore: false }), "$.machineStore");
+});
+
 test("native network refusal and missing executable markers have distinct scopes", () => {
   const direct = { ...providerCapabilities, backends: [nativeBackend], unavailable: [], directNetworking: true,
     nativeNetworkRefusal: "Direct networking unavailable" };

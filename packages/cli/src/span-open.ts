@@ -25,6 +25,8 @@ export interface OpenSpanOptions {
   memoryMiB?: number;
   /** The size of the origin's guest when it differs from the other members'. */
   originSize?: { cpus: number; memoryMiB: number };
+  /** Give each native member its machine's store. Every command of the span can change it. */
+  machineStore?: true;
   /**
    * Require one Linux guest whose threads share writable memory across hosts. Refused when this home has no backend that
    * provides it. Without this, each member is a guest with memory of its own.
@@ -76,7 +78,7 @@ export interface OpenSpan {
 /** Start one guest per provider with this machine's enrollment and connect them as one span. */
 export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: SpanScratchOwner): Promise<OpenSpan> {
   const { providers: names, origin: originName, cpus, memoryMiB, backend, image, root, platform, mounts = [], home,
-    onDiagnostic, agent, assetBase, network, resources, originSize } = options;
+    onDiagnostic, agent, assetBase, network, resources, originSize, machineStore } = options;
   if (options.memory !== undefined && options.memory !== "coherent") throw new TypeError("memory must be coherent.");
   if (network !== undefined && network !== "direct" && network !== "isolated") throw new TypeError("network must be isolated or direct.");
   if (backend !== undefined && backend !== "wasm" && backend !== "native-vm") throw new TypeError("backend must be wasm or native-vm.");
@@ -124,7 +126,7 @@ export async function openSpan(options: OpenSpanOptions = {}, scratchOwner?: Spa
     const guest = memberSizes ? request : spanGuest(request, selected, !!fleet.root);
     const span = await openFleetSpan(fleet, binaries, providers, matches[0]!.id, guest,
       { home: home ?? fabricHome(), mounts: parsed, deadlineAt, backend: pinned, workspace: !scratchOwner,
-        ...(memberSizes && { memberSizes }), ...(originSize && { originSize }), deadlineHint: "Pass a larger deadlineMs to openSpan to allow longer." },
+        ...(memberSizes && { memberSizes }), ...(originSize && { originSize }), ...(machineStore && { machineStore }), deadlineHint: "Pass a larger deadlineMs to openSpan to allow longer." },
       { signal, ...(onDiagnostic && { diagnostic: (provider: SpanProvider, bytes: Buffer) => onDiagnostic(provider, bytes.toString()) }) }, scratchOwner);
     try {
       const members = await span.ready();

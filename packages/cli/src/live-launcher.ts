@@ -1,3 +1,5 @@
+import { machineStoreAt } from "@fabric/contract";
+
 /**
  * The guest side of a job on a live Span. `fabric-job`, which the Span agent installs on every native member, gives the
  * job its own copy of the root, users, processes, network and memory limit. This wrapper does what is left before it: it
@@ -21,8 +23,8 @@ mv "$1/${startedFile}.new" "$1/${startedFile}"
 eval "exec $command"
 `;
 
-/** Where a member keeps finished setups. The launcher mounts the guest's work disk here, so each machine makes its own. */
-const layersAt = "/span-local/fabric-store";
+/** Where a machine keeps finished setups. Only the launcher sees it: a job has none of the guest's mounts. */
+const layersAt = `${machineStoreAt}/layers`;
 
 export interface LiveBind { source: string; target: string; mode: "ro" | "rw" }
 

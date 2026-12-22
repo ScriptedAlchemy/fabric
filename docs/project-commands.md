@@ -119,7 +119,7 @@ The script runs as root in a guest of its own the first time, with network acces
 - A failed script ends the run with exit 125 and shows its output. The next run tries again.
 - The command itself has no network unless you pass `--network direct`.
 
-A setup needs a [live Span](environments.md#run-many-jobs-in-standing-guests) created with `--network direct`. Without one the run is refused. `--no-profile` runs without the setup. Each machine makes and keeps its own result for as long as the Span's guest lives, at most eight hours.
+A setup needs a [live Span](environments.md#run-many-jobs-in-standing-guests) created with `--network direct`. Without one the run is refused. `--no-profile` runs without the setup. Each machine makes its own result once and keeps it on its own disk, so later Spans, provider restarts and Fabric updates reuse it. It is stored under `unkernel-fabric/machine` in your cache directory, up to 64 GiB. The results that were unused for longest go first. Delete that directory while no live Span is open to start afresh.
 
 The image and size apply automatically. Explicit command flags win. Run the preparation command with `fabric prepare` or [`fabric dev --prepare`](environments.md#choose-a-development-image). The file cannot enable outbound networking. A [published task](remote-tasks.md) in the same file declares its own requirements.
 

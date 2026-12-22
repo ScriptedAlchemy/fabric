@@ -205,7 +205,7 @@ export async function guestSession(home: string, path: string, record: Environme
       ...(record.cpus && { cpus: record.cpus }), ...(memoryMiB && { memoryMiB }),
       ...(record.backend && { backend: record.backend }), ...(record.network && { network: record.network }),
       ...(image && { image }), ...(record.root && { root: record.root }), ...(record.jobs && providers.length > 1 && { originSize: jobsOriginSize }),
-      ...(record.jobs && { onDiagnostic: (_provider: unknown, text: string) => {
+      ...(record.jobs && { machineStore: true, onDiagnostic: (_provider: unknown, text: string) => {
         // The others finish their jobs. A new Span has every machine that is there again.
         if (text.startsWith("fabric-span: this member was lost")) retired.resolve();
       } }) }, {

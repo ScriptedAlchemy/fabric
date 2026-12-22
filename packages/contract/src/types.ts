@@ -111,6 +111,11 @@ export interface GuestJob extends JobCommon {
   readonly workspaceChanges?: readonly string[];
   /** Mounts a writable overlay over the job's one read-only /workspace export. Its writes stay on the VM's work disk. */
   readonly workspaceOverlay?: true;
+  /**
+   * Mounts the provider's machine store read-write at machineStoreAt in a native VM. It outlives the guest, and every
+   * job that asks for it on this machine can change it, so only a guest that keeps its commands away from it may ask.
+   */
+  readonly machineStore?: true;
   /** Runs the job in a native VM on a provider of this instruction set. A root's programs run only on their own. */
   readonly architecture?: GuestArchitecture;
 }
