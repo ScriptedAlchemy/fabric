@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { constants } from "node:fs";
-import { cp, link, mkdir, readdir, readlink, rm, symlink } from "node:fs/promises";
+import { cp, link, mkdir, readdir, readlink, realpath, rm, symlink } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { errorMessage, field } from "@fabric/contract/wire";
@@ -13,6 +13,7 @@ import { privateDirectory, privateRead, privateWrite } from "@fabric/provider/pr
 import { bindControl, bindShared } from "./control-socket.ts";
 import type { SharedSocket } from "./control-socket.ts";
 import { managedInstall } from "./managed-install.ts";
+import { contains } from "./project.ts";
 import { parseProviderListen, parseProviderOptions } from "./provider-options.ts";
 import { standbyMs, supervisedEnv } from "./supervised.ts";
 import type { HandoverResult, RetiredBuild, ToBuild, ToService } from "./supervised.ts";
@@ -78,6 +79,8 @@ async function linkTree(from: string, to: string) {
 async function privateFiles(command: BuildCommand, builds: string, name: string) {
   const install = await managedInstall(command.cli);
   if (!install) return { command, directory: undefined };
+  // The record can name the installation through a link, or a Node outside it, which runs from where it is.
+  const cli = await realpath(command.cli), node = await realpath(command.execPath);
   const directory = join(builds, name);
   try { await linkTree(install.installDir, directory); }
   catch (error) {
@@ -86,7 +89,7 @@ async function privateFiles(command: BuildCommand, builds: string, name: string)
     await cp(install.installDir, directory, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
   }
   const moved = (path: string) => join(directory, relative(install.installDir, path));
-  return { directory, command: { ...command, execPath: moved(command.execPath), cli: moved(command.cli) } };
+  return { directory, command: { ...command, cli: moved(cli), execPath: contains(install.installDir, node) ? moved(node) : command.execPath } };
 }
 
 class Build {
