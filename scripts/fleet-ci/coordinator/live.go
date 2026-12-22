@@ -34,8 +34,8 @@ const (
 	rejoinAfter  = 10 * time.Minute
 	reopenAfter  = 10 * time.Second
 	liveVariable = "FABRIC_LIVE_SPAN"
-	// GitHub hands over every job at once. Measured room decides when each one starts.
-	everyJob = 1000
+	// GitHub ends a queued job after this, so an older offer is void.
+	offerLifetime = 24 * time.Hour
 	// A runner that lasts this long has started. One that ends sooner without success has failed to.
 	provenAfter = 30 * time.Second
 	// The signal goes down when queued jobs have seen no start, or no member has had room, for this long.
@@ -125,9 +125,9 @@ type liveClient interface {
 	runnerAPI
 }
 
-type keptRunner struct {
-	retryAt time.Time
-	busy    bool // GitHub still counts its job as running.
+type offer struct {
+	ID int64
+	At time.Time
 }
 
 // failure holds back a member whose runners do not start, or every start while GitHub registers none.
@@ -155,13 +155,14 @@ type dispatcher struct {
 	upAt       atomic.Int64 // When jobs were last seen able to start, or zero while they are not.
 	opened     time.Time
 	openFailed int
-	kept       map[string]keptRunner // Ended runners GitHub would not remove yet.
+	kept       map[string]time.Time // When to ask again about ended runners that GitHub would not remove.
 	failing    map[string]failure
 	proven     map[string]bool // Runners that have started, so their end says nothing about the launcher.
 	starting   int             // Runners sent to a Span that have not proven to run yet.
 	readAt     time.Time       // When GitHub's counts were read, or zero once a runner has ended since.
 	waiting    int
 	available  int
+	offers     []offer   // Jobs GitHub has offered that nobody has taken. Saved, because it offers each only once.
 	ableAt     time.Time // When a member that starts its runners last had room.
 	queuedAt   time.Time // Since when jobs have waited, or zero while none do.
 	progressAt time.Time // When a runner last proved to run.
@@ -304,20 +305,15 @@ func (d *dispatcher) settle(ctx context.Context, held []heldSpan) (covered int, 
 			d.readAt = time.Time{}
 		}
 		// A mint found here was cut short before its runner could start.
-		kept := d.kept[r.Name]
-		if !d.now().Before(kept.retryAt) {
-			err := removeUnused(ctx, d.client, r.marker)
-			kept = keptRunner{busy: errors.Is(err, errJobRunning)}
-			if err != nil {
-				log.Printf("runner %s: %s", r.Name, err)
-				kept.retryAt = d.now().Add(retrySlotAfter)
-			}
-			d.kept[r.Name] = kept
-		}
-		if kept.busy {
+		// Until GitHub has let go of a runner, its job may count as running and gets no other.
+		if d.now().Before(d.kept[r.Name]) {
 			covered++
+			continue
 		}
-		if !kept.retryAt.IsZero() {
+		if err := removeUnused(ctx, d.client, r.marker); err != nil {
+			log.Printf("runner %s: %s", r.Name, err)
+			d.kept[r.Name] = d.now().Add(retrySlotAfter)
+			covered++
 			continue
 		}
 		delete(d.kept, r.Name)
@@ -489,6 +485,77 @@ func (d *dispatcher) Scale(ctx context.Context, msg *scaleset.RunnerScaleSetMess
 	return nil
 }
 
+// remember saves the jobs a message offers before the message is acknowledged, and forgets those that are under way.
+func (d *dispatcher) remember(msg *scaleset.RunnerScaleSetMessage) error {
+	gone := map[int64]bool{}
+	for _, job := range msg.JobAssignedMessages {
+		gone[job.RunnerRequestID] = true
+	}
+	for _, job := range msg.JobStartedMessages {
+		gone[job.RunnerRequestID] = true
+	}
+	for _, job := range msg.JobCompletedMessages {
+		gone[job.RunnerRequestID] = true
+	}
+	offers := slices.DeleteFunc(slices.Clone(d.offers), func(o offer) bool { return gone[o.ID] })
+	for _, id := range availableJobs(msg, len(msg.JobAvailableMessages)) {
+		if !slices.ContainsFunc(offers, func(o offer) bool { return o.ID == id }) {
+			offers = append(offers, offer{id, d.now()})
+		}
+	}
+	return d.saveOffers(offers)
+}
+
+func (d *dispatcher) offersPath() string { return filepath.Join(d.dir, "offers.json") }
+
+func (d *dispatcher) saveOffers(offers []offer) error {
+	offers = slices.DeleteFunc(offers, func(o offer) bool { return d.now().Sub(o.At) >= offerLifetime })
+	if !slices.Equal(offers, d.offers) {
+		if err := writePrivate(d.offersPath(), offers); err != nil {
+			return errors.New("save offered jobs")
+		}
+	}
+	d.offers = offers
+	return nil
+}
+
+func (d *dispatcher) loadOffers() error {
+	data, err := os.ReadFile(d.offersPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || json.Unmarshal(data, &d.offers) != nil {
+		d.offers = nil
+		return setAside(d.offersPath())
+	}
+	return nil
+}
+
+// take acquires up to so many of the offered jobs and returns how many it got. The rest stay offered.
+func (d *dispatcher) take(ctx context.Context, most int) (int, error) {
+	if d.failing[github].count > 0 {
+		most = min(most, 1)
+	}
+	most = min(most, len(d.offers))
+	if most <= 0 {
+		return 0, nil
+	}
+	ids := make([]int64, most)
+	for i, o := range d.offers[:most] {
+		ids[i] = o.ID
+	}
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	taken, err := d.session.AcquireJobs(ctx, ids)
+	if err != nil {
+		log.Printf("%s: GitHub job acquisition failed", d.pool.label)
+		d.failed(github)
+		// Another job goes first next time, in case this one is the cause.
+		return 0, d.saveOffers(append(slices.Clone(d.offers[most:]), d.offers[:most]...))
+	}
+	return len(taken), d.saveOffers(slices.Clone(d.offers[most:]))
+}
+
 // startsJobs reports whether a job routed here now can expect to start.
 func (d *dispatcher) startsJobs() bool {
 	now := d.now()
@@ -497,6 +564,11 @@ func (d *dispatcher) startsJobs() bool {
 
 // reconcile brings runners in line with GitHub's jobs. It reports whether a Span is open for work.
 func (d *dispatcher) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSetMessage) (bool, error) {
+	if msg != nil {
+		if err := d.remember(msg); err != nil {
+			return false, err
+		}
+	}
 	held, err := d.spans.list()
 	if err != nil {
 		return false, err
@@ -507,24 +579,25 @@ func (d *dispatcher) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSet
 	}
 	current := d.current(held)
 	if current == nil {
-		// Jobs stay queued at GitHub until a Span is back.
+		// Jobs stay queued at GitHub, or offered here, until a Span is back.
 		d.max(0)
 		return false, ctx.Err()
 	}
-	d.max(everyJob)
-	if msg != nil {
-		if ids := availableJobs(msg, everyJob); len(ids) > 0 {
-			acquireCtx, cancel := context.WithTimeout(ctx, requestTimeout)
-			_, err := d.session.AcquireJobs(acquireCtx, ids)
-			cancel()
-			if err != nil {
-				return true, errors.New("GitHub job acquisition failed")
-			}
-		}
-	}
 	room := d.room(*current, held)
 	defer d.observe(room)
-	if msg == nil && (d.waiting == 0 || len(room) == 0) && d.now().Sub(d.readAt) < heartbeat {
+	free := maps.Clone(room)
+	if d.now().Before(d.failing[github].until) {
+		clear(free)
+	}
+	places := func() (n int) {
+		for _, count := range free {
+			n += count
+		}
+		return n
+	}
+	// GitHub takes an assigned job back when no runner comes for it, so it assigns only what can start now.
+	defer func() { d.max(covered + places()) }()
+	if msg == nil && (d.waiting == 0 && len(d.offers) == 0 || len(room) == 0) && d.now().Sub(d.readAt) < heartbeat {
 		return true, ctx.Err()
 	}
 	set, err := readSet(ctx, d.client, d.pool)
@@ -536,13 +609,20 @@ func (d *dispatcher) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSet
 	// GitHub counts the job of a lost runner as running until it notices, and gives it no second runner.
 	d.waiting = max(0, min(stats.TotalAssignedJobs-covered, stats.TotalAssignedJobs-stats.TotalRunningJobs))
 	d.available = stats.TotalAvailableJobs
-	for free := maps.Clone(room); d.waiting > 0 && len(free) > 0 && !d.now().Before(d.failing[github].until); d.waiting-- {
+	taken, err := d.take(ctx, places()-d.waiting)
+	if err != nil {
+		return true, err
+	}
+	d.waiting += taken
+	for ; d.waiting > 0 && len(free) > 0; d.waiting-- {
 		member := slices.MaxFunc(slices.Sorted(maps.Keys(free)), func(a, b string) int { return free[a] - free[b] })
 		if err := d.launch(ctx, current.name, member); err != nil {
 			log.Printf("%s: %s", d.pool.label, err)
 			d.failed(github)
+			clear(free)
 			break
 		}
+		covered++
 		d.starting++
 		delete(d.failing, github)
 		if free[member]--; free[member] == 0 {
@@ -554,7 +634,7 @@ func (d *dispatcher) reconcile(ctx context.Context, msg *scaleset.RunnerScaleSet
 
 // observe records what the signal depends on: who had room, and since when jobs have waited for a start.
 func (d *dispatcher) observe(room map[string]int) {
-	queued := d.waiting > 0 || d.available > 0 || d.starting > 0
+	queued := d.waiting > 0 || d.available > 0 || len(d.offers) > 0 || d.starting > 0
 	if !queued {
 		d.queuedAt = time.Time{}
 	} else if d.queuedAt.IsZero() {
@@ -585,7 +665,7 @@ func signalAt(pools []*dispatcher, now time.Time, stopping bool) liveSignal {
 
 func newDispatcher(p pool, c spanConfig, dir string, wake func()) *dispatcher {
 	return &dispatcher{pool: p, next: newGeneration(c, p.platform, runnerCommand), dir: dir, spans: spanDir(dir), now: time.Now, wake: wake,
-		kept: map[string]keptRunner{}, failing: map[string]failure{}, proven: map[string]bool{}}
+		kept: map[string]time.Time{}, failing: map[string]failure{}, proven: map[string]bool{}}
 }
 
 func live(ctx context.Context, configPath, dir string) error {
@@ -630,6 +710,9 @@ func live(ctx context.Context, configPath, dir string) error {
 				d.client, d.session, d.max = client, session, max
 			},
 			down: func() {}, // Without a session the signal expires.
+		}
+		if err := d.loadOffers(); err != nil {
+			return err
 		}
 		watch := &hostWatch{}
 		d.hosts = watch.read
