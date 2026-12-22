@@ -158,21 +158,26 @@ test("a pull request keeps its checked guest images in the cache and uploads non
   assert.doesNotMatch(action, /upload-artifact/);
 });
 
-test("a file that cannot change a guest image leaves its cache key alone", () => {
-  // Catches an edit to an agent test that makes CI compile three kernels.
+test("CI rebuilds a guest image, and its kernel, only for files that can change them", () => {
+  // Catches an agent edit that compiles three kernels, and an agent test edit that rebuilds anything.
   const action = readFileSync(new URL("../.github/actions/pr-image/action.yml", import.meta.url), "utf8");
-  const keys = [action, workflow].flatMap(text => [...text.matchAll(/key: native-image-\S+ \S+ \}\}-\$\{\{ hashFiles\((.+)\) \}\}$/gm)].map(match => match[1]));
-  assert.equal(keys.length, 2);
-  assert.equal(keys[0], keys[1], "pull requests and main share one key");
-  const patterns = [...keys[0].matchAll(/'([^']+)'/g)].map(match => match[1]);
+  assert.doesNotMatch(workflow, /key: native-/, "pull requests and main share the action's keys");
   const cwd = fileURLToPath(new URL("../", import.meta.url));
-  const files = wanted => globSync(patterns.filter(pattern => pattern.startsWith("!") === !wanted).map(pattern => pattern.replace("!", "")), { cwd })
-    .filter(file => statSync(join(cwd, file)).isFile());
-  const excluded = new Set(files(false));
-  const keyed = files(true).filter(file => !excluded.has(file)).sort();
-  const recipe = globSync("native/vm-image/**/*", { cwd }).filter(file => statSync(join(cwd, file)).isFile());
+  const files = pattern => globSync(pattern, { cwd }).filter(file => statSync(join(cwd, file)).isFile());
+  const keyed = name => {
+    const patterns = [...action.match(new RegExp(`key: ${name}-.*hashFiles\\((.+)\\)`))[1].matchAll(/'(!?)([^']+)'/g)];
+    const matched = excluded => patterns.filter(match => (match[1] === "!") === excluded).flatMap(match => files(match[2]));
+    const skipped = new Set(matched(true));
+    return matched(false).filter(file => !skipped.has(file)).sort();
+  };
+  const recipe = files("native/vm-image/**/*");
   assert.ok(recipe.some(file => file.endsWith("_test.go")));
-  assert.deepEqual(keyed, [...recipe.filter(file => isNativeSetupInput(file) && !file.endsWith("/LGPL-2.1.txt")), "scripts/build-native-vm-image.sh"].sort());
+  assert.deepEqual(keyed("native-image"),
+    [...recipe.filter(file => isNativeSetupInput(file) && !file.endsWith("/LGPL-2.1.txt")), "scripts/build-native-vm-image.sh"].sort());
+  // The kernel build sees exactly the files its recipe copies.
+  const inputs = [...readFileSync(join(cwd, "native/vm-image/kernel.Dockerfile"), "utf8").matchAll(/^COPY (?!--from)(.+) \S+$/gm)]
+    .flatMap(match => match[1].split(" ")).flatMap(path => files(`native/vm-image/${path}${path.endsWith("/") ? "**/*" : ""}`));
+  assert.deepEqual(keyed("native-kernel"), inputs.sort());
 });
 
 test("hosted runners restore those guest images before every full test run", () => {
