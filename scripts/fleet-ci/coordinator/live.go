@@ -124,8 +124,9 @@ type liveClient interface {
 }
 
 type offer struct {
-	ID int64
-	At time.Time
+	ID   int64
+	At   time.Time
+	Main bool `json:",omitempty"` // Not from a pull request. These go first.
 }
 
 // failure holds back a member whose runners do not start, or every start while GitHub registers none.
@@ -504,10 +505,19 @@ func (d *dispatcher) remember(msg *scaleset.RunnerScaleSetMessage) error {
 		gone[job.RunnerRequestID] = true
 	}
 	offers := slices.DeleteFunc(slices.Clone(d.offers), func(o offer) bool { return gone[o.ID] })
-	for _, id := range availableJobs(msg) {
-		if !slices.ContainsFunc(offers, func(o offer) bool { return o.ID == id }) {
-			offers = append(offers, offer{id, d.now()})
+	for _, job := range msg.JobAvailableMessages {
+		if job == nil || job.RunnerRequestID <= 0 || slices.ContainsFunc(offers, func(o offer) bool { return o.ID == job.RunnerRequestID }) {
+			continue
 		}
+		// The job hook refuses every other event unless it is on main.
+		o, at := offer{job.RunnerRequestID, d.now(), job.EventName != "" && job.EventName != "pull_request"}, -1
+		if o.Main {
+			at = slices.IndexFunc(offers, func(o offer) bool { return !o.Main })
+		}
+		if at < 0 {
+			at = len(offers)
+		}
+		offers = slices.Insert(offers, at, o)
 	}
 	return d.saveOffers(offers)
 }
