@@ -126,7 +126,7 @@ func TestPublisherWritesOneRepositoryEnvironmentVariable(t *testing.T) {
 	}
 	for _, arm := range []int{4, 0} {
 		snapshot := capacitySnapshot{At: 317, Free: map[string]int{"fabric-jit-arm64": arm, "fabric-jit-x64": 0}}
-		if err := publish(t.Context(), "owner/repo", queueVariable, snapshot); err != nil {
+		if err := publish(t.Context(), "owner/repo", placesVariable, snapshot); err != nil {
 			t.Fatal(err)
 		}
 		data, err := os.ReadFile(filepath.Join(dir, "published"))
@@ -134,7 +134,7 @@ func TestPublisherWritesOneRepositoryEnvironmentVariable(t *testing.T) {
 			t.Fatal(err)
 		}
 		args := strings.Split(strings.TrimSpace(string(data)), "\n")
-		prefix := []string{"variable", "set", "FABRIC_RUNNER_QUEUE", "--env", "fabric-ci-routing", "--repo", "owner/repo", "--body"}
+		prefix := []string{"variable", "set", "FABRIC_RUNNER_PLACES", "--env", "fabric-ci-routing", "--repo", "owner/repo", "--body"}
 		if len(args) != len(prefix)+1 || !reflect.DeepEqual(args[:len(args)-1], prefix) {
 			t.Fatalf("published with unexpected arguments %v", args)
 		}
