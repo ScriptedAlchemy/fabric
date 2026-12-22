@@ -23,6 +23,10 @@ same "directories on the work disk" "$(start --user runner --disk /home/runner/_
 same "its own output" "$(start --user runner -- sh -c 'echo again > /dev/stdout; echo and > /dev/stderr' 2>&1 | sort | tr '\n' ' ')" 'again and '
 same identity "$(start --user runner -- sh -c 'id -u; pwd; echo $HOME; grep -c . /proc/self/cgroup; sed -n "s/^NoNewPrivs:[[:space:]]*//p;s/^CapEff:[[:space:]]*//p" /proc/self/status; ulimit -n' | tr '\n' ' ')" \
   "$(id -u runner) $(getent passwd runner | cut -d: -f6) $(getent passwd runner | cut -d: -f6) 1 0000000000000000 1 65536 "
+same "the cores to plan for" "$(start --cpus 1 --user runner -- sh -c 'nproc; node -p "os.availableParallelism()"' | tr '\n' ' ')$(nproc)" "1 1 $(nproc)"
+start --cpus 1 --user runner -- sh -c 'taskset -cp $$; sleep 2' > /tmp/cores1 & first=$!; sleep 1
+start --cpus 1 --user runner -- sh -c 'taskset -cp $$' > /tmp/cores2; wait $first
+same "two jobs on different cores" "$(sed 's/.*: //' /tmp/cores1 /tmp/cores2 | sort | tr '\n' ' ')" '0 1 '
 same stdin "$(printf 'through a pipe' | start --user runner -- cat)" 'through a pipe'
 
 # The secret is where a CI job has one: a file at home, a file in /tmp, /dev/shm, the environment and an argument.

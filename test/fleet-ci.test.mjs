@@ -13,8 +13,9 @@ import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
 import slotLimits from "../scripts/fleet-ci/coordinator/slots.json" with { type: "json" };
-import { advertiser, serveSlots, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
+import { advertiser, buildTemplate, prepareJob, serveSlots, startService, tools, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
 import { downloadGoModules } from "../scripts/go-download.mjs";
+import { lockedPackages, lockOf } from "../scripts/fleet-ci/npm-cache.mjs";
 import { chooseRunners, kernelRunner, placesTaken } from "../scripts/fleet-ci/routing.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
@@ -76,6 +77,68 @@ test("the macOS helper build downloads every module, past a stall, before it com
   assert.deepEqual(readFileSync(log, "utf8").split("\n").slice(0, 4), ["network", "network", "agent", "bazel"].map(name => `${name} mod download`));
 });
 
+test("runner images and Mac jobs carry the same Node, and the exact Go that the modules name", () => {
+  const read = path => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const dockerfile = read("scripts/fleet-ci/Dockerfile");
+  const wanted = read("native/vz/network/go.mod").match(/^go (\S+)$/m)[1];
+  assert.equal(read("scripts/fleet-ci/coordinator/go.mod").match(/^go (\S+)$/m)[1], wanted);
+  assert.equal(dockerfile.match(/^FROM golang:(\S+)-bookworm@sha256:[0-9a-f]{64} AS go$/m)[1], wanted);
+  assert.equal(tools.find(tool => tool.name === "go").version, wanted);
+  assert.equal(dockerfile.match(/^FROM node:(\S+)-bookworm-slim@sha256:[0-9a-f]{64} AS node$/m)[1], tools.find(tool => tool.name === "node").version);
+  assert.ok(workflow.includes(`GOTOOLCHAIN: go${wanted}\n`));
+  for (const { url, version, sha256 } of tools) {
+    assert.ok(url.startsWith("https://") && url.includes(version), url);
+    assert.match(sha256, /^[0-9a-f]{64}$/);
+  }
+  assert.match(dockerfile, /^ARG CHROMIUM_FILES_SHA256=[0-9a-f]{64}$/m);
+  // CI runs no visible browser, and the job must ask for what the image holds.
+  for (const text of [dockerfile, workflow]) assert.deepEqual([...text.matchAll(/playwright install (--.+?);?(?: \\)?$/gm)].map(match => match[1]), ["--only-shell chromium"]);
+  // The guest covers ~/.cache with its work disk, which would hide a cache baked there.
+  const caches = [...dockerfile.matchAll(/(?:GOMODCACHE|PLAYWRIGHT_BROWSERS_PATH|npm_config_cache|UNKERNEL_CACHE_DIR)=(\/opt\S+)/g)].map(match => match[1]);
+  assert.equal(caches.length, 4);
+  assert.ok(caches.every(path => path.startsWith("/opt/fabric-ci/")));
+});
+
+test("the npm cache holds the locked packages this platform installs", () => {
+  const entry = (name, fields = {}) => ({ resolved: `https://registry.npmjs.org/${name}.tgz`, ...fields });
+  const lock = { packages: { "": { name: "root" }, "packages/one": { version: "1.0.0" }, "node_modules/one": { resolved: "packages/one", link: true },
+    a: entry("a"), again: entry("a"), linux: entry("linux", { os: ["linux"], cpu: ["x64"], libc: ["glibc"] }), arm: entry("arm", { cpu: ["arm64"] }),
+    mac: entry("mac", { os: ["darwin"] }), musl: entry("musl", { os: ["linux"], libc: ["musl"] }), windowsless: entry("windowsless", { os: ["!win32"] }), linuxless: entry("linuxless", { os: ["!linux"] }) } };
+  assert.deepEqual(lockedPackages(lock, { cpu: "x64" }).map(url => url.split("/").at(-1)), ["a.tgz", "linux.tgz", "windowsless.tgz"]);
+  const pinned = { lockfileVersion: 3, packages: { "node_modules/tool": { version: "2.0.0", integrity: "sha512-a", dependencies: { core: "2.0.0" } }, "node_modules/core": { version: "2.0.0", integrity: "sha512-b" }, "node_modules/other": { version: "1.0.0", integrity: "sha512-c" } } };
+  assert.deepEqual(Object.keys(lockOf(pinned, "tool").packages), ["", "node_modules/tool", "node_modules/core"]);
+  delete pinned.packages["node_modules/core"].integrity;
+  assert.throws(() => lockOf(pinned, "tool"), /no digest for core/);
+});
+
+test("the Mac installer gives jobs unpacked tools the setup actions find, and only the archives of Go modules", { skip: process.platform === "win32" }, async t => {
+  const directory = mkdtempSync(join(tmpdir(), "fabric-mac-fill-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  // A stand-in tool whose Go "downloads" one module archive and unpacks it.
+  mkdirSync(join(directory, "tool/bin"), { recursive: true });
+  writeFileSync(join(directory, "tool/bin/go"), `#!/bin/sh
+[ "$*" = "mod download" ] && [ "$GOTOOLCHAIN" = local ] || exit 1
+mkdir -p "$GOMODCACHE/cache/download" "$GOMODCACHE/unpacked" && for kind in zip ziphash; do echo "$kind" > "$GOMODCACHE/cache/download/$(basename "$PWD").$kind"; done
+`, { mode: 0o755 });
+  const archive = execFileSync("tar", ["-czf", "-", "-C", directory, "tool"]);
+  const runner = join(directory, "runner"), asked = [];
+  await buildTemplate(runner, async (url, sha256) => { asked.push(url); assert.match(sha256, /^[0-9a-f]{64}$/); return archive; });
+  assert.match(asked[0], /actions-runner-osx-arm64-/);
+  assert.ok(existsSync(join(runner, "tool/bin/go")), "the runner itself keeps its archive's layout");
+  assert.deepEqual(asked.slice(1), tools.map(tool => tool.url));
+  for (const { name, version } of tools) {
+    assert.ok(existsSync(join(runner, "_work/_tool", name, version, "arm64/bin/go")));
+    assert.ok(existsSync(join(runner, "_work/_tool", name, version, "arm64.complete")));
+  }
+  const modules = join(runner, "home/go/pkg/mod");
+  assert.deepEqual(globSync("**/*", { cwd: modules }).filter(path => /\./.test(path)).sort(), ["agent", "bazel", "network"].map(name => `cache/download/${name}.zip`));
+  assert.equal(existsSync(join(modules, "unpacked")), false);
+  // A job's copy already has a home, with the modules in it.
+  prepareJob(runner);
+  assert.equal(globSync("**/*.zip", { cwd: modules }).length, 3);
+  for (const path of ["tmp", "hook.mjs", "mac-job-started.sh", "policy"]) assert.ok(existsSync(join(runner, path)), path);
+});
+
 test("every CI job fetches its Go modules with retries before a step can need them", () => {
   const jobs = Object.fromEntries([...workflow.matchAll(/^  ([a-z-]+):\n((?:    .*\n|\n)+)/gm)].map(([, name, body]) => [name, body]));
   const needs = body => ["go test", "go -C", "run: npm test\n", "run: npm run build\n"].map(use => body.indexOf(use)).filter(at => at >= 0);
@@ -86,7 +149,7 @@ test("every CI job fetches its Go modules with retries before a step can need th
     assert.ok(download >= 0 && download < Math.min(...needs(body)), name);
   }
   // The coordinator pins a toolchain, which Go also downloads.
-  assert.match(jobs.checks, /go-download\.mjs native\/bazel native\/vz\/network scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.4\n/);
+  assert.match(jobs.checks, /go-download\.mjs native\/bazel native\/vz\/network scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.5\n/);
 });
 
 test("a pull request keeps its checked guest images in the cache and uploads none", () => {
@@ -254,6 +317,14 @@ test("the Mac runner stays advertised while any slot is online, and updates appl
   gates[2].resolve();
   await retried;
   assert.deepEqual(calls, [true, false, false]);
+});
+
+test("a Mac install outlasts the old service's shutdown, and reports a service that never starts", async () => {
+  let attempts = 0, waited = 0;
+  const pause = async milliseconds => { waited += milliseconds; };
+  await startService(() => { if (++attempts <= 31) throw new Error("Bootstrap failed: 5"); }, pause);
+  assert.equal(waited, 31_000);
+  await assert.rejects(startService(() => { throw new Error("Bootstrap failed: 5"); }, pause), /Bootstrap failed/);
 });
 
 test("a Mac runner counts as working only once it listens for jobs", async t => {
@@ -506,6 +577,16 @@ test("a job that can run on a Fabric runner stops within the 35-minute job limit
   }
 });
 
+test("the runner reaches QEMU's DNS forwarder only behind QEMU", () => {
+  const start = readFileSync(new URL("../scripts/fleet-ci/start.sh", import.meta.url), "utf8");
+  const line = start.split("\n").find(line => line.includes("10.0.2.3/32"));
+  const routes = route => spawnSync("bash", ["-c", `ip() { if [[ $* == "-4 route show default" ]]; then echo "${route}"; else echo "ran ip $*"; fi; }\nset -euo pipefail\n${line}`],
+    { encoding: "utf8" });
+  assert.equal(routes("default via 10.0.2.2 dev eth0 ").stdout, "ran ip route add 10.0.2.3/32 dev eth0\n");
+  const mac = routes("default via 192.0.2.1 dev eth0 ");
+  assert.deepEqual([mac.status, mac.stdout, mac.stderr], [0, "", ""]);
+});
+
 test("the demo smokes keep their Fabric home on the runner's work disk", () => {
   const start = readFileSync(new URL("../scripts/fleet-ci/start.sh", import.meta.url), "utf8");
   assert.match(start, /\n    mount --bind \/mnt\/jobs \/home\/runner\/_work\n/);
@@ -556,7 +637,7 @@ test("PR checks keep independent failure results and recheck the smoke labels af
   assert.match(workflow, /needs\.route\.outputs\.checks \|\| 'ubuntu-26\.04'/);
   assert.match(workflow, /needs\.route\.outputs\.helpers \|\| 'ubuntu-26\.04-arm'/);
   assert.match(workflow, /MAIN_FLEET: .*github\.event_name == 'push' .*github\.event_name == 'workflow_dispatch'.*refs\/heads\/main/);
-  assert.match(workflow, /working-directory: scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.4\n +run: go test -mod=readonly -race/);
+  assert.match(workflow, /working-directory: scripts\/fleet-ci\/coordinator\n +env:\n +GOTOOLCHAIN: go1\.27\.5\n +run: go test -mod=readonly -race/);
   assert.match(fleet, /needs\.route\.outputs\.fleet \|\| 'ubuntu-24\.04-arm'/);
 });
 

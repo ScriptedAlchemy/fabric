@@ -611,6 +611,8 @@ async function launch({ command, args, home }: Launch) {
       },
       tls: { key: identity.key, cert: identity.cert, minVersion: "TLSv1.3", requestCert: true, rejectUnauthorized: false },
     });
+    // A guest can take gigabytes in a second, so this runs more often than the load samples.
+    using _memoryInterval = setInterval(() => server?.watchMemory(), 250).unref();
     server.on("upgrade", (request, socket, head) => { void sessions.accept(request, socket, head); });
     if (stop.signal.aborted) return 0;
     const portPath = join(home, "port");

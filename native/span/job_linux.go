@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,7 +23,7 @@ import (
 // path exists on all of them and names no private storage.
 const jobPath = "/usr/local/bin/fabric-job"
 
-const jobUsage = `usage: fabric-job --memory-mib N [--pids N] [--user USER] [--bind SRC:DST[:ro]]... [--disk DIR]... [--cwd DIR] -- COMMAND [ARG ...]
+const jobUsage = `usage: fabric-job --memory-mib N [--cpus N] [--pids N] [--user USER] [--bind SRC:DST[:ro]]... [--disk DIR]... [--cwd DIR] -- COMMAND [ARG ...]
 
 Runs COMMAND apart from the other jobs in this guest. It gets its own processes, IPC and network ports and a private
 writable copy of the whole guest image, on this machine's disk. All of it is removed when COMMAND ends, along
@@ -30,6 +31,8 @@ with everything COMMAND started. The guest's other mounts are not there unless -
 range of user IDs: its root has no power outside the job.
 
   --memory-mib N       memory the job may use, page cache it can drop included; past it only this job is killed
+  --cpus N             run on N of the guest's cores, those the fewest jobs use, so tools plan their work for N;
+                       default all of them
   --pids N             processes and threads the job may have at once; default 8192
   --user USER          NAME, UID, NAME:GID or UID:GID of the image; default runner
   --bind SRC:DST[:ro]  a file or directory of the guest, or of one of its mounts, at DST; repeatable
@@ -45,6 +48,7 @@ type jobBind struct {
 
 type jobSpec struct {
 	MemoryMiB int       `json:"memoryMiB,omitempty"`
+	CPUs      int       `json:"cpus,omitempty"`
 	Pids      int       `json:"pids,omitempty"`
 	User      string    `json:"user"`
 	Binds     []jobBind `json:"binds,omitempty"`
@@ -60,6 +64,7 @@ func parseJob(args []string) (jobSpec, error) {
 	flags := flag.NewFlagSet("fabric-job", flag.ContinueOnError)
 	flags.SetOutput(new(strings.Builder))
 	flags.IntVar(&spec.MemoryMiB, "memory-mib", 0, "")
+	flags.IntVar(&spec.CPUs, "cpus", 0, "")
 	flags.IntVar(&spec.Pids, "pids", 8192, "")
 	flags.StringVar(&spec.User, "user", "runner", "")
 	flags.StringVar(&spec.Cwd, "cwd", "", "")
@@ -89,6 +94,9 @@ func parseJob(args []string) (jobSpec, error) {
 	// Without its own limit one job could take the whole guest's memory from the others.
 	if spec.MemoryMiB <= 0 || spec.Pids <= 0 {
 		return spec, errors.New("--memory-mib is required, and it and --pids must be positive")
+	}
+	if spec.CPUs < 0 {
+		return spec, errors.New("--cpus must be positive")
 	}
 	if spec.Cwd != "" && !filepath.IsAbs(spec.Cwd) {
 		return spec, errors.New("--cwd needs an absolute directory")
@@ -221,11 +229,66 @@ func jobKeeper(spec jobSpec) int {
 	if err := enterJobNetwork(); err != nil {
 		return jobFailed(fmt.Errorf("give the job a network: %w", err))
 	}
+	if err := shareCPUs(jobs, dir, spec.CPUs); err != nil {
+		return jobFailed(fmt.Errorf("choose the job's cores: %w", err))
+	}
 	child := exec.Command("/proc/self/exe")
 	child.Args = jobStageArgs("init", spec)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	child.SysProcAttr = ids.namespace(syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWIPC)
 	return superviseJob(child, func(signal os.Signal) { child.Process.Signal(signal) })
+}
+
+// shareCPUs moves the calling thread, and what it starts, to count of its cores. It takes those the fewest other jobs
+// chose and notes its own choice for later ones. Without a count the job may use every core.
+func shareCPUs(jobs, dir string, count int) error {
+	var allowed [16]uint64
+	size, _, errno := syscall.RawSyscall(syscall.SYS_SCHED_GETAFFINITY, 0, unsafe.Sizeof(allowed), uintptr(unsafe.Pointer(&allowed)))
+	if errno != 0 {
+		return errno
+	}
+	var cores []int
+	for core := range len(allowed) * 64 {
+		if allowed[core/64]&(1<<(core%64)) != 0 {
+			cores = append(cores, core)
+		}
+	}
+	if count == 0 || count >= len(cores) {
+		return nil
+	}
+	// One launcher at a time reads the choices and adds its own.
+	lock, err := os.Open(jobs)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	users := map[int]int{}
+	notes, _ := filepath.Glob(filepath.Join(jobs, jobPrefix+"*", "cores"))
+	for _, note := range notes {
+		text, _ := os.ReadFile(note)
+		for _, field := range strings.Fields(string(text)) {
+			if core, err := strconv.Atoi(field); err == nil {
+				users[core]++
+			}
+		}
+	}
+	slices.SortStableFunc(cores, func(a, b int) int { return users[a] - users[b] })
+	clear(allowed[:])
+	var note []string
+	for _, core := range cores[:count] {
+		allowed[core/64] |= 1 << (core % 64)
+		note = append(note, strconv.Itoa(core))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cores"), []byte(strings.Join(note, " ")), 0o600); err != nil {
+		return err
+	}
+	if _, _, errno := syscall.RawSyscall(syscall.SYS_SCHED_SETAFFINITY, 0, size, uintptr(unsafe.Pointer(&allowed))); errno != 0 {
+		return errno
+	}
+	return nil
 }
 
 // jobIDs is the first of the 65,536 user and group IDs of one job. Inside the job they count from 0.

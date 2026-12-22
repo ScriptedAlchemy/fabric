@@ -1743,3 +1743,29 @@ test("snapshot mount checks: each saved mount path given, read-only as saved; ot
 	assert.match(snapshotMountMismatch(legacy, parseMounts({ "/a": tree }, true)) ?? "", /saved before shared writable mapping claims/);
 	assert.match(snapshotMountMismatch(legacy, undefined) ?? "", /saved before shared writable mapping claims/);
 });
+
+test("creates name the attached uid and the request's gid, and a walk keeps the uid", async () => {
+	const created: unknown[] = [];
+	const memory = new MemoryFs({ dir: {} });
+	const fs: Fs = {
+		getattr: (p) => memory.getattr(p), readdir: (p) => memory.readdir(p), open: (p, f) => memory.open(p, f),
+		create: (p, mode, options) => { created.push([p, options]); return memory.create!(p, mode); },
+		mkdir: (p, mode, owner) => { created.push([p, owner]); return memory.mkdir!(p, mode); },
+		symlink: (p, target, owner) => { created.push([p, owner]); return memory.symlink!(p, target); },
+	};
+	const { srv, client } = setup();
+	const { name: exported } = srv.add(fs);
+	const c = client();
+	await c.rpc(T.version, new Enc().u32(65536).str("9P2000.L"));
+	for (const [root, uid] of [[500, 0], [501, 1234], [502, 0xffffffff]] as const) {
+		await c.rpc(T.attach, new Enc().u32(root).u32(NOFID).str("").str(exported).u32(uid));
+		const dir = root + 100, file = root + 200, name = String(root);
+		await c.rpc(T.walk, new Enc().u32(root).u32(dir).u16(1).str("dir"));
+		await c.rpc(T.mkdir, new Enc().u32(dir).str(`d${name}`).u32(0o755).u32(7));
+		await c.rpc(T.symlink, new Enc().u32(dir).str(`l${name}`).str("target").u32(8));
+		await c.rpc(T.walk, new Enc().u32(dir).u32(file).u16(0));
+		await c.rpc(T.lcreate, new Enc().u32(file).str(`f${name}`).u32(2).u32(0o644).u32(0xffffffff));
+	}
+	const as = (name: string, owner: object) => [[`/dir/d${name}`, { ...owner, gid: 7 }], [`/dir/l${name}`, { ...owner, gid: 8 }], [`/dir/f${name}`, { append: false, ...owner }]];
+	assert.deepEqual(created, [...as("500", { uid: 0 }), ...as("501", { uid: 1234 }), ...as("502", {})]);
+});

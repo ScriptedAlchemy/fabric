@@ -6,7 +6,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { openFilesystem } from "@fabric/client/filesystem-client";
+import { filesystemFromOperations, openFilesystem } from "@fabric/client/filesystem-client";
 import { createFilesystemServer } from "@fabric/provider/filesystem-provider";
 import { filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
 
@@ -388,4 +388,27 @@ test("filesystem mutations map empty wire results to the Unkernel void API", asy
   const file = await fs.open("/work/a", { read: true, write: false, truncate: false, append: false });
   assert.equal(await file.fsync(), undefined);
   await fs.close();
+});
+
+test("a client names a creator only to an exporter that shows owners, and works with builds before guest owners", async () => {
+  const attributes = { type: "dir", mode: 0o755, version: 1 };
+  const creations = async shown => {
+    const sent = [];
+    const fs = filesystemFromOperations(async (op, args) => {
+      if (op === "getattr") return { ...attributes, ...shown };
+      sent.push([op, ...args.slice(2)]);
+      // The exact counts an older exporter accepts.
+      if (!shown && op !== "create" && args.length !== 2) throw Object.assign(new Error("Invalid filesystem operation or arguments"), { code: "EINVAL" });
+      return op === "create" ? { handle: "1", writable: true } : null;
+    });
+    await fs.getattr("/");
+    await fs.mkdir("/dir", 0o755, { uid: 5, gid: 6 });
+    await fs.symlink("/link", "dir", { uid: 5 });
+    await fs.create("/file", 0o600, { append: true, uid: 5, gid: 6 });
+    await fs.mkdir("/plain", 0o755);
+    return sent;
+  };
+  assert.deepEqual(await creations(), [["mkdir"], ["symlink"], ["create", { append: true }], ["mkdir"]]);
+  assert.deepEqual(await creations({ uid: 1000, gid: 1000 }),
+    [["mkdir", { uid: 5, gid: 6 }], ["symlink", { uid: 5 }], ["create", { append: true, uid: 5, gid: 6 }], ["mkdir"]]);
 });

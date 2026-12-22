@@ -10,8 +10,8 @@ import (
 )
 
 func TestJobArguments(t *testing.T) {
-	got, err := parseJob([]string{"--memory-mib", "512", "--pids", "99", "--bind", "/data/in/:/in:ro", "--bind", "/data/out:/out", "--disk", "/home/runner/_work/", "--cwd", "/work", "--", "npm", "--user", "x"})
-	want := jobSpec{MemoryMiB: 512, Pids: 99, User: "runner", Binds: []jobBind{{"/data/in", "/in", true}, {"/data/out", "/out", false}}, Disks: []string{"/home/runner/_work"}, Cwd: "/work", Command: []string{"npm", "--user", "x"}}
+	got, err := parseJob([]string{"--memory-mib", "512", "--pids", "99", "--cpus", "3", "--bind", "/data/in/:/in:ro", "--bind", "/data/out:/out", "--disk", "/home/runner/_work/", "--cwd", "/work", "--", "npm", "--user", "x"})
+	want := jobSpec{MemoryMiB: 512, CPUs: 3, Pids: 99, User: "runner", Binds: []jobBind{{"/data/in", "/in", true}, {"/data/out", "/out", false}}, Disks: []string{"/home/runner/_work"}, Cwd: "/work", Command: []string{"npm", "--user", "x"}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
@@ -20,7 +20,7 @@ func TestJobArguments(t *testing.T) {
 		t.Fatalf("defaults: %+v, %v", spec, err)
 	}
 	for _, args := range [][]string{{}, {"--"}, {"--", "true"}, {"--memory-mib", "0", "--", "true"}, {"--memory-mib", "-1", "--", "true"},
-		limited(), limited("--pids", "x", "--", "true"), limited("--pids", "0", "--", "true"), limited("--cwd", "work", "--", "true"),
+		limited(), limited("--pids", "x", "--", "true"), limited("--pids", "0", "--", "true"), limited("--cpus", "-1", "--", "true"), limited("--cwd", "work", "--", "true"),
 		limited("--disk", "/", "--", "true"), limited("--disk", "work", "--", "true"), limited("--bind", "/a", "--", "true"),
 		limited("--bind", "a:/b", "--", "true"), limited("--bind", "/a:/", "--", "true"), limited("--bind", "/a:/b:rw", "--", "true"), limited("--unknown", "--", "true")} {
 		if spec, err := parseJob(args); err == nil {

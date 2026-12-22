@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ScriptedAlchemy <25274700+ScriptedAlchemy@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 14:46:20 -0800
+Subject: [PATCH] feat(unkernel): route ARM64 guest IPIs across KVM providers
+
+Enable the GIC doorbell only on a Fabric board. Use normal Linux IPI handling on the receiving guest CPU.
+---
+ drivers/irqchip/irq-gic-v3.c | 76 ++++++++++++++++++++++++++++++++++--
+ 1 file changed, 72 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/irqchip/irq-gic-v3.c b/drivers/irqchip/irq-gic-v3.c
+--- a/drivers/irqchip/irq-gic-v3.c
++++ b/drivers/irqchip/irq-gic-v3.c
+@@ -81,6 +81,11 @@ static DEFINE_STATIC_KEY_FALSE(gic_nvidia_t241_erratum);
+ static DEFINE_STATIC_KEY_FALSE(gic_arm64_2941627_erratum);
+ 
+ static struct gic_chip_data gic_data __read_mostly;
++#ifdef CONFIG_ARM64
++#define FABRIC_SGI_PPI 20
++static void __iomem *fabric_sgi_doorbell __ro_after_init;
++static void fabric_sgi_receive(void);
++#endif
+ static DEFINE_STATIC_KEY_TRUE(supports_deactivate_key);
+ 
+ #define GIC_ID_NR	(1U << GICD_TYPER_ID_BITS(gic_data.rdists.gicd_typer))
+@@ -822,6 +827,14 @@ static void __gic_handle_irq(u32 irqnr, struct pt_regs *regs)
+ 
+ 	gic_complete_ack(irqnr);
+ 
++#ifdef CONFIG_ARM64
++	if (unlikely(irqnr == FABRIC_SGI_PPI && fabric_sgi_doorbell)) {
++		fabric_sgi_receive();
++		gic_deactivate_unhandled(irqnr);
++		return;
++	}
++#endif
++
+ 	if (generic_handle_domain_irq(gic_data.domain, irqnr)) {
+ 		WARN_ONCE(true, "Unexpected interrupt (irqnr %u)\n", irqnr);
+ 		gic_deactivate_unhandled(irqnr);
+@@ -1291,6 +1304,10 @@ static void gic_cpu_init(void)
+ 		writel_relaxed(~0, rbase + GICR_IGROUPR0 + i / 8);
+ 
+ 	gic_cpu_config(rbase, gic_data.ppi_nr + SGI_NR, dist_prio_irq);
++#ifdef CONFIG_ARM64
++	if (fabric_sgi_doorbell)
++		writel_relaxed(BIT(FABRIC_SGI_PPI), rbase + GICR_ISENABLER0);
++#endif
+ 	gic_redist_wait_for_rwp();
+ 
+ 	/* initialise system registers */
+@@ -1358,17 +1375,43 @@ out:
+ 	(MPIDR_AFFINITY_LEVEL(cluster_id, level) \
+ 		<< ICC_SGI1R_AFFINITY_## level ##_SHIFT)
+ 
+-static void gic_send_sgi(u64 cluster_id, u16 tlist, unsigned int irq)
++static u64 gic_sgi_value(u64 cluster_id, u16 tlist, unsigned int irq)
+ {
+-	u64 val;
+-
+-	val = (MPIDR_TO_SGI_AFFINITY(cluster_id, 3)	|
++	return (MPIDR_TO_SGI_AFFINITY(cluster_id, 3)	|
+ 	       MPIDR_TO_SGI_AFFINITY(cluster_id, 2)	|
+ 	       irq << ICC_SGI1R_SGI_ID_SHIFT		|
+ 	       MPIDR_TO_SGI_AFFINITY(cluster_id, 1)	|
+ 	       MPIDR_TO_SGI_RS(cluster_id)		|
+ 	       tlist << ICC_SGI1R_TARGET_LIST_SHIFT);
++}
++
++#ifdef CONFIG_ARM64
++static void fabric_sgi_receive(void)
++{
++	u64 mpidr = gic_cpu_to_affinity(smp_processor_id());
++	u64 cluster = MPIDR_TO_SGI_CLUSTER_ID(mpidr);
++	u16 target = BIT(mpidr & 15);
++	u32 pending = readl(fabric_sgi_doorbell + 8);
++
++	/* Enter the normal Linux IPI handler via this provider's redistributor. */
++	while (pending) {
++		gic_write_sgi1r(gic_sgi_value(cluster, target, __ffs(pending)));
++		pending &= pending - 1;
++	}
++	isb();
++}
++#endif
+ 
++static void gic_send_sgi(u64 cluster_id, u16 tlist, unsigned int irq)
++{
++	u64 val = gic_sgi_value(cluster_id, tlist, irq);
++
++#ifdef CONFIG_ARM64
++	if (unlikely(fabric_sgi_doorbell)) {
++		writeq(val, fabric_sgi_doorbell);
++		return;
++	}
++#endif
+ 	pr_devel("CPU%d: ICC_SGI1R_EL1 %llx\n", smp_processor_id(), val);
+ 	gic_write_sgi1r(val);
+ }
+@@ -2242,6 +2285,21 @@ static int __init gic_of_init(struct device_node *node, struct device_node *pare
+ 	if (of_property_read_u64(node, "redistributor-stride", &redist_stride))
+ 		redist_stride = 0;
+ 
++#ifdef CONFIG_ARM64
++	if (of_property_present(node, "fabric,sgi-doorbell")) {
++		u64 address;
++
++		err = of_property_read_u64(node, "fabric,sgi-doorbell", &address);
++		if (err)
++			goto out_unmap_rdist;
++		fabric_sgi_doorbell = ioremap(address, 0x20);
++		if (!fabric_sgi_doorbell) {
++			err = -ENOMEM;
++			goto out_unmap_rdist;
++		}
++	}
++#endif
++
+ 	gic_enable_of_quirks(node, gic_quirks, &gic_data);
+ 
+ 	err = gic_init_bases(dist_phys_base, dist_base, rdist_regs,
+@@ -2249,6 +2307,10 @@ static int __init gic_of_init(struct device_node *node, struct device_node *pare
+ 	if (err)
+ 		goto out_unmap_rdist;
+ 
++#ifdef CONFIG_ARM64
++	if (fabric_sgi_doorbell)
++		writel(0x46420101, fabric_sgi_doorbell + 0x18);
++#endif
+ 	gic_populate_ppi_partitions(node);
+ 
+ 	if (static_branch_likely(&supports_deactivate_key))
+@@ -2256,6 +2318,12 @@ static int __init gic_of_init(struct device_node *node, struct device_node *pare
+ 	return 0;
+ 
+ out_unmap_rdist:
++#ifdef CONFIG_ARM64
++	if (fabric_sgi_doorbell) {
++		iounmap(fabric_sgi_doorbell);
++		fabric_sgi_doorbell = NULL;
++	}
++#endif
+ 	for (i = 0; i < nr_redist_regions; i++)
+ 		if (!IS_ERR_OR_NULL(rdist_regs[i].redist_base))
+ 			iounmap(rdist_regs[i].redist_base);

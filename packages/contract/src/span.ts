@@ -63,7 +63,7 @@ export interface SpanJobMember {
 }
 
 /** The frame format members relay to each other. Raise it with any change to those frames, so a provider with another format refuses its member before boot. */
-export const spanWire = 1;
+export const spanWire = 2;
 /** Where a refusal for another format points. A provider from before the number existed names the same unknown field. */
 export const spanWirePath = "$.span.wire";
 
@@ -167,6 +167,8 @@ export type SpanFrame = SpanAgentFrame
   | { t: "links-ready" }
   | { t: "placed"; id: string; provider: ProviderId }
   | { t: "route-signal"; id: string; provider: ProviderId; signal: number }
+  /** The span goes on without this member. The origin's provider sends it with an error when a link fails. The hub sends it to have the link dropped. */
+  | { t: "member-lost"; provider: ProviderId; error?: string }
   | { t: "seal" | "retire"; id: string };
 
 const text = (value: unknown): value is string => typeof value === "string" && !value.includes("\0");
@@ -217,6 +219,11 @@ function control(value: unknown): SpanFrame | undefined {
     const running = record.running, started = record.started;
     if (only("running", "started") && integer(running, 0) && integer(started, 0)) return { t, running, started };
     return;
+  }
+  if (t === "member-lost") {
+    const provider = providerIdAt(record.provider, "$.provider"), error = record.error;
+    if (!only("provider", "error") || !provider.ok || error !== undefined && !nonempty(error)) return;
+    return { t, provider: provider.value, ...(error !== undefined && { error }) };
   }
   const id = record.id;
   if (t === "links-ready") return only() ? { t } : undefined;

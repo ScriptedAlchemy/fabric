@@ -1,6 +1,7 @@
 import { filesystemBytesType, filesystemChunkBytes, filesystemWriteHeader } from "@fabric/contract";
 import type { GuestReceipt } from "@fabric/contract";
 import { newUnboundMountName } from "@fabric/contract/peer";
+import type { FileCreator } from "@fabric/contract/peer";
 import type { Fs, FsAttr, FsDirEntry, FsFile, FsOpenFlags, FsSetAttr, FsStatFs } from "unkernel";
 
 export interface FsLockRequest { type: 0 | 1 | 2; block: boolean; start: number; length: number; procId: number; clientId?: string }
@@ -80,10 +81,6 @@ function isAttr(value: unknown): value is Record<string, unknown> & FsAttr {
 
 function isDirEntry(value: unknown): value is Record<string, unknown> & FsDirEntry {
   return isEntry(value) && typeof value.name === "string" && [value.ino, value.dev].every(id => typeof id !== "string");
-}
-
-function attr(value: unknown) {
-  return result(restoreInode(result(value, isEntry)), isAttr);
 }
 
 function dirEntries(value: unknown) {
@@ -219,12 +216,23 @@ export function filesystemFromOperations(request: FilesystemOperation, lifetime?
     if (lifetime?.aborted) throw filesystemError("ECANCELED", "Filesystem operation was cancelled", lifetime.reason);
   }
 
+  // Only an export that records guest owners shows one, and its attributes always do. Exporters built before that refuse
+  // a creator, and every creation follows a look at its directory.
+  let recordsCreators = false;
+  function attr(value: unknown) {
+    const attributes = result(restoreInode(result(value, isEntry)), isAttr);
+    recordsCreators ||= attributes.uid !== undefined;
+    return attributes;
+  }
+  const creator = ({ uid, gid }: FileCreator = {}): [FileCreator?] =>
+    recordsCreators && (uid !== undefined || gid !== undefined) ? [{ ...(uid !== undefined && { uid }), ...(gid !== undefined && { gid }) }] : [];
+
   async function call(op: string, ...args: unknown[]) {
     checkOpen();
     return request(op, args);
   }
 
-  async function openFile(op: "open" | "create", ...args: [string, FsOpenFlags | number, { append?: boolean }?]) {
+  async function openFile(op: "open" | "create", ...args: [string, FsOpenFlags | number, ({ append: boolean } & FileCreator)?]) {
     const pending = call(op, ...args).then(value => {
       const { handle, writable, attr: opened } = result(value, isHandle);
       // An open answers the attributes of the descriptor it opened; a create answers none.
@@ -309,10 +317,10 @@ export function filesystemFromOperations(request: FilesystemOperation, lifetime?
       if (!attr) throw filesystemError("EPROTO", "Invalid filesystem provider result");
       return { file, attr };
     },
-    create: async (path: string, mode: number, options?: { append?: boolean }) =>
-      (await openFile("create", path, mode, { append: options?.append === true })).file,
-    mkdir: async (path: string, mode: number) => acknowledge(await call("mkdir", path, mode)),
-    symlink: async (path: string, target: string) => acknowledge(await call("symlink", path, target)),
+    create: async (path: string, mode: number, options?: { append?: boolean } & FileCreator) =>
+      (await openFile("create", path, mode, { append: options?.append === true, ...creator(options)[0] })).file,
+    mkdir: async (path: string, mode: number, owner?: FileCreator) => acknowledge(await call("mkdir", path, mode, ...creator(owner))),
+    symlink: async (path: string, target: string, owner?: FileCreator) => acknowledge(await call("symlink", path, target, ...creator(owner))),
     readlink: async (path: string) => result(await call("readlink", path), isString),
     remove: async (path: string, dir: boolean) => acknowledge(await call("remove", path, dir)),
     rename: async (from: string, to: string) => acknowledge(await call("rename", from, to)),
