@@ -23,7 +23,7 @@ async function exported(t: TestContext, guestOwners = true) {
     const { uid, gid } = await call("getattr", path);
     return [uid, gid];
   };
-  return { root, call, owner };
+  return { root, call, owner, close: () => files.close() };
 }
 
 const append = { append: false };
@@ -238,4 +238,37 @@ test("a refused creation gives nobody's file to its creator", async t => {
     await refused;
     assert.deepEqual([await look, await owner(`/${name}`)], [expected, expected], who);
   }
+});
+
+test("a stalled creation holds a request for a second in all, and none after the export starts to close", async t => {
+  const { root, call, close } = await exported(t);
+  await call("setattr", "/", { uid: 0, gid: 0 });
+  const held = hold(t, "open", join(root, "stalled"), "before");
+  const creating = call("create", "/stalled", 0o600, { ...append, uid: 5, gid: 6 });
+  await held.reached;
+  await fs.mkdir(join(root, "a", "b", "c"), { recursive: true });
+  // Each limit that a request starts, which only the test can reach.
+  const limits: { ms: number; expire(): void }[] = [];
+  let started = Promise.withResolvers<void>();
+  const timers = t.mock.method(globalThis, "setTimeout", ((expire: () => void, ms: number) => {
+    limits.push({ ms, expire });
+    started.resolve();
+  }) as typeof setTimeout);
+  try {
+    const walk = call("walk", "/", ["a", "b", "c"]);
+    await Promise.race([started.promise, walk.then(() => assert.fail("the host's new directories could be the guest's"))]);
+    limits[0]!.expire();
+    assert.deepEqual((await walk).map((attr: { uid: number }) => attr.uid), [0, 0, 0]);
+    assert.equal(limits.length, 1, "three names share one limit");
+    assert.ok(limits[0]!.ms > 0 && limits[0]!.ms <= 1000);
+
+    started = Promise.withResolvers();
+    const look = call("getattr", "/a");
+    await Promise.race([started.promise, look.then(() => assert.fail("the lookup did not wait"))]);
+    const closing = close();
+    assert.equal((await look).uid, 0, "closing lets it answer while the creation is still held");
+    held.release();
+    await creating.catch(() => {});
+    await closing;
+  } finally { held.release(); timers.mock.restore(); }
 });

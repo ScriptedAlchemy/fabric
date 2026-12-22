@@ -65,6 +65,21 @@ static void check_headers(const char *path)
     fclose(input);
 }
 
+int __real_pthread_cond_clockwait(pthread_cond_t *condition, pthread_mutex_t *mutex, clockid_t clock, const struct timespec *limit);
+
+/* A creation that never ends: each wait times out at once, and `stalled_limit` keeps the first one's limit. */
+static bool stalled;
+static unsigned stalled_waits;
+static struct timespec stalled_limit;
+
+int __wrap_pthread_cond_clockwait(pthread_cond_t *condition, pthread_mutex_t *mutex, clockid_t clock, const struct timespec *limit)
+{
+    if (!stalled) return __real_pthread_cond_clockwait(condition, mutex, clock, limit);
+    if (!stalled_waits++) stalled_limit = *limit;
+    assert(limit->tv_sec == stalled_limit.tv_sec && limit->tv_nsec == stalled_limit.tv_nsec);
+    return ETIMEDOUT;
+}
+
 struct late_creation { uint64_t table, creation; dev_t device; ino_t inode; uint64_t birth; bool recorded; };
 
 /* End a creation once the lookup has had time to answer without waiting. */
@@ -137,9 +152,27 @@ static void check_owners(void)
         pthread_join(thread, NULL);
         peer_owners_end(table, later);
     }
+    /* All names of one walk share one limit. */
+    char nested[96];
+    snprintf(nested, sizeof(nested), "%s/a", root);
+    assert(!mkdir(nested, 0700));
+    snprintf(nested, sizeof(nested), "%s/a/b", root);
+    assert(!mkdir(nested, 0700));
+    const uint64_t stuck = peer_owners_begin(table, 0);
+    const struct path_command walk = { .operation = path_walk, .flags = 2, .path = "a/b" };
+    struct path_result walked = { .opened = -1, .owners = table };
+    stalled = true;
+    assert(stuck && !path_execute(&walk, directory, -1, 0, 1, true, true, root, parent.st_dev, parent.st_ino, body, &walked));
+    stalled = false;
+    assert(stalled_waits == 2 && strstr(body, "\"uid\":1000,\"gid\":1001,"));
+    peer_owners_end(table, stuck);
+    rmdir(nested);
+    snprintf(nested, sizeof(nested), "%s/a", root);
+    rmdir(nested);
     assert(peer_owners_begin(table, 0) && peer_owners_begin(table, 0));
     assert(peer_owners_set(table, info.st_dev, info.st_ino, 0, (struct file_owner){ 0, 0 }));
-    peer_owners_settle(table, info.st_dev, info.st_ino, birth);
+    struct timespec limit = { 0 };
+    peer_owners_settle(table, info.st_dev, info.st_ino, birth, &limit);
     peer_owners_release(table);
     struct file_owner owner;
     assert(!peer_owners_find(table, info.st_dev, info.st_ino, 0, &owner));

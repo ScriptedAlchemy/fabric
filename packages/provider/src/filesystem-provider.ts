@@ -18,7 +18,7 @@ import { fileAttributesVersion } from "@fabric/peer";
 import { fileDescriptorLimitMessage } from "@fabric/peer/native";
 import { createExportFileTables } from "./file-locks.ts";
 import type { ExportFileTables, OpenFileLocks } from "./file-locks.ts";
-import type { FileId, FileOwner, FileOwners } from "./file-owners.ts";
+import type { FileId, FileOwner, FileOwners, Patience } from "./file-owners.ts";
 
 export interface FilesystemAccess {
   readonly scope: string;
@@ -239,12 +239,12 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
     return { ...shown, ...(owner && { uid: owner.uid, gid: owner.gid }), version: fileAttributesVersion(attr) };
   };
   /** The attributes a guest sees, with the owner of a file whose creation has ended. */
-  const shownAttributes = async (attr: FsAttr & { birthtimeNs?: bigint }) => {
-    await owners?.settled(attr);
+  const shownAttributes = async (attr: FsAttr & { birthtimeNs?: bigint }, patience: Patience = {}) => {
+    await owners?.settled(attr, patience);
     return cacheAttributes(attr);
   };
   async function chownFile(file: FileId, owner: FileCreator) {
-    await owners?.settled(file);
+    await owners?.settled(file, {});
     owners?.set(file, owner);
   }
   /** Create a file with `make`, which records the owner. Lookups that find the file wait until then. */
@@ -350,13 +350,13 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
     return { barrier: Promise.resolve(), readers: new Set(), readSlots: maxConcurrentHandleReads, activeReaders: 0 };
   }
 
-  async function getattr(path: unknown) {
+  async function lookup(path: unknown, patience?: Patience) {
     const checkedPath = await checkPath(path);
-    return shownAttributes(await fs.getattr(checkedPath));
+    return shownAttributes(await fs.getattr(checkedPath), patience);
   }
 
   const pathOps: Record<string, PathOp> = {
-    getattr,
+    getattr(path) { return lookup(path); },
     /**
      * Resolve `names` one after another below `path`, as that many getattrs would, and answer the attributes of each name
      * resolved. It stops after a name that is not a directory, and at the first that does not resolve, which is an error
@@ -367,12 +367,12 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
         throw new RequestError("EINVAL", "Invalid walk names");
       }
       if (typeof path !== "string") throw new RequestError("EINVAL", "Invalid workspace path");
-      const walked: FsAttr[] = [];
+      const walked: FsAttr[] = [], patience: Patience = {};
       let at = path;
       for (const name of names) {
         at = at === "/" ? `/${name}` : `${at}/${name}`;
         let attr;
-        try { attr = await getattr(at); }
+        try { attr = await lookup(at, patience); }
         catch (error) {
           if (!walked.length) throw error;
           break;
@@ -629,6 +629,7 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
   let disposed: Promise<void> | undefined;
   function disposeFiles() {
     stopping = true;
+    owners?.release();
     clearInterval(timer);
     // Namespace operations can still be opening handles. Wait before taking the final handle list.
     return disposed ??= Promise.all([namespaceTail, ...namespaceReaders]).then(async () => {

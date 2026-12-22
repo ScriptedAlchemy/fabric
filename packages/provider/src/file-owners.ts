@@ -18,6 +18,11 @@ const unnamedOwner: FileOwner = { uid: 1000, gid: 1000 };
 const maxUnlinked = 4096;
 /** A file's birth time comes from a clock that can run this far behind Date.now(). */
 const clockSlackMs = 20;
+/** How long one request waits in all for creations that do not end. */
+const patienceMs = 1000;
+
+/** One request's limit, which starts with its first wait. */
+export interface Patience { until?: number }
 
 /**
  * Who the guests say owns each file of one export. The host keeps every file as its own user's. Records last as long as
@@ -27,7 +32,7 @@ const clockSlackMs = 20;
  * JavaScript, so it holds a copy.
  *
  * A new file's name can be seen before its owner is recorded here. A lookup that finds a file without a record, born since
- * a creation began that is still in progress, waits for that creation to end. It never guesses whose file it found: the
+ * a creation began that is still in progress, waits for that creation to end, for a second at most. It never guesses whose file it found: the
  * name says nothing, because another guest or a host process can win it or link its own file there.
  *
  * Every file has an owner from the start. Clients take one in the attributes to mean that the export records creators.
@@ -38,7 +43,7 @@ export function createFileOwners(native?: NativeFileLocks) {
   const unlinked = new Set<string>();
   let fallback = unnamedOwner;
   let rooted = false;
-  const creations = new Set<{ readonly since: bigint; readonly ended: Promise<void> }>();
+  const creations = new Set<{ readonly since: bigint; readonly ended: Promise<void>; end(): void }>();
   native?.setDefaultFileOwner(table, fallback.uid, fallback.gid);
   const key = ({ dev, ino }: FileId) => `${dev}:${ino}`;
 
@@ -65,6 +70,8 @@ export function createFileOwners(native?: NativeFileLocks) {
     unlinked.add(id);
     if (unlinked.size > maxUnlinked) drop(unlinked.values().next().value!);
   }
+
+  function release() { for (const { end } of creations) end(); }
 
   return {
     /** The engine's table for this export. */
@@ -95,21 +102,35 @@ export function createFileOwners(native?: NativeFileLocks) {
       if ((creator.uid ?? fallback.uid) === fallback.uid && (creator.gid ?? fallback.gid) === fallback.gid) return () => {};
       const since = BigInt(Date.now() - clockSlackMs) * 1_000_000n;
       const { promise: ended, resolve } = Promise.withResolvers<void>();
-      const creation = { since, ended };
       const id = native?.beginFileCreation(table, since);
-      creations.add(creation);
-      return () => {
+      const creation = { since, ended, end() {
         if (!creations.delete(creation)) return;
         if (id !== undefined) native?.endFileCreation(table, id);
         resolve();
-      };
+      } };
+      creations.add(creation);
+      return creation.end;
     },
     /** Wait for the creations in progress that could have made this file. */
-    async settled(file: FileId) {
+    async settled(file: FileId, patience: Patience) {
       if (!creations.size || recorded(file)) return;
-      await Promise.all(Array.from(creations, ({ since, ended }) => !file.birthtimeNs || file.birthtimeNs >= since ? ended : undefined));
+      const possible = Array.from(creations).filter(({ since }) => !file.birthtimeNs || file.birthtimeNs >= since);
+      const now = performance.now();
+      const remaining = (patience.until ??= now + patienceMs) - now;
+      if (!possible.length || remaining <= 0) return;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const timer = setTimeout(() => {
+        patience.until = 0;
+        resolve();
+      }, remaining);
+      void Promise.all(possible.map(({ ended }) => ended)).then(() => resolve());
+      try { await promise; }
+      finally { clearTimeout(timer); }
     },
+    /** The export is closing. Lookups stop waiting for creations. */
+    release,
     close() {
+      release();
       records.clear();
       unlinked.clear();
       native?.releaseFileOwners(table);

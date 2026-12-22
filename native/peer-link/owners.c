@@ -3,7 +3,6 @@
 #include <pthread.h>
 #include <search.h>
 #include <stdlib.h>
-#include <time.h>
 
 struct record {
     dev_t device;
@@ -165,12 +164,9 @@ void peer_owners_end(uint64_t id, uint64_t creation)
     free(done);
 }
 
-void peer_owners_settle(uint64_t id, dev_t device, ino_t inode, uint64_t birth)
+void peer_owners_settle(uint64_t id, dev_t device, ino_t inode, uint64_t birth, struct timespec *limit)
 {
     if (!id) return;
-    struct timespec limit;
-    clock_gettime(CLOCK_REALTIME, &limit);
-    limit.tv_sec++;
     pthread_mutex_lock(&mutex);
     /* Later creations cannot have made this file. */
     const uint64_t last = next_creation;
@@ -179,7 +175,11 @@ void peer_owners_settle(uint64_t id, dev_t device, ino_t inode, uint64_t birth)
         const struct creation *creation = table ? table->creations : NULL;
         while (creation && (creation->id > last || (birth && birth < creation->since))) creation = creation->next;
         if (!creation || recorded(table, device, inode, birth)) break;
-        error = pthread_cond_timedwait(&ended, &mutex, &limit);
+        if (!limit->tv_sec) {
+            clock_gettime(CLOCK_MONOTONIC, limit);
+            limit->tv_sec++;
+        }
+        error = pthread_cond_clockwait(&ended, &mutex, CLOCK_MONOTONIC, limit);
     }
     pthread_mutex_unlock(&mutex);
 }
