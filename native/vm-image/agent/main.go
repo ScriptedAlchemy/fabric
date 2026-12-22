@@ -1111,6 +1111,7 @@ func main() {
 		}
 	}()
 	setupSystem()
+	go returnCache()
 	controlFD, err := openPort(controlName, 0)
 	if err != nil {
 		logf("control channel: %v", err)

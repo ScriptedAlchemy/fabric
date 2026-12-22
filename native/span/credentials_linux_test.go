@@ -57,6 +57,9 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 2 && os.Args[1] == "__socket-stdin" {
 		os.Exit(socketStdinChild(os.Args[2]))
 	}
+	if len(os.Args) > 2 && os.Args[1] == "__filtered-shell" {
+		os.Exit(filteredShell(os.Args[2]))
+	}
 	os.Exit(m.Run())
 }
 

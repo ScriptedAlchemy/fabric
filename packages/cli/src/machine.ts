@@ -68,11 +68,11 @@ export function machineOn(run: Run) {
     async function call(name: string, args: unknown[], overrides: MachineOptions, item: ItemSink, stop: AbortSignal) {
       requireJson(args, `The arguments of ${name}`);
       const nonce = randomUUID();
-      // Written now, so that the caller can change its arguments while the call waits.
-      const stdin = JSON.stringify({ nonce, name, args });
       const { source = false, inputs = {}, onStdout, ...rest } = {
         ...typeof options === "function" ? options({ name, args } as MachineCall<M>) : options, ...overrides,
       };
+      // Written now, so that the caller can change its arguments while the call waits.
+      const stdin = JSON.stringify({ nonce, name, args, files: source !== false });
       const signal = rest.signal ? AbortSignal.any([rest.signal, stop]) : stop;
       signal.throwIfAborted();
       bundle ??= build(file).catch(error => { bundle = undefined; throw error; });

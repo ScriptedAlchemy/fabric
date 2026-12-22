@@ -5,7 +5,7 @@ import { text } from "node:stream/consumers";
 import { encodeThrown, replyEnd, replyLimit, replyStart, requireJson } from "./machine-wire.ts";
 import type { Reply } from "./machine-wire.ts";
 
-interface Call { nonce: string; name: string; args: unknown[] }
+interface Call { nonce: string; name: string; args: unknown[]; files: boolean }
 type Load = () => Promise<Record<string, unknown>>;
 
 function encode(reply: Reply) {
@@ -15,9 +15,19 @@ function encode(reply: Reply) {
   return JSON.stringify({ type: "throw", thrown: encodeThrown(new RangeError(`${what} is larger than ${replyLimit} bytes.`)) } satisfies Reply);
 }
 
+/** A job without `source` has none of the project's files, and what fails for that reason does not say so. */
+function explainMissingFile(error: unknown) {
+  if (!(error instanceof Error) || !/ENOENT|ERR_MODULE_NOT_FOUND|Cannot find module|No such file or directory/.test(error.message)) return;
+  // A program that could not be started is missing from the image.
+  if (String((error as NodeJS.ErrnoException).syscall).startsWith("spawn")) return;
+  const hint = 'The job has none of your project\'s files. To copy them, give the call source: "."';
+  if (error.stack) error.stack = error.stack.replace(error.message, `${error.message}\n${hint}`);
+  error.message += `\n${hint}`;
+}
+
 /** Run the function in a process of its own, so that neither its output nor its exit can be taken for the reply. */
 async function callFunction(load: Load) {
-  const [{ name, args }] = await once(process, "message") as [Call];
+  const [{ name, args, files }] = await once(process, "message") as [Call];
   // Nothing hears the answer once the parent is gone.
   process.once("disconnect", () => { process.kill(-process.pid, "SIGKILL"); });
   let reply: Reply;
@@ -39,6 +49,7 @@ async function callFunction(load: Load) {
     if (value !== undefined) requireJson(value, `The result of ${name}`);
     reply = { type: "return", ...(value !== undefined && { value }) };
   } catch (error) {
+    if (!files) explainMissingFile(error);
     reply = { type: "throw", thrown: encodeThrown(error) };
   }
   // Exiting drops what a pipe has not taken yet.

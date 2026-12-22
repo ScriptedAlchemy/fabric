@@ -33,7 +33,7 @@ Each call is a job on a machine of your fleet that has room. A call that finds n
 
 ## Options
 
-`machine()` takes `image`, `platform`, `source`, `cpus`, `memoryMiB`, `env`, `cwd`, `user`, `network`, `inputs`, `timeout`, `deadline`, `onStdout`, `onStderr` and `signal`. Relative paths start at the file that calls `machine()`. A job has none of your project's files. Ask for a copy of a directory with `source: "."` or `source: "../app"`, which each call copies again. The image needs Node.js 24 or newer.
+`machine()` takes `image`, `platform`, `source`, `cpus`, `memoryMiB`, `env`, `cwd`, `user`, `network`, `inputs`, `timeout`, `deadline`, `onStdout`, `onStderr` and `signal`. Relative paths start at the file that calls `machine()`. A job has none of your project's files. Ask for a copy of a directory with `source: "."` or `source: "../app"`, which each call copies again. A function that fails for want of a file says so in its error. The image needs Node.js 24 or newer.
 
 Change them for some calls with `with`:
 
