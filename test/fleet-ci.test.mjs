@@ -1,15 +1,17 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
+import { advertiser, serveSlots } from "../scripts/fleet-ci/mac-runner.mjs";
 import { chooseRunners, kernelRunner } from "../scripts/fleet-ci/routing.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
@@ -111,24 +113,80 @@ test("only a same-repository pull request asks for the Mac runner", () => {
   assert.equal(workflow.match(/FABRIC_MAC_RUNNER/g).length, 2);
 });
 
-test("a Mac CI job cannot read its owner's files, signal other processes or write outside its directory", {
+test("Mac CI jobs that run at once cannot read, signal or inspect each other or their owner, or write outside their directories", {
   skip: process.platform !== "darwin" && "needs macOS",
-}, t => {
-  const root = mkdtempSync("/Users/Shared/fabric-mac-job-");
+}, async t => {
+  const jobs = mkdtempSync("/Users/Shared/fabric-mac-jobs-");
   const home = realpathSync(mkdtempSync(join(tmpdir(), "fabric-mac-home-")));
-  t.after(() => { for (const path of [root, home]) rmSync(path, { recursive: true, force: true }); });
-  writeFileSync(join(home, "secret"), "private");
+  t.after(() => { for (const path of [jobs, home]) rmSync(path, { recursive: true, force: true }); });
+  const [mine, other] = ["mine", "other"].map(name => join(jobs, name));
+  for (const directory of [mine, other]) mkdirSync(directory);
+  for (const directory of [home, other]) writeFileSync(join(directory, "secret"), "private");
+  const probe = join(mine, "environment");
+  execFileSync("cc", ["-o", probe, fileURLToPath(new URL("./fixtures/process-environment.c", import.meta.url))]);
   const profile = fileURLToPath(new URL("../scripts/fleet-ci/mac-runner.sb", import.meta.url));
-  const run = script => spawnSync("sandbox-exec", ["-D", `HOME=${home}`, "-D", `ROOT=${root}`, "-f", profile, "/bin/sh", "-c", script],
-    { cwd: root, encoding: "utf8" });
-  const allowed = run("echo built > result && cat result");
-  assert.equal(allowed.stdout, "built\n", allowed.stderr);
+  const sandbox = root => ["-D", `HOME=${home}`, "-D", `JOBS=${jobs}`, "-D", `ROOT=${root}`, "-f", profile];
+  const run = script => spawnSync("sandbox-exec", [...sandbox(mine), "/bin/sh", "-c", script], { cwd: mine, encoding: "utf8" });
+  // A second job under the same profile, and a process of the owner's.
+  const wait = [process.execPath, "-e", "console.log('up'); setInterval(() => {}, 1000)"];
+  const env = { ...process.env, REGISTRATION: "private" };
+  const running = [spawn("sandbox-exec", [...sandbox(other), ...wait], { cwd: other, env }), spawn(wait[0], wait.slice(1), { env })];
+  t.after(() => { for (const child of running) child.kill("SIGKILL"); });
+  for (const child of running) await once(child.stdout, "data");
+  // The probe itself works on a process the caller may inspect.
+  for (const child of running) assert.match(execFileSync(probe, [String(child.pid)], { encoding: "utf8" }), /^REGISTRATION=private$/m);
+
+  const allowed = run("echo built > result && cat result && sleep 5 & kill -0 $! && wait $!; ls");
+  assert.match(allowed.stdout, /^built$/m, allowed.stderr);
   for (const script of [`cat '${home}/secret'`, `ls '${home}'`, `echo x > '${home}/new'`, "ls /private/tmp", "ls /Volumes",
-    `kill -0 ${process.pid}`]) {
+    `cat '${other}/secret'`, `ls '${other}'`, `echo x > '${other}/new'`, `ln '${other}/secret' linked && cat linked`,
+    `cp -c '${other}/secret' cloned && cat cloned`, `mv '${other}/secret' moved`,
+    ...[process.pid, ...running.map(child => child.pid)].flatMap(pid => [`kill -0 ${pid}`, `./environment ${pid}`])]) {
     const refused = run(script);
     assert.notEqual(refused.status, 0, script);
     assert.equal(refused.stdout, "", script);
   }
+});
+
+test("the Mac runner stays advertised while any slot is online, and updates apply in order", async () => {
+  const calls = [];
+  const gates = [];
+  const advertise = advertiser(online => { calls.push(online); const gate = Promise.withResolvers(); gates.push(gate); return gate.promise; });
+  const first = advertise(0, true);
+  const second = advertise(1, true);
+  const third = advertise(0, false);
+  await setImmediate();
+  assert.deepEqual(calls, [true]);
+  gates[0].resolve();
+  await Promise.all([first, second, third]);
+  assert.deepEqual(calls, [true]);
+  const last = advertise(1, false);
+  await setImmediate();
+  gates[1].reject(new Error("GitHub is down"));
+  await assert.rejects(last, /GitHub is down/);
+  const retried = advertise(2, false);
+  await setImmediate();
+  gates[2].resolve();
+  await retried;
+  assert.deepEqual(calls, [true, false, false]);
+});
+
+test("a stuck Mac job and a failing one leave the other slots serving", async t => {
+  t.mock.method(console, "error", () => {});
+  const stop = new AbortController();
+  const stuck = Promise.withResolvers();
+  const updates = [];
+  let started = 0, served = 0;
+  await serveSlots(3, async advertise => {
+    const job = started++;
+    if (job === 0) return stuck.promise;
+    if (job === 1) throw new Error("registration failed");
+    await advertise(true);
+    if (++served === 5) { stop.abort(); stuck.resolve(); }
+  }, async (slot, up) => { updates.push([slot, up]); }, stop.signal, 1);
+  assert.ok(served >= 5);
+  assert.deepEqual(updates.find(([, up]) => !up), [1, false]);
+  assert.deepEqual(updates.slice(-3).sort(), [[0, false], [1, false], [2, false]]);
 });
 
 test("the fleet job applies the same admission before GitHub assigns it a runner", () => {

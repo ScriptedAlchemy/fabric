@@ -1,12 +1,16 @@
 (version 1)
-; One CI job on a trusted Mac. It may write only its own directory. It cannot read the owner's home,
-; other volumes or shared temporary files, which closes the login keychain too, or reach local services.
+; One CI job on a trusted Mac, beside others. It may write only its own directory, ROOT. It cannot read the
+; owner's home, another job's directory under JOBS, other volumes or shared temporary files, which closes the
+; login keychain too, or reach local services. It cannot signal or inspect a process outside its own sandbox.
 ; The runner itself needs com.apple.SecurityServer to verify TLS certificates.
 (allow default)
 (deny file-write*)
 (deny file-read-data file-read-xattr
-  (subpath (param "HOME")) (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders"))
-(allow file-read* file-write* (subpath (param "ROOT")))
+  (subpath (param "HOME")) (subpath (param "JOBS")) (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders"))
+; Finding the working directory lists its parent, so a job can see the other directories' names.
+(allow file-read-data (literal (param "JOBS")))
+; Name the read operations: a wildcard does not override the denial of a named one.
+(allow file-read-data file-read-xattr file-write* (subpath (param "ROOT")))
 (allow file-write* (subpath "/dev"))
 (deny network-outbound (remote unix-socket))
 (deny network-outbound (remote ip "localhost:*"))
@@ -17,3 +21,9 @@
 (deny lsopen)
 (deny signal)
 (allow signal (target same-sandbox))
+(deny process-info*)
+(allow process-info* (target same-sandbox))
+(deny mach-priv-task-port)
+(allow mach-priv-task-port (target same-sandbox))
+; This returns any process's arguments and environment, where the runners keep their registrations.
+(deny sysctl-read (sysctl-name-prefix "kern.procargs2"))
