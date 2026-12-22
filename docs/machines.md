@@ -69,6 +69,22 @@ An error the function throws rejects the call with the same name, message, stack
 
 When the function gave no answer, the call rejects with a `MachineError`. Its `outcome` is `timed-out`, `machine-lost`, `refused`, `cancelled` or `failed`, and `job` is the ID for `fabric logs`. A guest that ran out of memory or disk is reported as `failed` or `machine-lost` for now. Fabric never repeats a call.
 
+## In a federation host
+
+A program that already runs Module Federation can load a machine as a remote. The calls are the same ones:
+
+```ts
+import { createInstance } from "@module-federation/runtime";
+import { fabricPlugin } from "@fabric/cli/machine-plugin";
+import { checks } from "./fabric.config.ts";
+
+const host = createInstance({ name: "app", remotes: [{ name: "checks", entry: "fabric:checks" }], plugins: [fabricPlugin({ checks })] });
+const test = await host.loadRemote("checks/test");
+await test(pull);
+```
+
+`loadRemote("checks")` answers the whole machine. This covers the machines in your own program. A machine that somebody else publishes is not loaded this way yet.
+
 ## What is sent
 
 Fabric bundles the module with what it imports, once for each `machine()`, without running it here. The bundle is named by its SHA-256. Every call sends its own read-only copy, and the machine checks the digest before it runs any of it. A call shares nothing with another.
