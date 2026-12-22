@@ -12,3 +12,9 @@ if (!process.env.FABRIC_TEST_HOME || process.env.FABRIC_HOME !== process.env.FAB
   process.env.FABRIC_HOME = process.env.FABRIC_TEST_HOME = home;
   process.on("exit", () => rmSync(home, { recursive: true, force: true }));
 }
+
+// A provider a test starts reads an idle host, so the load on the test machine cannot pause its admission.
+const steadyHost = `--import=${new URL("./fixtures/steady-host.mjs", import.meta.url)}`;
+if (!process.env.NODE_OPTIONS?.includes(steadyHost)) {
+  process.env.NODE_OPTIONS = [process.env.NODE_OPTIONS, steadyHost].filter(Boolean).join(" ");
+}
