@@ -35,8 +35,10 @@ The coordinator publishes the two free counts and the time of the oldest positiv
 
 1. Build the runner image for each native architecture from a trusted checkout. Record each image's ID and architecture on the submitting machine. If needed, transfer the images with `docker save` and `docker load`. [Runner image](../../scripts/fleet-ci/Dockerfile)
 
+   The image holds the Alpine guest that the locked `unkernel` package would download, in `UNKERNEL_CACHE_DIR`. The build fails if `package-lock.json` locks another version. After such an update, change `UNKERNEL_VERSION` and both digests in the recipe, then rebuild and repin both images. Hosted runners keep the same files in an Actions cache.
+
    ```sh
-   docker build -t fabric-ci:arm64 scripts/fleet-ci
+   docker build --build-context repository=. -t fabric-ci:arm64 scripts/fleet-ci
    docker image inspect --format '{{.Id}} {{.Architecture}}' fabric-ci:arm64
    ```
 
@@ -81,9 +83,9 @@ Install Xcode, and Node.js 26, the GitHub CLI and `zstd` with Homebrew. Sign in 
 node scripts/fleet-ci/mac-runner.mjs install
 ```
 
-This verifies the pinned Actions runner, copies it with the service files to `~/.local/share/fabric-ci-mac`, and starts the `com.fabric.ci-mac` LaunchAgent. Run it again to update the service. The agent registers one single-use runner at a time and deletes its directory, `/Users/Shared/fabric-ci-mac/job`, after each job. While GitHub reports that runner online, the repository variable `FABRIC_MAC_RUNNER` holds its label. The agent deletes the variable when it stops or loses the runner, and new runs then use hosted runners. If the Mac loses power or its network, delete the variable yourself. Several pull requests can queue for the one runner.
+This verifies the pinned Actions runner, copies it with the service files to `~/.local/share/fabric-ci-mac`, and starts the `com.fabric.ci-mac` LaunchAgent. Before it touches a running service, the install starts one trial runner with the new files under a label no workflow uses. If that runner does not reach "Listening for Jobs" within a minute, the install fails and the old service keeps running. Run it again to update the service, when no job is running, because it restarts all three runners. `mac-runner.mjs check` runs only the trial. The agent keeps three single-use runners registered, so three jobs can run at once. Each has its own directory under `/Users/Shared/fabric-ci-mac`, which the agent deletes after the job. While GitHub reports any of them online, the repository variable `FABRIC_MAC_RUNNER` holds its label. The agent deletes the variable when it stops or loses them all, and new runs then use hosted runners. If the Mac loses power or its network, delete the variable yourself. Further jobs queue for the next free runner.
 
-The [job hook](../../scripts/fleet-ci/hook.mjs) accepts only the `route` and `mac-helper` jobs of a same-repository pull request. A [sandbox profile](../../scripts/fleet-ci/mac-runner.sb) limits writes to the job directory. It blocks the owner's home directory, other volumes, the keychain, local services and signals to other processes. The job runs as the same macOS user and can reach the local network, so this boundary is weaker than a guest's. Give branch write access only to people you would let run code on that Mac.
+The [job hook](../../scripts/fleet-ci/hook.mjs) accepts only the `route` and `mac-helper` jobs of a same-repository pull request. A [sandbox profile](../../scripts/fleet-ci/mac-runner.sb) limits writes to the job directory. It blocks the owner's home directory, other volumes, the keychain, local services and other processes, including the other jobs: a job cannot read their files, arguments or environment, or signal them. The job runs as the same macOS user and can reach the local network, so this boundary is weaker than a guest's. Give branch write access only to people you would let run code on that Mac.
 
 ```sh
 tail -f ~/Library/Logs/fabric-ci-mac.log
@@ -156,7 +158,7 @@ This pilot uses dedicated registrations on the trusted submitter. A job with `ru
 
    ```sh
    policy='ScriptedAlchemy/tracedecay/.github/workflows/fabric-pilot.yml@refs/heads/master#benchmark-harness'
-   docker build --build-arg RUNNER_POLICY="$policy" -t "tracedecay-ci:$arch" scripts/fleet-ci
+   docker build --build-context repository=. --build-arg RUNNER_POLICY="$policy" -t "tracedecay-ci:$arch" scripts/fleet-ci
    docker image inspect --format '{{.Id}} {{.Architecture}}' "tracedecay-ci:$arch"
    ```
 

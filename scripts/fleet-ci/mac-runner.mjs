@@ -1,14 +1,16 @@
-import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { constants, cpSync, copyFileSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { constants, cpSync, copyFileSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 
-// Serve Fabric's route and mac-helper CI jobs from a trusted Apple silicon Mac, one sandboxed runner per job.
-//   node scripts/fleet-ci/mac-runner.mjs install   copy the runner and these files, then start the LaunchAgent
+// Serve Fabric's route and mac-helper CI jobs from a trusted Apple silicon Mac, each in its own single-use sandboxed runner.
+//   node scripts/fleet-ci/mac-runner.mjs install   try these files, then copy them with the runner and start the LaunchAgent
+//   node scripts/fleet-ci/mac-runner.mjs check     try these files beside the installed service, which keeps running
 //   node scripts/fleet-ci/mac-runner.mjs serve     what the LaunchAgent runs
 const repository = "ScriptedAlchemy/fabric";
 const label = "fabric-macos-arm64";
@@ -19,6 +21,7 @@ const home = join(homedir(), ".local/share/fabric-ci-mac");
 const template = join(home, "runner");
 // Outside the home directory, which the sandbox closes to the job.
 const jobs = "/Users/Shared/fabric-ci-mac";
+const concurrentJobs = 3;
 const files = ["mac-runner.mjs", "mac-runner.sb", "mac-job-started.sh", "hook.mjs"];
 const run = promisify(execFile);
 
@@ -27,16 +30,47 @@ async function github(path, ...args) {
   return stdout ? JSON.parse(stdout) : undefined;
 }
 
-let advertised;
-/** Same-repository PRs use this Mac while the repository variable names its label, and hosted runners otherwise. */
-async function advertise(online) {
-  if (advertised === online) return;
+async function setVariable(online) {
   const variable = (...args) => run("gh", ["variable", ...args, "--repo", repository], { timeout: 15_000 });
   if (online) await variable("set", "FABRIC_MAC_RUNNER", "--body", label);
   else if (await github("actions/variables?per_page=100").then(list => list.variables.some(entry => entry.name === "FABRIC_MAC_RUNNER"))) {
     await variable("delete", "FABRIC_MAC_RUNNER");
   }
-  advertised = online;
+}
+
+/** Same-repository PRs use this Mac while the repository variable names its label. It does while any slot is online. */
+export function advertiser(set) {
+  const online = new Set();
+  let advertised;
+  let last = Promise.resolve();
+  return (slot, up) => {
+    if (up) online.add(slot);
+    else online.delete(slot);
+    // One update at a time, each from the slots online when it runs, so a slow one cannot undo a newer one.
+    return last = last.catch(() => {}).then(async () => {
+      const next = online.size > 0;
+      if (advertised === next) return;
+      advertised = undefined;
+      await set(next);
+      advertised = next;
+    });
+  };
+}
+
+/** Serve one job after another in every slot until `stop`. A failure in one slot leaves the others running. */
+export async function serveSlots(count, serveJob, advertise, stop, pauseMs = 5_000) {
+  const reported = (slot, up) => advertise(slot, up).catch(error => console.error("advertise:", error.message));
+  await Promise.all(Array.from({ length: count }, async (_, slot) => {
+    while (!stop.aborted) {
+      try { await serveJob(up => reported(slot, up)); }
+      catch (error) {
+        console.error(new Date().toISOString(), error.message);
+        await reported(slot, false);
+      }
+      await setTimeout(pauseMs, undefined, { signal: stop }).catch(() => {});
+    }
+    await reported(slot, false);
+  }));
 }
 
 async function install() {
@@ -45,11 +79,16 @@ async function install() {
   if (!response.ok) throw new Error(`${archive}: HTTP ${response.status}`);
   const bytes = Buffer.from(await response.arrayBuffer());
   if (createHash("sha256").update(bytes).digest("hex") !== runnerDigest) throw new Error("The runner archive does not match its pinned digest.");
+  // Try the new files first. Until they work, the installed service keeps serving with its own.
+  const next = join(home, "next");
+  await rm(next, { recursive: true, force: true });
+  mkdirSync(next, { recursive: true, mode: 0o700 });
+  execFileSync("tar", ["-xzf", "-", "-C", next], { input: bytes });
+  await check(next);
   const domain = `gui/${process.getuid()}`;
   try { execFileSync("launchctl", ["bootout", `${domain}/${service}`], { stdio: "ignore" }); } catch { /* Not installed yet. */ }
   rmSync(template, { recursive: true, force: true });
-  mkdirSync(template, { recursive: true, mode: 0o700 });
-  execFileSync("tar", ["-xzf", "-", "-C", template], { input: bytes });
+  renameSync(next, template);
   for (const file of files) copyFileSync(join(import.meta.dirname, file), join(home, file));
   const plist = join(homedir(), "Library/LaunchAgents", `${service}.plist`);
   const log = join(homedir(), "Library/Logs/fabric-ci-mac.log");
@@ -82,28 +121,70 @@ function jobEnvironment(root, jitConfig) {
 }
 
 /** Remove a job's directory, including the read-only module cache Go leaves in it. */
-function removeJob(root) {
-  if (!existsSync(root)) return;
-  spawnSync("chflags", ["-R", "nouchg", root], { stdio: "ignore" });
-  spawnSync("chmod", ["-R", "u+rwX", root], { stdio: "ignore" });
-  rmSync(root, { recursive: true, force: true });
+async function removeJob(root) {
+  await run("chflags", ["-R", "nouchg", root]).catch(() => {});
+  await run("chmod", ["-R", "u+rwX", root]).catch(() => {});
+  // A cancelled job can still be writing files as it exits.
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
-async function serveJob(stop) {
+async function serveJob(advertise, stop) {
+  const name = `${label}-${randomUUID().slice(0, 8)}`;
+  // A directory of its own, never reused, so nothing a job leaves running can reach a later one.
+  const root = join(jobs, name);
+  try { await runJob(name, root, advertise, stop); }
+  finally { await removeJob(root); }
+}
+
+/** Register a single-use runner for `runnerLabel` and start it in the sandbox. The files come from beside this one. */
+async function startRunner(name, root, { source = template, runnerLabel = label, output = "inherit" } = {}) {
+  const file = name => join(import.meta.dirname, name);
   mkdirSync(jobs, { recursive: true, mode: 0o700 });
-  const root = join(jobs, "job");
-  removeJob(root);
-  cpSync(template, root, { recursive: true, mode: constants.COPYFILE_FICLONE, verbatimSymlinks: true });
+  cpSync(source, root, { recursive: true, mode: constants.COPYFILE_FICLONE, verbatimSymlinks: true });
   for (const directory of ["home", "tmp", "tools"]) mkdirSync(join(root, directory));
   // Actions cache keys depend on the compressor, and the hosted runners that fill the cache have zstd.
   symlinkSync("/opt/homebrew/bin/zstd", join(root, "tools/zstd"));
-  for (const file of ["mac-job-started.sh", "hook.mjs"]) copyFileSync(join(home, file), join(root, file));
+  for (const name of ["mac-job-started.sh", "hook.mjs"]) copyFileSync(file(name), join(root, name));
   writeFileSync(join(root, "policy"), "fabric-mac\n");
   const { runner, encoded_jit_config: jitConfig } = await github("actions/runners/generate-jitconfig", "-X", "POST",
-    "-f", `name=${label}-${randomUUID().slice(0, 8)}`, "-F", "runner_group_id=1", "-f", `labels[]=${label}`, "-f", "work_folder=_work");
-  console.log(new Date().toISOString(), "listening as", runner.name);
-  const child = spawn("sandbox-exec", ["-D", `HOME=${homedir()}`, "-D", `ROOT=${root}`, "-f", join(home, "mac-runner.sb"), "./run.sh"],
-    { cwd: root, env: jobEnvironment(root, jitConfig), stdio: ["ignore", "inherit", "inherit"], detached: true });
+    "-f", `name=${name}`, "-F", "runner_group_id=1", "-f", `labels[]=${runnerLabel}`, "-f", "work_folder=_work");
+  const child = spawn("sandbox-exec", ["-D", `HOME=${homedir()}`, "-D", `JOBS=${jobs}`, "-D", `ROOT=${root}`, "-f", file("mac-runner.sb"), "./run.sh"],
+    { cwd: root, env: jobEnvironment(root, jitConfig), stdio: ["ignore", output, output], detached: true });
+  return { runner, child };
+}
+
+/** Resolves once a runner says it listens for jobs. A build can pass in a sandbox that keeps the runner itself offline. */
+export async function untilListening(child, milliseconds) {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  let output = "";
+  const fail = why => reject(new Error(`The Mac runner ${why} before it listened for jobs.\n${output.slice(-2000)}`));
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.on("data", bytes => { if ((output += bytes).includes("Listening for Jobs")) resolve(); });
+  }
+  child.once("error", error => fail(`failed to start (${error.message})`));
+  child.once("close", () => fail("exited"));
+  const timer = globalThis.setTimeout(() => fail(`waited ${milliseconds / 1000} s`), milliseconds);
+  try { await promise; } finally { clearTimeout(timer); }
+}
+
+/** Start one runner from these files under a label no workflow asks for, and require it to listen. */
+async function check(source = template) {
+  const name = `${label}-check-${randomUUID().slice(0, 8)}`;
+  const root = join(jobs, name);
+  try {
+    const { runner, child } = await startRunner(name, root, { source, runnerLabel: `${label}-check`, output: "pipe" });
+    try { await untilListening(child, 60_000); }
+    finally {
+      try { process.kill(-child.pid, "SIGKILL"); } catch { /* Already gone. */ }
+      await github(`actions/runners/${runner.id}`, "-X", "DELETE").catch(() => {});
+    }
+  } finally { await removeJob(root); }
+  console.log("A runner with these files listens for jobs.");
+}
+
+async function runJob(name, root, advertise, stop) {
+  const { runner, child } = await startRunner(name, root);
+  console.log(new Date().toISOString(), "registered", runner.name);
   const signalJob = signal => { try { process.kill(-child.pid, signal); } catch { /* Already gone. */ } };
   const cancel = () => signalJob("SIGINT");
   stop.addEventListener("abort", cancel, { once: true });
@@ -116,7 +197,7 @@ async function serveJob(stop) {
       await setTimeout(wait, undefined, { signal: done.signal }).catch(() => {});
       if (done.signal.aborted) return;
       try { await advertise((await github(`actions/runners/${runner.id}`)).status === "online"); }
-      catch (error) { console.error("advertise:", error.message); }
+      catch (error) { console.error(name, "status:", error.message); }
     }
   })();
   try {
@@ -128,25 +209,20 @@ async function serveJob(stop) {
     await watch;
     // GitHub removes a used runner itself.
     await github(`actions/runners/${runner.id}`, "-X", "DELETE").catch(() => {});
-    removeJob(root);
   }
 }
 
 async function serve() {
   const stop = new AbortController();
   for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => stop.abort());
-  while (!stop.signal.aborted) {
-    try { await serveJob(stop.signal); }
-    catch (error) {
-      console.error(new Date().toISOString(), error.message);
-      await advertise(false).catch(failure => console.error("advertise:", failure.message));
-    }
-    await setTimeout(5_000, undefined, { signal: stop.signal }).catch(() => {});
-  }
-  await advertise(false);
+  // A killed service leaves its jobs' directories behind.
+  await removeJob(jobs);
+  mkdirSync(jobs, { mode: 0o700 });
+  await serveSlots(concurrentJobs, advertise => serveJob(advertise, stop.signal), advertiser(setVariable), stop.signal);
 }
 
-const commands = { install, serve };
-const command = commands[process.argv[2]];
-if (!command) throw new Error("Usage: mac-runner.mjs install|serve");
-await command();
+if (import.meta.main) {
+  const command = { install, check, serve }[process.argv[2]];
+  if (!command) throw new Error("Usage: mac-runner.mjs install|check|serve");
+  await command();
+}
