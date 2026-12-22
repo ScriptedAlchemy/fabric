@@ -135,7 +135,7 @@ Span shares the mounted exports and supplies each member with private directorie
 - Keep toolchains out of the image's home directory. Span packs the home directory into shared storage each time it opens. With a 1.9 GB Rust toolchain there, a span took 32 to 36 seconds to open. With an empty home directory it took under a second.
 - A file one guest finished writing reads in full in another guest at its next open.
 - Open files on shared exports use the exporting provider's soft file descriptor limit, with 64 descriptors reserved for other operations. An open beyond the budget returns `EMFILE`.
-- Ordinary reads and writes on a live export reach its owner. Keep file-heavy work near the files. Guests can cache mapped pages and read-only snapshots.
+- Ordinary reads and writes on a live export reach its owner. Keep file-heavy work near the files. Guests can cache mapped pages and read-only snapshots. A member on TLS also remembers directories and missing names for up to a second. Another member's change shows at once. A change made directly on the owner's host can take that second to show.
 - `--ttl` on `fabric share` sets how long a guest has to bind its mount after the grant is issued. The default is 10 minutes. Once mounted, the directory stays available until the member job ends, the export is withdrawn, or the mount loses its membership lease or peer session.
 
 ## A shell in a span

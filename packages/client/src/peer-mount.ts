@@ -3,13 +3,14 @@ import { getSystemErrorName } from "node:util";
 import { filesystemChunkBytes, parseMountGrant } from "@fabric/contract";
 import type { JobTransfer, MountGrant } from "@fabric/contract";
 import type { ProviderAddress } from "@fabric/contract/membership";
-import { decodePeerOpened, decodePeerPathAttributes, decodePeerWalk, encodePeerPath, parsePeerFilesystemReply, peerFileErrors, peerOperation } from "@fabric/contract/peer";
+import { decodePeerOpened, decodePeerPathAttributes, decodePeerWalk, encodePeerPath, mountPathCacheMs, parsePeerFilesystemReply, peerFileErrors, peerOperation } from "@fabric/contract/peer";
 import { field, isRecord } from "@fabric/contract/wire";
 import type { PeerSessions } from "@fabric/peer";
 import { fileAttributesVersion } from "@fabric/peer";
 import { PeerReplyError } from "@fabric/peer/frames";
 import { peerTimingBytes } from "@fabric/peer/native";
 import { untilAbort } from "./abort.ts";
+import { createPathCache, OwnerRefusal } from "./path-cache.ts";
 import { filesystemFromOperations } from "./filesystem-client.ts";
 import type { FilesystemPayloadAccumulator } from "./filesystem-client.ts";
 
@@ -51,13 +52,14 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
     if (document.error !== undefined) {
       const code = field(document.error, "code");
       const message = field(document.error, "message");
-      throw fault(typeof code === "string" ? code : "EIO", typeof message === "string" ? message : "Peer mount failed");
+      throw new OwnerRefusal(typeof code === "string" ? code : "EIO", typeof message === "string" ? message : "Peer mount failed");
     }
     return document.result;
   }
   const endStream = session.frames.retain();
   try {
-    const bound = await session.frames.exchange({ operation: peerOperation.mount, stream, body: Buffer.from(JSON.stringify(grant)) },
+    const bound = await session.frames.exchange({ operation: peerOperation.mount, stream,
+      requested: session.native ? 0 : mountPathCacheMs, body: Buffer.from(JSON.stringify(grant)) },
       AbortSignal.any([signal, timeout()]));
     if (result(bound) !== null) throw fault("EPROTO", "Invalid mount acknowledgement");
   } catch (error) {
@@ -93,7 +95,11 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
     return untilAbort(() => tracked, deadline);
   }
 
-  const fs = filesystemFromOperations(async (op, args, transfer) => {
+  // A native lane answers in microseconds, and its replies can pass a recall, which travels on TLS.
+  const paths = native ? undefined : createPathCache((op, args) => operate(op, args));
+  if (paths) session.pathRecalls.set(stream, paths.recall);
+
+  async function operate(op: string, args: readonly unknown[], transfer?: "read" | Uint8Array): Promise<unknown> {
     if (closing) {
       if (op === "closeFile") return null;
       throw fault("EBADF", "Peer mount is closed");
@@ -148,7 +154,11 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
       if (typeof errno === "number" && errno > 0) throw fault(getSystemErrorName(-errno), String(field(error, "message")), error);
       throw error;
     }
-  }, signal, payloads ? { payloads } : {});
+  }
+
+  const fs = filesystemFromOperations((op, args, transfer) =>
+    paths && transfer === undefined && !closing && !signal.aborted ? paths.run(op, args) : operate(op, args, transfer),
+  signal, payloads ? { payloads } : {});
 
   function close() {
     return closed ??= (async () => {
@@ -172,6 +182,7 @@ export async function openPeerMount(sessions: PeerSessions, target: ProviderAddr
       } finally {
         // The engine still owns buffers and descriptors for unfinished operations.
         clearTimeout(timer);
+        if (paths) session.pathRecalls.delete(stream);
         endStream();
       }
     })();

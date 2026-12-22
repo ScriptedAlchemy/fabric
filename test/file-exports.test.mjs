@@ -114,10 +114,11 @@ async function openFabric(t, beforeMemberView = () => {}, rdma, nativeLocks = rd
   }, memory: { floorMiB: Math.max(0, Math.min(20_480, (readHostAvailableMemoryMiB() ?? 0) - 4096)), sample: hostMemorySampler() } };
   const accepting = new PeerSessions({ key: seedKey, localLinks: rdma ? [link(listener)] : [], native, admit: async () => true, handle: (session, frame, body, signal) => {
     if (frame.operation === peerOperation.job) return server.handlePeer(session, frame, body, signal);
+    accepted.set(session.peer, session);
     served.push(frame.operation === peerOperation.path && !frame.handle ? `path:${body[0]}` : `op:${frame.operation}`);
     return files.handlePeer(session, frame, body, signal);
   } });
-  const senders = new Map();
+  const senders = new Map(), accepted = new Map();
   server.on("upgrade", (request, socket, head) => { void accepting.accept(request, socket, head); });
   t.after(async () => {
     accepting.close();
@@ -142,16 +143,17 @@ async function openFabric(t, beforeMemberView = () => {}, rdma, nativeLocks = rd
     }, key).then(document);
   }
 
-  async function mount(key, grant) {
+  async function mount(key, grant, onSession) {
     let sender = senders.get(key.id);
     if (!sender) {
       sender = new PeerSessions({ key, localLinks: rdma ? [link(rdma.requester)] : [], native, admit: async () => false, handle: async () => ({}) });
       senders.set(key.id, sender);
     }
+    if (onSession) onSession(await sender.connect(address, t.signal));
     return openPeerMount(sender, address, grant, grant, t.signal);
   }
   const drop = key => senders.get(key.id)?.close();
-  return { dir, root, files, seedKey, authority, enroll, post, mount, drop, served, logs, address };
+  return { dir, root, files, seedKey, authority, enroll, post, mount, drop, served, accepted, logs, address };
 }
 
 async function localMount(fabric, grant, signal) {
@@ -922,9 +924,11 @@ test("over a peer session a walk of any depth and an open with its attributes ar
   await fabric.files.publish({ name: "fixtures", directory: fabric.root, mode: "rw", allow: [member.id], ttlMs: 60_000 });
   const grant = await fabric.post(member, "/v1/files/grants", { export: "fixtures", audience: member.id, job, mode: "rw" });
   assert.equal(grant.status, 200, JSON.stringify(grant.body));
-  const fs = await fabric.mount(member, grant.body);
+  let session;
+  const fs = await fabric.mount(member, grant.body, connected => { session = connected; });
   t.after(() => fs.close().catch(() => {}));
   const exchanges = async run => {
+    for (const forget of session.pathRecalls.values()) forget();
     fabric.served.length = 0;
     const value = await run();
     return { value, served: [...fabric.served] };
@@ -968,4 +972,94 @@ test("over a peer session a walk of any depth and an open with its attributes ar
   for (const path of ["/d1", "/link", "/missing"]) {
     assert.equal(await fs.openAttr(path, flags).catch(error => error.code), await fs.open(path, flags).catch(error => error.code), path);
   }
+});
+
+async function twoMembers(t, directories = ["", ""]) {
+  const fabric = await openFabric(t);
+  await mkdir(join(fabric.root, "a/b/c"), { recursive: true });
+  await writeFile(join(fabric.root, "a/b/file"), "one");
+  const members = [], mounts = [];
+  for (const [index, directory] of directories.entries()) {
+    const member = await fabric.enroll(`member-${index}`);
+    members.push(member.id);
+    const name = `share-${index}`;
+    await fabric.files.publish({ name, directory: join(fabric.root, directory), mode: "rw", allow: [member.id], ttlMs: 60_000 });
+    const grant = await fabric.post(member, "/v1/files/grants", { export: name, audience: member.id, job: `job-${index}`, mode: "rw" });
+    assert.equal(grant.status, 200, JSON.stringify(grant.body));
+    const fs = await fabric.mount(member, grant.body);
+    t.after(() => fs.close().catch(() => {}));
+    mounts.push(fs);
+  }
+  const served = async run => {
+    fabric.served.length = 0;
+    const value = await Promise.resolve(run()).catch(error => error.code);
+    return { value, served: fabric.served.length };
+  };
+  return { ...fabric, mounts, members, exchanges: served };
+}
+
+test("a peer mount asks once for the directories and missing names of a path, and always for files", async t => {
+  const { mounts: [fs], exchanges } = await twoMembers(t);
+  await fs.walk("/", ["a", "b", "c"]);
+  assert.equal((await exchanges(() => fs.walk("/", ["a", "b", "c"]))).served, 0);
+  assert.equal((await exchanges(() => fs.getattr("/a/b"))).served, 0);
+  assert.deepEqual(await exchanges(() => fs.walk("/a/b", ["none"])), { value: "ENOENT", served: 1 });
+  assert.deepEqual(await exchanges(() => fs.getattr("/a/b/none")), { value: "ENOENT", served: 0 });
+  assert.equal((await exchanges(() => fs.walk("/", ["a", "b", "none"]))).value.length, 2);
+  for (const size of [3, 5]) {
+    const walked = await exchanges(() => fs.walk("/", ["a", "b", "file"]));
+    assert.equal(walked.served, 1);
+    assert.equal(walked.value.at(-1).size, size);
+    const file = await fs.open("/a/b/file", { read: true, write: true, truncate: false, append: false });
+    await file.write(0, new TextEncoder().encode("three"));
+    await file.close();
+  }
+  // Its own changes show at once, below a renamed directory too.
+  await fs.mkdir("/a/b/none", 0o755);
+  assert.equal((await fs.getattr("/a/b/none")).type, "dir");
+  await fs.getattr("/a/b/c");
+  await fs.rename("/a", "/moved");
+  assert.equal(await fs.getattr("/a/b/c").catch(error => error.code), "ENOENT");
+  assert.equal((await fs.getattr("/moved/b/c")).type, "dir");
+  await fs.remove("/moved/b/c", true);
+  assert.equal(await fs.getattr("/moved/b/c").catch(error => error.code), "ENOENT");
+});
+
+for (const [name, directories] of [["one directory", ["", ""]], ["a directory inside another export", ["", "a"]]]) {
+  test(`a change to names is acknowledged after another member of ${name} forgets the old ones`, async t => {
+    const { mounts: [writer, reader], exchanges } = await twoMembers(t, directories);
+    const at = path => directories[1] ? path.slice(2) : path;
+    const gone = path => reader.getattr(at(path)).catch(error => error.code);
+    for (let round = 0; round < 20; round++) {
+      assert.equal(await gone("/a/b/new"), "ENOENT");
+      assert.equal((await exchanges(() => gone("/a/b/new"))).served, 0, "remembered");
+      await writer.mkdir("/a/b/new", 0o755);
+      assert.equal((await reader.getattr(at("/a/b/new"))).type, "dir");
+      await writer.rename("/a/b/new", "/a/b/other");
+      assert.equal(await gone("/a/b/new"), "ENOENT");
+      assert.equal((await reader.getattr(at("/a/b/other"))).type, "dir");
+      await writer.setattr("/a/b/other", { mode: 0o700 });
+      assert.equal((await reader.getattr(at("/a/b/other"))).mode & 0o777, 0o700);
+      await writer.remove("/a/b/other", true);
+      assert.equal(await gone("/a/b/other"), "ENOENT");
+    }
+  });
+}
+
+test("a change waits for a silent member's remembered names to expire, and the mount stays usable", async t => {
+  const { mounts: [writer, reader], members, accepted } = await twoMembers(t);
+  assert.equal(await reader.getattr("/new").catch(error => error.code), "ENOENT");
+  const { frames } = accepted.get(members[1]);
+  t.mock.method(frames, "exchange", () => new Promise(() => {}));
+  await writer.mkdir("/new", 0o755);
+  assert.equal(frames.exchange.mock.callCount(), 1);
+  assert.equal((await reader.getattr("/new").catch(error => error)).type, "dir");
+});
+
+test("a peer mount sees a name the owner's host created once what it remembers expires", async t => {
+  const { mounts: [fs], root } = await twoMembers(t);
+  assert.equal(await fs.getattr("/host").catch(error => error.code), "ENOENT");
+  await mkdir(join(root, "host"));
+  while (await fs.getattr("/host").catch(error => error.code) === "ENOENT") await delay(20);
+  assert.equal((await fs.getattr("/host")).type, "dir");
 });

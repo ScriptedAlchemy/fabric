@@ -18,8 +18,20 @@ export const peerFileErrors = ["EIO", "EACCES", "EROFS", "EBADF", "EINVAL", "ENO
 
 export const peerOperation = { read: 1, echo: 2, close: 3, truncate: 4, write: 5,
   mount: 16, filesystem: 17, unmount: 18, reset: 19, path: 20, application: 21, artifactOpen: 22, artifactClose: 23, job: 24, jobEvent: 25,
-  filesystemPageRelease: 26, spanLink: 27, update: 28 } as const;
+  filesystemPageRelease: 26, spanLink: 27, update: 28, pathRecall: 29 } as const;
 export type PeerOperation = (typeof peerOperation)[keyof typeof peerOperation];
+
+/**
+ * How long a mount may use a directory or missing name it remembers, from when it sent the request that found it. A mount
+ * frame's `requested` carries it, or 0 from a mount that remembers none and needs no recall.
+ */
+export const mountPathCacheMs = 1000;
+
+const nameChanges = new Set(["create", "mkdir", "symlink", "remove", "rename", "link", "setattr"]);
+/** Whether an operation can change what another mount remembers: a name, or a directory's attributes. */
+export function isMountNameChange(op: unknown) {
+  return typeof op === "string" && nameChanges.has(op);
+}
 
 const pathCodes = { getattr: 1, fileGetattr: 2, open: 3, closeFile: 4, readdir: 5, walk: 6, lockFile: 7, getLock: 8, claimMapping: 9 } as const;
 const paths = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -321,7 +333,7 @@ const maxOffset = (1n << 63n) - 1n;
 
 function operation(value: number): value is PeerOperation {
   return (value >= peerOperation.read && value <= peerOperation.write) ||
-    (value >= peerOperation.mount && value <= peerOperation.update);
+    (value >= peerOperation.mount && value <= peerOperation.pathRecall);
 }
 
 function validate(header: PeerHeader) {

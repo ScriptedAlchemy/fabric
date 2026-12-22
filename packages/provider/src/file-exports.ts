@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { getSystemErrorName } from "node:util";
 import { parseExportName, parseExportSnapshot, parseJobId, parseMountGrant, parseProviderId } from "@fabric/contract";
 import { decodeJsonText } from "@fabric/contract";
-import { decodePeerPath, encodePeerFilesystemPage, encodePeerPathResult, isPeerFilesystemPageRelease, isPeerPathOperation, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
+import { decodePeerPath, encodePeerFilesystemPage, encodePeerPathResult, isPeerFilesystemPageRelease, isMountNameChange, isPeerPathOperation, mountPathCacheMs, peerBulkBytes, peerFileErrors, peerFilesystemPageBytes, peerOperation, peerSmallBytes } from "@fabric/contract/peer";
 import { errorMessage, field } from "@fabric/contract/wire";
 import type { PeerSession } from "@fabric/peer";
 import type { NativeFileLocks } from "@fabric/peer/native";
@@ -189,6 +189,7 @@ export async function createFileExports(options: {
     readonly url: string;
     readonly hold: ServerResponse | undefined;
     readonly publicationId: string | undefined;
+    readonly source: string;
     execute: Awaited<ReturnType<typeof createFilesystemOperations>>["execute"];
     closeScope: Awaited<ReturnType<typeof createFilesystemOperations>>["closeScope"];
     openRoot: Awaited<ReturnType<typeof createFilesystemOperations>>["openRoot"];
@@ -216,11 +217,16 @@ export async function createFileExports(options: {
   };
   type Binding = MountScope & {
     readonly pages: Map<number, Uint8Array>;
+    /** Whether the member remembers names and answers a recall. */
+    readonly remembers: boolean;
     readonly owner: State;
     readonly endStream: () => void;
     endNative?: () => Promise<void>;
     access?: FilesystemAccess;
     admit?: () => Promise<void> | undefined;
+    /** Asks the member to forget the names it remembers for this mount. Absent while it remembers none. */
+    recall?: () => Promise<void>;
+    recalling?: Promise<void>;
   };
   type State = { lastStream: number; handle: number; ticket: number; pageCount: number; mounts: Map<number, Binding> };
   const sessions = new WeakMap<PeerSession, State>();
@@ -236,6 +242,46 @@ export async function createFileExports(options: {
     const id = tlsPeerId(socket);
     if (id) tlsIdentities.set(socket, id);
     return id;
+  }
+
+  /** Resolves once the member no longer uses a name it learned before this call. */
+  function recall(binding: Binding) {
+    const send = binding.recall;
+    if (send) {
+      delete binding.recall;
+      const recalling = binding.recalling = send();
+      void recalling.then(() => { if (binding.recalling === recalling) delete binding.recalling; });
+    }
+    return binding.recalling;
+  }
+
+  function expectRecall(session: PeerSession, stream: number, binding: Binding) {
+    binding.recall ??= async () => {
+      if (session.frames.signal.aborted) return expired();
+      const sent = session.frames.exchange({ operation: peerOperation.pathRecall, stream: session.frames.newStream(), handle: stream },
+        session.frames.signal);
+      // What a silent member remembers expires by itself.
+      const timer = new AbortController();
+      await Promise.race([sent.then(() => {}, () => expired(timer.signal)), expired(timer.signal)]);
+      timer.abort();
+    };
+  }
+  // The margin covers a timer that fires early and clocks that run at slightly different rates.
+  const expired = (signal?: AbortSignal) =>
+    delay(mountPathCacheMs + 50, undefined, { ref: false, ...(signal && { signal }) }).catch(() => {});
+
+  /** Runs one operation, and acknowledges a change to names only when no other mount of the files still uses the old ones. */
+  async function execute(entry: LiveExport, command: unknown, access: FilesystemAccess) {
+    if (!isMountNameChange(field(command, "op"))) return entry.execute(command, access);
+    try { return await entry.execute(command, access); }
+    finally {
+      const recalls = [];
+      for (const other of bindings) {
+        if (!("owner" in other) || other.scope === access.scope || !other.export) continue;
+        if (contains(other.export.source, entry.source) || contains(entry.source, other.export.source)) recalls.push(recall(other));
+      }
+      await Promise.all(recalls);
+    }
   }
 
   /** Release a mount from a listener or failure path. Publication withdrawal reports any cleanup failure. */
@@ -273,6 +319,7 @@ export async function createFileExports(options: {
     try { binding.lease?.close(reason instanceof Error ? reason : undefined); }
     catch (error) { leaseFailure = { reason: error }; }
     binding.stop.abort(reason);
+    if (reason !== undefined && "owner" in binding) void recall(binding);
     return released;
   }
 
@@ -426,7 +473,7 @@ export async function createFileExports(options: {
         if (binding || stream <= state.lastStream || state.mounts.size >= 64 || closing) throw filesystemAccessError(403, "Invalid mount binding");
         state.lastStream = stream;
         binding = { scope: randomBytes(32).toString("hex"), stop: new AbortController(), pending: new Set(),
-          pages: new Map(), owner: state, endStream: session.frames.retain() };
+          pages: new Map(), remembers: frame.requested > 0, owner: state, endStream: session.frames.retain() };
         state.mounts.set(stream, binding);
         bindings.add(binding);
         const opening = bind(session, stream, body, state, binding);
@@ -474,6 +521,7 @@ export async function createFileExports(options: {
           try { command = decodePeerPath(body); }
           catch (error) { throw codedError(String(error), "EINVAL"); }
           await current.admit?.();
+          if (current.remembers && (command.op === "getattr" || command.op === "walk")) expectRecall(session, stream, current);
           return encodePeerPathResult(command.op, await entry.execute(command, access));
         }
         if (!pages) throw filesystemAccessError(400, "Invalid peer filesystem operation");
@@ -484,7 +532,7 @@ export async function createFileExports(options: {
           throw filesystemAccessError(400, "Invalid peer filesystem command");
         }
         await current.admit?.();
-        return entry.execute(command.value, access);
+        return execute(entry, command.value, access);
       })();
       current.pending.add(run);
       try {
@@ -559,7 +607,7 @@ export async function createFileExports(options: {
         return {
           async execute(command: unknown) {
             if (binding.closing) throw filesystemAccessError(403, "Mount is closed");
-            const pending = entry.execute(command, access);
+            const pending = execute(entry, command, access);
             binding.pending.add(pending);
             try { return await pending; }
             finally { binding.pending.delete(pending); }
@@ -626,7 +674,7 @@ export async function createFileExports(options: {
           }
           const entry: LiveExport = {
             ...description, execute: server.execute, closeScope: server.closeScope, openRoot: server.openRoot,
-            hold, publicationId,
+            hold, publicationId, source,
             async close() {
               try { await server.close(); }
               finally { await copy?.close(); }

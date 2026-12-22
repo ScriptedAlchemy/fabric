@@ -39,6 +39,8 @@ export interface PeerSession {
   readonly admissions: LeaseAdmissions;
   readonly frames: PeerFrames;
   readonly link: TransferLink;
+  /** Forgets the names a mount this side opened remembers, by the mount's stream. */
+  readonly pathRecalls: Map<number, () => void>;
   readonly native?: PeerEngine;
   /** Why this session carries file frames on TLS although a RoCEv2 path to its peer was tried. */
   readonly fallback?: string;
@@ -220,10 +222,14 @@ export class PeerSessions {
       if (native && (frame.operation === peerOperation.filesystem || frame.operation === peerOperation.path || frame.operation === peerOperation.application)) {
         return Promise.reject(new Error("Peer command arrived outside the small lane"));
       }
+      if (frame.operation === peerOperation.pathRecall) {
+        session.pathRecalls.get(frame.handle)?.();
+        return Promise.resolve({});
+      }
       return this.#handle(session, frame, body, signal);
     }, idleChanged, this.#keepaliveMs);
     const commands = peerCommands(frames, native, (frame, body, signal) => this.#handle(session, frame, body, signal));
-    const session: PeerSession = { peer, incarnation, frames, link, ...commands, admissions: new LeaseAdmissions(),
+    const session: PeerSession = { peer, incarnation, frames, link, ...commands, admissions: new LeaseAdmissions(), pathRecalls: new Map(),
       ...(native ? { native } : fallback !== undefined && { fallback }) };
     this.#sessions.add(session);
     frames.signal.addEventListener("abort", () => {
