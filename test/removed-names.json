@@ -9,6 +9,7 @@
     "scripts/release-smoke.mjs": "(?<![\\w.-])scripts/release-smoke\\.mjs(?![\\w.-])",
     "test:federation": "(?<![\\w:-])test:federation(?![\\w:-])",
     "mounted-rdma": "mounted-rdma",
+    "ci-slots": "fabric-jit|FABRIC_RUNNER_(?:CAPACITY|PLACES)",
     "kw9p nocache": "(?<![\\w-])nocache(?![\\w-])",
     "rdma-channel": "rdma-channel",
     "channel-memory": "channel-memory|fabric-rdma-memory",
