@@ -23,7 +23,8 @@ import (
 // path exists on all of them and names no private storage.
 const jobPath = "/usr/local/bin/fabric-job"
 
-const jobUsage = `usage: fabric-job --memory-mib N [--cpus N] [--pids N] [--user USER] [--bind SRC:DST[:ro]]... [--disk DIR]... [--cwd DIR] -- COMMAND [ARG ...]
+const jobUsage = `usage: fabric-job --memory-mib N [--cpus N] [--pids N] [--user USER] [--bind SRC:DST[:ro]]... [--disk DIR]... [--cwd DIR]
+                  [--layers DIR --base ID --project DIR --setup SCRIPT [--setup-file FILE]...] -- COMMAND [ARG ...]
 
 Runs COMMAND apart from the other jobs in this guest. It gets its own processes, IPC and network ports and a private
 writable copy of the whole guest image, on this machine's disk. All of it is removed when COMMAND ends, along
@@ -38,7 +39,14 @@ range of user IDs: its root has no power outside the job.
   --bind SRC:DST[:ro]  a file or directory of the guest, or of one of its mounts, at DST; repeatable
   --disk DIR           an empty directory of USER at DIR, directly on the work disk; repeatable. /tmp and /var/tmp are
                        like that already. The rest of the job's root is an overlay
-  --cwd DIR            where COMMAND starts; default the home directory`
+  --cwd DIR            where COMMAND starts; default the home directory
+
+A project's setup runs once, as root in a job of its own, and COMMAND starts on the image with what the setup changed.
+  --setup SCRIPT       an executable of the project; it sees only itself and the files below, in /fabric/setup, and the network
+  --setup-file FILE    a file of the project the setup depends on, such as a lockfile; repeatable
+  --project DIR        the directory SCRIPT and FILE are in
+  --base ID            identifies the guest's image; the same ID, script and files never run twice
+  --layers DIR         where finished setups are kept, on storage that outlives this guest`
 
 type jobBind struct {
 	Source   string `json:"source"`
@@ -55,6 +63,10 @@ type jobSpec struct {
 	Disks     []string  `json:"disks,omitempty"`
 	Cwd       string    `json:"cwd,omitempty"`
 	Command   []string  `json:"command"`
+	Layer     layerSpec `json:"layer,omitzero"`
+	// Setup marks the job that makes a layer. Tree is the unpacked layer a job starts from.
+	Setup bool   `json:"setup,omitempty"`
+	Tree  string `json:"tree,omitempty"`
 	// Dir is the job's directory, set once it exists.
 	Dir string `json:"dir,omitempty"`
 }
@@ -68,6 +80,11 @@ func parseJob(args []string) (jobSpec, error) {
 	flags.IntVar(&spec.Pids, "pids", 8192, "")
 	flags.StringVar(&spec.User, "user", "runner", "")
 	flags.StringVar(&spec.Cwd, "cwd", "", "")
+	flags.StringVar(&spec.Layer.Store, "layers", "", "")
+	flags.StringVar(&spec.Layer.Base, "base", "", "")
+	flags.StringVar(&spec.Layer.Project, "project", "", "")
+	flags.StringVar(&spec.Layer.Script, "setup", "", "")
+	flags.Func("setup-file", "", func(name string) error { spec.Layer.Files = append(spec.Layer.Files, name); return nil })
 	flags.Func("bind", "", func(value string) error {
 		parts := strings.Split(value, ":")
 		readOnly := len(parts) == 3 && parts[2] == "ro"
@@ -101,7 +118,7 @@ func parseJob(args []string) (jobSpec, error) {
 	if spec.Cwd != "" && !filepath.IsAbs(spec.Cwd) {
 		return spec, errors.New("--cwd needs an absolute directory")
 	}
-	return spec, nil
+	return spec, spec.Layer.check()
 }
 
 func jobFailed(err error) int {
@@ -116,7 +133,7 @@ func runJob(args []string) int {
 		fmt.Fprintf(os.Stderr, "fabric-job: %v\n%s\n", err, jobUsage)
 		return 2
 	}
-	if _, err := lookupUser(spec.User); err != nil {
+	if _, err := lookupUser(spec.User); err != nil && spec.Layer.Script == "" {
 		return jobFailed(err)
 	}
 	if os.Getuid() != 0 {
@@ -210,6 +227,20 @@ func jobKeeper(spec jobSpec) int {
 		return jobFailed(err)
 	}
 	reapJobs(jobs)
+	runtime.LockOSThread() // The network, and Pdeathsig below, belong to the thread that starts the child.
+	if err := enterJobNetwork(); err != nil {
+		return jobFailed(fmt.Errorf("give the job a network: %w", err))
+	}
+	if spec.Layer.Script != "" {
+		tree, used, err := useLayer(spec.Layer, filepath.Join(localScratch, "fabric-layers"), func(files []setupFile, output io.Writer) (string, func(), error) {
+			return runSetup(jobs, spec, files, output)
+		})
+		if err != nil {
+			return jobFailed(err)
+		}
+		defer used.Close()
+		spec.Tree = tree
+	}
 	dir, ids, lock, err := newJobDir(jobs)
 	if err != nil {
 		return jobFailed(err)
@@ -218,28 +249,37 @@ func jobKeeper(spec jobSpec) int {
 	defer removeJob(dir)
 	spec.Dir = dir
 
-	user, err := lookupUser(spec.User)
+	user, err := layerUser(spec.Tree, spec.User)
 	if err != nil {
 		return jobFailed(err)
 	}
 	if err := prepareJob(spec, user.cred, ids); err != nil {
 		return jobFailed(err)
 	}
-	runtime.LockOSThread() // The network, and Pdeathsig below, belong to the thread that starts the child.
-	if err := enterJobNetwork(); err != nil {
-		return jobFailed(fmt.Errorf("give the job a network: %w", err))
-	}
 	if err := shareCPUs(jobs, dir, spec.CPUs); err != nil {
 		return jobFailed(fmt.Errorf("choose the job's cores: %w", err))
 	}
+	child := initCommand(spec, ids)
+	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+	code, _ := superviseInit(child)
+	return code
+}
+
+// initCommand is the job's first process, in namespaces of its own.
+func initCommand(spec jobSpec, ids jobIDs) *exec.Cmd {
 	child := exec.Command("/proc/self/exe")
 	child.Args = jobStageArgs("init", spec)
-	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	child.SysProcAttr = ids.namespace(syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWIPC)
-	return superviseJob(child, func(signal os.Signal) { child.Process.Signal(signal) }, func() syscall.WaitStatus {
+	return child
+}
+
+// superviseInit returns the job's exit status and the last signal passed on to it.
+func superviseInit(child *exec.Cmd) (code int, received os.Signal) {
+	code = superviseJob(child, func(signal os.Signal) { received = signal; child.Process.Signal(signal) }, func() syscall.WaitStatus {
 		child.Wait()
 		return child.ProcessState.Sys().(syscall.WaitStatus)
 	})
+	return code, received
 }
 
 // shareCPUs moves the calling thread, and what it starts, to count of its cores. It takes those the fewest other jobs
@@ -347,7 +387,7 @@ func prepareJob(spec jobSpec, cred *syscall.Credential, ids jobIDs) error {
 		return err
 	}
 	at := func(name string) string { return filepath.Join(spec.Dir, name) }
-	for _, name := range []string{"raw", "image", "store", "store/upper", "store/work", "root", "sys", "binds"} {
+	for _, name := range []string{"raw", "image", "store", "store/upper", "store/work", "root", "sys", "binds", "layer"} {
 		if err := os.Mkdir(at(name), 0o755); err != nil {
 			return err
 		}
@@ -387,8 +427,12 @@ func prepareJob(spec jobSpec, cred *syscall.Credential, ids jobIDs) error {
 		return err
 	}
 	defer namespace.Close()
-	for _, layer := range [][2]string{{"raw", "image"}, {"store", "store"}} {
-		if err := mountWithIDs(at(layer[0]), at(layer[1]), namespace); err != nil {
+	mapped, lower := [][2]string{{at("raw"), at("image")}, {at("store"), at("store")}}, at("image")
+	if spec.Tree != "" {
+		mapped, lower = append(mapped, [2]string{spec.Tree, at("layer")}), at("layer")+":"+lower
+	}
+	for _, layer := range mapped {
+		if err := mountWithIDs(layer[0], layer[1], namespace); err != nil {
 			return fmt.Errorf("map the owners of the job's files: %w", err)
 		}
 	}
@@ -396,7 +440,8 @@ func prepareJob(spec jobSpec, cred *syscall.Credential, ids jobIDs) error {
 	// the whole work disk.
 	if err := ids.asFileOwner(func() error {
 		return syscall.Mount("overlay", at("root"), "overlay", 0,
-			"lowerdir="+at("image")+",upperdir="+at("store/upper")+",workdir="+at("store/work")+",volatile")
+			// A layer is read without this mount, so its upper directory must hold whole files at their own paths.
+			"lowerdir="+lower+",upperdir="+at("store/upper")+",workdir="+at("store/work")+",volatile,redirect_dir=off,metacopy=off")
 	}); err != nil {
 		return fmt.Errorf("mount the job's root: %w", err)
 	}
@@ -420,7 +465,7 @@ func prepareJob(spec jobSpec, cred *syscall.Credential, ids jobIDs) error {
 // removeJob deletes a job's directory once its mounts are off it.
 func removeJob(dir string) {
 	binds, _ := filepath.Glob(filepath.Join(dir, "binds", "*"))
-	for _, name := range []string{"root", "store", "image", "raw", "sys"} {
+	for _, name := range []string{"root", "store", "layer", "image", "raw", "sys"} {
 		binds = append(binds, filepath.Join(dir, name))
 	}
 	for _, path := range binds {
@@ -536,6 +581,16 @@ func jobInit(spec jobSpec) int {
 	}
 	os.Setenv("HOME", user.home)
 	os.Unsetenv("TMPDIR")
+	if spec.Tree != "" || spec.Setup {
+		loadEnvironment()
+	}
+	if spec.Setup {
+		// Whatever the job that asked for the setup had open stays with that job.
+		const closeRange, closeOnExec = 436, 4
+		if _, _, errno := syscall.RawSyscall(closeRange, 3, uintptr(^uint32(0)), closeOnExec); errno != 0 {
+			return jobFailed(fmt.Errorf("close inherited files: %w", errno))
+		}
+	}
 	child := exec.Command(spec.Command[0], spec.Command[1:]...)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	child.Dir = spec.Cwd

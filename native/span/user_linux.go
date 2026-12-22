@@ -24,6 +24,11 @@ func (a account) owner() (uid, gid int) {
 // lookupUser resolves NAME, UID, NAME:GID or UID:GID in the root's /etc/passwd, as the native agent resolves a job's
 // user. An empty spec is the member's own user.
 func lookupUser(spec string) (account, error) {
+	passwd, _ := os.ReadFile("/etc/passwd")
+	return lookupUserIn(string(passwd), spec)
+}
+
+func lookupUserIn(passwd, spec string) (account, error) {
 	parse := func(text string) (uint32, bool) {
 		value, err := strconv.ParseUint(text, 10, 32)
 		return uint32(value), err == nil
@@ -34,8 +39,7 @@ func lookupUser(spec string) (account, error) {
 		uid, numeric = uint32(os.Getuid()), true
 	}
 	gid, home, found := uid, "/", false
-	passwd, _ := os.ReadFile("/etc/passwd")
-	for _, line := range strings.Split(string(passwd), "\n") {
+	for _, line := range strings.Split(passwd, "\n") {
 		fields := strings.Split(line, ":")
 		if len(fields) < 6 {
 			continue
