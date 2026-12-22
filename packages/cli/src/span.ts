@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { addAbortSignal } from "node:stream";
@@ -20,6 +20,7 @@ import { runVitest, type VitestRun } from "./vitest-run.ts";
 import { guestOptions, parseGuestArguments, parseGuestSize, runReporter } from "./run.ts";
 import { publishExport } from "./share.ts";
 import { publishSpanSeed } from "./span-seed.ts";
+import { memberBootstrap, readAgent, sharedDir } from "./span-agent.ts";
 import { createSpanScratch, releaseSpanScratch } from "./span-scratch.ts";
 import type { SpanScratchOwner } from "./span-scratch.ts";
 import { parseNetworkOption, recordDescriptor, reportDescriptor, UsageError } from "./usage.ts";
@@ -27,30 +28,11 @@ import { namedReadyProvider } from "./provider-names.ts";
 
 type Backend = NonNullable<GuestJob["backend"]>;
 
-const basePath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-// Every member mounts the span's shared directory here, and the agent binds its tmp, var-tmp and home over /tmp,
-// /var/tmp and the user's home directory.
-const sharedDir = "/run/fabric-span/shared";
 const localScratch = "/span-local";
 
 function usesLocalScratch(path: string) {
   return path === localScratch || path.startsWith(`${localScratch}/`);
 }
-
-// The agent is written while the root is still writable, at a path no user program is pointed at. It then makes the
-// root read-only before it starts anything.
-const bootstrap = (privateDisk: boolean) => `saved_path=$PATH
-PATH=${basePath}
-bytes=$1
-test "$bytes" -gt 0 || exit 1
-mkdir -p /run/fabric-span
-agent=/run/fabric-span/agent
-head -c "$bytes" > "$agent"
-test "$(wc -c < "$agent")" -eq "$bytes"
-chmod 755 "$agent"
-export PATH="$saved_path"
-unset PWD OLDPWD SHLVL _
-exec "$agent" member --name "$2" ${privateDisk ? "--work-disk" : `--shared ${sharedDir} \${4:+--work-disk}`} \${3:+--user "$3"}`;
 
 export function spanBackend(value: string | undefined): Backend | undefined {
   if (value === "wasm" || value === "native-vm" || value === undefined) return value;
@@ -98,15 +80,6 @@ export function spanRootFits(selected: readonly ReadyProviderView[], architectur
     throw new UsageError(`Provider ${other.capabilities.name} runs ${guestPlatform(other.capabilities.architecture)} guests and the span's root is ` +
       `${guestPlatform(architecture)}. Select providers of one platform with --provider.`);
   }
-}
-
-async function readAgent(architecture: GuestArchitecture) {
-  // Loaded on first use, so a program that supplies its own agent never locates a build directory.
-  const { buildDir } = await import("./build-dir.ts");
-  const path = join(buildDir, "span", `linux-${architecture}`, "fabric-span");
-  return readFile(path).catch(error => {
-    throw new Error(`Could not load the span agent at ${path}. Run npm run build:native.`, { cause: error });
-  });
 }
 
 export async function prepareSpanMembers(selected: readonly ReadyProviderView[], backend: Backend | undefined,
@@ -306,7 +279,7 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
       // The member seals its file tree as root and then runs the root command as the requested user.
       const { user, cwd, ...asRoot } = request;
       const job = await fleet.schedule({ ...asRoot, size,
-        command: ["/bin/sh", "-ec", bootstrap(privateDisk), "fabric-span-bootstrap", String(member.agent.byteLength), provider.name, user ?? ""] }, {
+        command: ["/bin/sh", "-ec", memberBootstrap(privateDisk), "fabric-span-bootstrap", String(member.agent.byteLength), provider.name, user ?? ""] }, {
         signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineAt,
         mounts: memberMounts, localExports,
         ...(admission && { maxSpanResources: resize => {

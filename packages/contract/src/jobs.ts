@@ -61,6 +61,7 @@ const guestJobFields = [
   "workspaceOverlay",
   "root",
   "architecture",
+  "standing",
 ] as const;
 const processJobFields = [...commonJobFields, "isolation", "where"] as const;
 
@@ -456,6 +457,13 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
         "A workspace overlay is true on a native-vm job with one live read-only /workspace mount and no workspace changes.");
     }
     job.workspaceOverlay = true;
+  }
+  if (Object.hasOwn(record, "standing")) {
+    if (record.standing !== true || !job.root || job.workspaceChanges || job.workspaceOverlay || job.mounts?.some(mount => mount.mode === "rw")) {
+      return fail(child(path, "standing"), "invalid-value",
+        "A standing guest takes jobs with a fleet root and read-only mounts, without workspace changes or an overlay.");
+    }
+    job.standing = true;
   }
   return ok(job);
 }

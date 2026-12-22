@@ -16,7 +16,7 @@ import { encodePeerJobInputReply, encodePeerJobPieces, encodePeerJobReply, jobIn
   peerJobPieces, peerOperation } from "@fabric/contract/peer";
 import type { PeerJobPiece, PeerJobRecord, PeerJobWriter } from "@fabric/contract/peer";
 import type { PeerCommandHeader, PeerReply, PeerSession } from "@fabric/peer";
-import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
+import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId, Sha256 } from "@fabric/contract";
 import { RootArchiveError } from "@fabric/guest/root-image";
 import { directNetworkMountConflict, directNetworkResolverPath } from "@fabric/guest/native-job";
 import type { GuestRootImage, GuestRoots } from "./guest-roots.ts";
@@ -43,7 +43,8 @@ export interface GuestExecutionJob {
   workspaceEdits?: GuestJob["workspaceEdits"];
   workspaceChanges?: GuestJob["workspaceChanges"];
   workspaceOverlay?: GuestJob["workspaceOverlay"];
-  root?: { image: string };
+  root?: { image: string; sha256: Sha256 };
+  standing?: GuestJob["standing"];
   /** The native VM's disk, allocated before the job was admitted. The adapter that boots the VM takes it over. */
   workDisk?: WorkDisk;
   mounts?: readonly (Omit<Mount, "export"> & { grant: MountGrant })[];
@@ -680,7 +681,9 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         job.network === "direct" && nativeDirectNetwork !== true ||
         !guestBackends?.some(backend => backend.kind === "native-vm")));
     const execute = scope === "workspace-commands" ? await prepareWorkspace() : prepareGuest();
-    return { cpus: job.cpus, timeoutMs: job.timeoutMs, execute, memoryMiB, native: job.isolation === "guest" && !mustUseWasm,
+    return { cpus: job.cpus, timeoutMs: job.timeoutMs, execute, memoryMiB,
+      // A standing guest has its own disk.
+      workDisk: job.isolation === "guest" && !mustUseWasm && !job.standing,
       cpuLimit: mustUseWasm ? Math.min(maxJobCpus, wasmCpuStateLimit(memoryMiB)) : maxJobCpus };
 
     async function prepareWorkspace(): Promise<ExecuteJob> {
@@ -744,7 +747,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         let launchFailed = false;
         const result = await executeGuest({ ...requestJob, cpus, ...(job.workspaceEdits && { workspaceEdits: job.workspaceEdits }), ...(job.workspaceChanges && { workspaceChanges: job.workspaceChanges }),
           ...(job.workspaceOverlay && { workspaceOverlay: job.workspaceOverlay }), ...(backend && { backend }), ...(mounts && { mounts }),
-          ...(root && { root: { image: root.image } }), ...(workDisk && { workDisk }) },
+          ...(root && { root: { image: root.image, sha256: root.receipt.sha256 } }), ...(job.standing && { standing: job.standing }), ...(workDisk && { workDisk }) },
           { ...context, ...(span && { span: true as const }),
             onResidentMemory: read => {
               const slot = active.get(id);
@@ -871,6 +874,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         throw bad("The Span member job does not match this provider");
       }
       if (roster && job.isolation === "guest" && job.workspaceOverlay) throw bad("A Span member cannot use a workspace overlay");
+      if (roster && job.isolation === "guest" && job.standing) throw bad("A Span member cannot run in a standing guest");
       const scope: JobScope = kind === "workspace" ? "workspace-commands" : "guest-jobs";
       if (scope === "workspace-commands" ? !workspaceStream : !(startGuest && guestBackends && guestBackend)) {
         throw failure(404, "NotFound", `This provider does not run ${kind} jobs`);
@@ -897,7 +901,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         root = digest ? roots?.acquire(digest, id, member) : undefined;
         if (digest && !root) throw failure(409, "RootMissing", "The requested root is no longer prepared on this provider");
         const preparing = AbortSignal.any([signal, claim.signal, admitted.controller.signal, session.frames.signal]);
-        if (run.native && workDisks) workDisk = await workDisks.allocate(preparing);
+        if (run.workDisk && workDisks) workDisk = await workDisks.allocate(preparing);
         preparing.throwIfAborted();
         sender = jobRecordSender(session, frame.stream, admitted.controller.signal, cause => admitted.controller.abort(cause));
         span = roster && spans?.add(roster, id, member, admitted.controller, data => sender.send({ type: "output", stream: "stdout", data }));

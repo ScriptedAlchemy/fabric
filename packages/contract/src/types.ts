@@ -113,6 +113,11 @@ export interface GuestJob extends JobCommon {
   readonly workspaceOverlay?: true;
   /** Runs the job in a native VM on a provider of this instruction set. A root's programs run only on their own. */
   readonly architecture?: GuestArchitecture;
+  /**
+   * Runs the job in the guest that the provider keeps for this root, beside that guest's other jobs and apart from
+   * them. `cpus` and `memoryMiB` are the job's limits. Without `cwd` it starts in its user's home directory.
+   */
+  readonly standing?: true;
 }
 
 export interface ProcessJob extends JobCommon {

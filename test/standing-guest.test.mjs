@@ -1,0 +1,162 @@
+import "./private-home.mjs";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+import { gunzipSync } from "node:zlib";
+import { nodeFs } from "@fabric/guest/filesystem";
+import { probeNativeJob } from "@fabric/guest/native-job";
+import { prepareRoot } from "@fabric/guest/root-image";
+import { openFleet } from "../packages/cli/src/fleet.ts";
+import { checkNative } from "../packages/cli/src/local.ts";
+import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
+import { publishExport } from "../packages/cli/src/share.ts";
+import { openStandingGuest } from "../packages/cli/src/standing-guest.ts";
+import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
+import { buildSpanProof, spanBuildUnavailable } from "../scripts/build-span.mjs";
+import { needsFederationBuild } from "./built-checkout.mjs";
+import { busyboxRoot, cpioFile } from "./root-tar.mjs";
+
+const probe = await probeNativeJob();
+const skip = process.platform !== "linux" ? "needs Linux" : spanBuildUnavailable() || (!probe.available && probe.reason);
+
+async function rootArchive(t, imageDir) {
+  const directory = await mkdtemp(join(process.env.FABRIC_HOME, "standing-guest-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const initramfs = gunzipSync(await readFile(join(imageDir, "initramfs.cpio.gz")));
+  const applets = ["chmod", "echo", "head", "mkdir", "tail", "test", "wc"]
+    .map(applet => ({ path: `bin/${applet}`, type: "symlink", mode: 0o777, target: "busybox" }));
+  await writeFile(join(directory, "root.tar"), busyboxRoot(cpioFile(initramfs, "bin/busybox"), applets));
+  return directory;
+}
+
+async function prepare(t) {
+  const directory = await rootArchive(t, probe.imageDir);
+  buildSpanProof(directory, process.arch === "x64" ? "amd64" : "arm64");
+  const root = await prepareRoot(join(directory, "root.tar"), { cacheDir: join(directory, "roots") });
+  t.after(() => root[Symbol.asyncDispose]());
+  const agent = await readFile(join(directory, "span-proof"));
+  const open = async () => {
+    const stop = new AbortController();
+    const guest = await openStandingGuest({ provider: { id: "a".repeat(64), name: "host" }, agent, root, cpus: 2, memoryMiB: 1024,
+      startupMs: 30_000, signal: stop.signal, diagnostic: bytes => t.diagnostic(bytes.toString().trim()) });
+    t.after(async () => { stop.abort(); await guest.ended(); });
+    return { stop, guest };
+  };
+  return { directory, open };
+}
+const job = (id, script, options = {}) => ({ id, command: ["sh", "-c", script], user: "dev", memoryMiB: 256, ...options });
+
+test("a provider's guest runs many jobs, apart from each other and within their limits", { skip, timeout: 300_000 }, async t => {
+  const { directory, open } = await prepare(t);
+  const { guest } = await open();
+
+  const plain = await guest.run(job("plain", 'echo "$WORD from $(id -un)"; echo problem >&2; cat; exit 7', { env: { WORD: "hello" }, stdin: "input\n" }));
+  assert.deepEqual([plain.stdout, plain.stderr, plain.exitCode], ["hello from dev\ninput\n", "problem\n", 7]);
+
+  // Each waits for the other, so both run at the same time, and neither sees what the other wrote.
+  const steps = join(directory, "steps");
+  await mkdir(steps, { mode: 0o777 });
+  const together = name => job(name, `echo ${name} > /tmp/mine; sleep 1; cat /tmp/mine; ls /tmp | wc -l; ls /proc | grep -c '^[0-9]'`);
+  const started = performance.now();
+  const both = await Promise.all([guest.run(together("one")), guest.run(together("two"))]);
+  t.diagnostic(`two jobs of one second took ${Math.round(performance.now() - started)} ms`);
+  assert.deepEqual(both.map(({ stdout }) => stdout.split("\n").slice(0, 2)), [["one", "1"], ["two", "1"]]);
+
+  await writeFile(join(steps, "given"), "from the host\n");
+  const folders = [{ fs: nodeFs(steps), at: "/given", readOnly: true }];
+  const seen = await guest.run(job("folder", "cat /given/given; echo changed > /given/given", { folders }));
+  assert.match(seen.stdout, /^from the host\n$/);
+  assert.notEqual(seen.exitCode, 0);
+  assert.equal(await readFile(join(steps, "given"), "utf8"), "from the host\n");
+  assert.equal((await guest.run(job("later", "ls /given"))).exitCode === 0, false);
+
+  // A job past its memory limit ends alone.
+  const neighbour = guest.run(job("neighbour", "sleep 3; echo still here"));
+  const greedy = await guest.run(job("greedy", "tail /dev/zero", { memoryMiB: 64 }));
+  // The launcher goes with it, so nothing is left to report an exit status.
+  assert.deepEqual([greedy.exitCode, greedy.signal], [null, 9]);
+  assert.equal((await neighbour).stdout, "still here\n");
+
+  const cancel = new AbortController();
+  const cancelled = guest.run(job("cancelled", "echo up; sleep 1000 & sleep 1000", { signal: cancel.signal, onStdout: () => cancel.abort(new Error("enough")) }));
+  await assert.rejects(cancelled, /enough/);
+  assert.equal((await guest.run(job("after", "echo fine"))).stdout, "fine\n");
+  await guest.close();
+});
+
+test("a guest that dies fails its jobs, and another one opens", { skip, timeout: 300_000 }, async t => {
+  const { open } = await prepare(t);
+  const first = await open();
+  const up = Promise.withResolvers();
+  const lost = first.guest.run(job("lost", "echo up; sleep 1000", { onStdout: up.resolve }));
+  await up.promise;
+  first.stop.abort(new Error("the machine went away"));
+  await assert.rejects(lost);
+  await first.guest.ended();
+  await assert.rejects(first.guest.run(job("late", "true")));
+  const second = await open();
+  assert.equal((await second.guest.run(job("again", "echo back"))).stdout, "back\n");
+});
+
+/** Kills the VM whose files are below `directory`. */
+async function killGuest(directory) {
+  for (const pid of (await readdir("/proc")).filter(name => /^\d+$/.test(name))) {
+    const command = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "");
+    if (/qemu-system/.test(command.split("\0")[0]) && command.includes(directory)) return process.kill(Number(pid), "SIGKILL");
+  }
+  throw new Error("No VM runs for this provider");
+}
+
+const native = await checkNative();
+test("jobs sent to a provider run in the one guest it opened", {
+  skip: unixSocketUnavailable || needsFederationBuild || (native.available ? false : native.reason), timeout: 300_000,
+}, async t => {
+  const directory = await rootArchive(t, native.imageDir);
+  await using cluster = await startLoopbackFleet(t.signal);
+  await using fleet = await openFleet({ home: cluster.home, signal: t.signal, roots: true });
+  await fleet.attach({ archive: join(directory, "root.tar") });
+  const send = async (script, options = {}, io = {}) => {
+    const { outcome } = await fleet.schedule({ command: ["sh", "-c", script], size: { cpus: 1, memoryMiB: 256 }, user: "dev", standing: true, ...options },
+      { signal: t.signal, ...io });
+    return outcome;
+  };
+  const boot = "cat /proc/sys/kernel/random/boot_id; id -un";
+  const first = await send(boot);
+  assert.equal(first.status, "done", JSON.stringify(first));
+  const second = await send(boot);
+  t.diagnostic(`waited ${Math.round(first.receipt.timings.bootMs)} ms for the guest, then ${Math.round(second.receipt.timings.bootMs)} ms; ` +
+    `the second job took ${Math.round(second.receipt.timings.execMs)} ms`);
+  assert.match(first.stdout, /^[0-9a-f-]{36}\ndev\n$/);
+  assert.equal(second.stdout, first.stdout);
+
+  const failed = await send('echo "$WORD" >&2; exit 3', { env: { WORD: "why" } });
+  assert.deepEqual([failed.status, failed.exitCode, failed.stderr], ["done", 3, "why\n"]);
+  const fed = await send("cat", {}, { onStdin: writer => { void writer.write(Buffer.from("from the submitter\n")).then(() => writer.end()); } });
+  assert.equal(fed.stdout, "from the submitter\n");
+
+  const cancel = new AbortController();
+  const waiting = send("echo up; sleep 1000", {}, { signal: cancel.signal, onEvent: event => { if (event.type === "output") cancel.abort(new Error("enough")); } });
+  await assert.rejects(waiting, /enough/);
+  assert.equal((await send(boot)).stdout, first.stdout);
+
+  const late = await send("sleep 1000", { timeoutMs: 1000 });
+  assert.deepEqual([late.status, late.signal], ["killed", "TimeoutError"]);
+
+  const shared = join(directory, "shared");
+  await mkdir(shared);
+  await writeFile(join(shared, "file"), "an export\n");
+  const { response } = await publishExport(cluster.home, { name: "shared", directory: shared, mode: "ro", allow: [first.receipt.provider.id], ttlMs: 60_000 }, undefined, t.signal);
+  const read = await send("cat /shared/file; echo x > /shared/file", { mounts: [{ export: "shared", at: "/shared", mode: "ro" }] });
+  response.destroy();
+  assert.equal(read.stdout, "an export\n");
+  assert.notEqual(read.exitCode, 0);
+
+  // Kill the guest under a job. That job is lost and not sent again, and the next one gets another guest.
+  const lost = await send("echo up; sleep 1000", {}, { onEvent: async event => { if (event.type === "output") await killGuest(cluster.directory); } });
+  assert.equal(lost.status, "lost", JSON.stringify(lost));
+  const after = await send(boot);
+  t.diagnostic(`the job after a killed guest waited ${Math.round(after.receipt.timings.bootMs)} ms`);
+  assert.match(after.stdout, /^[0-9a-f-]{36}\ndev\n$/);
+  assert.notEqual(after.stdout, first.stdout);
+});
