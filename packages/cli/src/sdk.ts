@@ -45,7 +45,7 @@ export type SessionOptions = Omit<OpenSpanOptions, "home" | "agent" | "assetBase
 
 export interface GuestCommandOptions extends CommandIO {
   requires?: readonly string[];
-  placement?: "local" | "fleet" | "portable" | "distributed" | "auto" | "project" | { on: string };
+  placement?: "local" | "fleet" | "portable" | "distributed" | "project" | { on: string };
   network?: GuestNetwork;
   project?: string | false;
   /** Mount the live project read-write. A single fleet guest otherwise runs on a copy and discards its writes. */
