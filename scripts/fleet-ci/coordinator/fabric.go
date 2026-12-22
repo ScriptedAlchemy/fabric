@@ -26,7 +26,7 @@ const (
 )
 
 func fabricArgs(p pool, dryRun bool) []string {
-	args := []string{"run", "--requires", "native,host=linux", "--no-project", "--network", "direct", "--stdin",
+	args := []string{"run", "--requires", "native", "--no-project", "--network", "direct", "--stdin",
 		"--platform", p.platform, "--image", p.image, "--user", "0:0", "--cpus", "4", "--memory-mib", "8192",
 		"--deadline", "15m", "--timeout", "59m"}
 	if dryRun {
@@ -93,7 +93,7 @@ func capacity(status fabricStatus, plan fabricPlan, p pool, now time.Time) (int,
 			return 0, invalid
 		}
 		m := machines[row.ID]
-		if m.State != "ready" || m.Host == "" || m.Platform != "linux" || "linux/"+m.Architecture != p.platform ||
+		if m.State != "ready" || m.Host == "" || "linux/"+m.Architecture != p.platform ||
 			!m.DirectNetworking || !slices.Contains(m.Backends, "native-vm") || row.Backend != "native-vm" ||
 			row.Platform != p.platform || row.EffectiveTimeoutMs != guestTimeout.Milliseconds() ||
 			!freshOffer(row.SampledAt, now) || !freshOffer(m.SampledAt, now) {

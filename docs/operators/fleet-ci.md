@@ -40,7 +40,7 @@ The coordinator publishes the two free counts and the time of the oldest positiv
    docker image inspect --format '{{.Id}} {{.Architecture}}' fabric-ci:arm64
    ```
 
-2. Install the GitHub CLI and Fabric CLI on the trusted Linux submitter. Use its existing Fabric enrollment. Check that providers report native Linux, direct guest networking, and enough capacity for a whole guest. Keep an absolute `PATH` and `FABRIC_HOME` in the private mode 0600 file `~/.config/fabric-ci.env`. Give the service user's stored GitHub CLI credential access to manage repository scale sets and set the environment's variable. Keep the `fabric-ci-routing` environment free of secrets and protection rules.
+2. Install the GitHub CLI and Fabric CLI on the trusted Linux submitter. Use its existing Fabric enrollment. Check that providers report a native VM, direct guest networking, and enough capacity for a whole guest. ARM64 jobs also run in Linux guests on Apple silicon Macs. Keep an absolute `PATH` and `FABRIC_HOME` in the private mode 0600 file `~/.config/fabric-ci.env`. Give the service user's stored GitHub CLI credential access to manage repository scale sets and set the environment's variable. Keep the `fabric-ci-routing` environment free of secrets and protection rules.
 
 3. Create `~/.config/fabric-ci-jit.json` with mode 0600. Set `repository` and replace each `image` with its local Docker image ID. Omit `setId` on first provision or supply the positive ID of an existing matching set. Provision checks pinned IDs and creates missing sets in the default group. Each set must have just its own label and runner updates disabled.
 

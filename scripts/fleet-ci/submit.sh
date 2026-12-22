@@ -27,7 +27,7 @@ fi
 rm -f "$hold"
 status=0
 tar -C "$registration" -cf - .runner .credentials .credentials_rsaparams |
-  fabric run --requires native,host=linux --no-project --network direct --stdin \
+  fabric run --requires native --no-project --network direct --stdin \
     --platform "linux/${3:-arm64}" --image "$image" --user 0:0 --cpus 4 --memory-mib 8192 --deadline 15m --timeout 59m \
     --report-fd 3 -- /opt/fabric-ci/start.sh 3>"$report" || status=$?
 cat "$report" >&2

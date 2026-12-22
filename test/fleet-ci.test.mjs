@@ -380,7 +380,7 @@ test("the runner submits only the registration to a native Linux guest", t => {
   assert.equal(existsSync(join(root, "sleeps")), false, "a clean exit restarts without a pause");
   assert.equal(submitFor("unsupported").status, 2);
   assert.deepEqual(sleeps(root), [submitBackoff]);
-  assert.equal(args[args.indexOf("--requires") + 1], "native,host=linux");
+  assert.equal(args[args.indexOf("--requires") + 1], "native");
   assert.equal(args[args.indexOf("--image") + 1], "sha256:" + "a".repeat(64));
   assert.equal(args[args.indexOf("--network") + 1], "direct");
   assert.ok(args.includes("--no-project") && args.includes("--stdin"));

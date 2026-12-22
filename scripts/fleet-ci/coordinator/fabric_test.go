@@ -48,7 +48,7 @@ exit 1
 			}
 			return data
 		}
-		want := []string{"run", "--requires", "native,host=linux", "--no-project", "--network", "direct", "--stdin", "--platform", p.platform,
+		want := []string{"run", "--requires", "native", "--no-project", "--network", "direct", "--stdin", "--platform", p.platform,
 			"--image", p.image, "--user", "0:0", "--cpus", "4", "--memory-mib", "8192", "--deadline", "15m", "--timeout", "59m",
 			"--record-fd", "3", "--", "/opt/fabric-ci/start.sh"}
 		args := strings.Fields(string(read("args")))
@@ -98,7 +98,8 @@ func TestCapacityJoinsByProviderAndCountsEachPhysicalHostOnce(t *testing.T) {
 		offer("stale", "host-4", 48, 7, 40_000, 40_000), offer("incompatible", "host-5", 48, 7, 40_000, 40_000),
 	}}
 	status.Machines[4].SampledAt = now.Add(-offerMaxAge).UnixMilli()
-	status.Machines[5].Platform = "darwin"
+	status.Machines[1].Platform = "darwin"
+	status.Machines[5].Architecture = "amd64"
 	for _, host := range status.Machines {
 		plan.Eligibility = append(plan.Eligibility, eligibility{ID: host.ID, Verdict: "available", Backend: "native-vm", Platform: p.platform,
 			EffectiveTimeoutMs: guestTimeout.Milliseconds(), SampledAt: now.UnixMilli()})
