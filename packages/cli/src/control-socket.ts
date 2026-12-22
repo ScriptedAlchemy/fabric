@@ -65,11 +65,30 @@ export async function providerAnswers(home: string) {
   }
 }
 
+/**
+ * Runs `work` while no provider can start in `home`, and answers false without running it when one runs or starts. A
+ * service holds its home from before it listens, so a socket that refuses is not enough to call it stopped.
+ */
+export async function whileStopped(home: string, work: () => Promise<void>) {
+  await using socket = await openAddress(home);
+  try {
+    await using startup = await lockStartup(socket.address);
+    await staleSocket(socket.address);
+    await work();
+    return true;
+  } catch (error) {
+    if (error instanceof ProviderRunning) return false;
+    throw error;
+  }
+}
+
 function socketEntry(address: string) {
   const entry = lstatSync(address, { bigint: true, throwIfNoEntry: false });
   if (entry && !entry.isSocket()) throw new Error("The existing entry is not a socket");
   return entry;
 }
+
+class ProviderRunning extends Error {}
 
 async function lockStartup(address: string): Promise<AsyncDisposable> {
   const directory = dirname(address);
@@ -80,7 +99,7 @@ async function lockStartup(address: string): Promise<AsyncDisposable> {
         stdio: ["ignore", "ignore", "ignore", lease.fd],
       });
       const [status] = await once(child, "close");
-      if (status === 75) throw new Error("Another Fabric provider is starting with this FABRIC_HOME");
+      if (status === 75) throw new ProviderRunning("Another Fabric provider is starting with this FABRIC_HOME");
       if (status !== 0) throw new Error(`Could not lock the Fabric home (flock exited ${status})`);
       return lease;
     } catch (error) {
@@ -101,7 +120,7 @@ async function lockStartup(address: string): Promise<AsyncDisposable> {
     db.close();
     const code = field(error, "errcode");
     if (typeof code === "number" && sqlitePrimaryResult(code) === sqliteBusy) {
-      throw new Error("Another Fabric provider is starting with this FABRIC_HOME", { cause: error });
+      throw new ProviderRunning("Another Fabric provider is starting with this FABRIC_HOME", { cause: error });
     }
     throw error;
   }
@@ -113,7 +132,7 @@ async function staleSocket(address: string) {
   const probe = connect(address);
   try {
     await once(probe, "connect");
-    throw new Error("Another Fabric provider is running with this FABRIC_HOME");
+    throw new ProviderRunning("Another Fabric provider is running with this FABRIC_HOME");
   } catch (error) {
     const code = field(error, "code");
     if (code === "ENOENT") return;
