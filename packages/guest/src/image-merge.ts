@@ -38,7 +38,10 @@ export async function mergeLayers({ signal, memoryMiB = 2048, timeoutMs = 15 * 6
   const ended = new AbortController();
   worker.on("error", (error: NodeJS.ErrnoException) => ended.abort(error.code === "ERR_WORKER_OUT_OF_MEMORY"
     ? new RootArchiveError(`The image needs more than ${memoryMiB} MiB of memory to unpack.`) : error));
-  worker.on("exit", () => ended.abort(new Error("The thread that merges an image's layers ended early")));
+  worker.on("exit", () => {
+    // A worker can post its last reply and exit before the parent handles the message. Let the message arrive first.
+    setImmediate(() => ended.abort(new Error("The thread that merges an image's layers ended early")));
+  });
   const timer = setTimeout(() => ended.abort(new RootArchiveError(`The image took more than ${timeoutMs / 1000} seconds to unpack.`)), timeoutMs);
   const either = AbortSignal.any([signal, ended.signal]);
   async function stop() {
