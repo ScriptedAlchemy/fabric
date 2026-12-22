@@ -150,6 +150,18 @@ test("the packed CLI ships JavaScript, and its bin runs from node_modules", { sk
   assert.equal(readFileSync(join(projectCache, ".gitignore"), "utf8"), "*\n");
   assert.match(readFileSync(join(projectCache, "CACHEDIR.TAG"), "utf8"), /^Signature: /);
 
+  // The bundled CLI starts this thread from another package's file, so resolve it from beside the bundle.
+  const layer = join(directory, "layer.tar"), probe = join(dirname(main), "merge-probe.mjs");
+  writeFileSync(layer, tar([{ path: "file", data: "packed" }]));
+  writeFileSync(probe, `const { mergeLayers } = await import(import.meta.resolve("@fabric/guest/image-merge"));
+    await using merged = await mergeLayers({ layers: [{ path: process.argv[2], compression: "none", diffId: process.argv[3] }],
+      signal: AbortSignal.timeout(60_000), maxBytes: 2 ** 20 });
+    console.log(merged.archiveBytes);`);
+  const merged = spawnSync(process.execPath, [probe, layer, createHash("sha256").update(readFileSync(layer)).digest("hex")], { cwd: directory, encoding: "utf8", env });
+  rmSync(probe);
+  assert.equal(merged.status, 0, merged.stderr);
+  assert.equal(merged.stdout, "2048\n");
+
   const bazel = call("bazel", "--socket", "relative.sock");
   assert.notEqual(bazel.status, 0);
   assert.match(bazel.stderr, /absolute.*path/);
