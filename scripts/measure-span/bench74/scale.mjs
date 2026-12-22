@@ -109,7 +109,8 @@ try {
       const report = await session.close();
       result.closeMs = performance.now() - closing;
       result.members = report.members;
-      if (report.error) result.error ??= report.error;
+      const problem = report.error ?? report.members.find(member => member.warning)?.warning;
+      if (problem) result.error ??= problem;
     } catch (error) {
       result.error ??= error.message;
     }

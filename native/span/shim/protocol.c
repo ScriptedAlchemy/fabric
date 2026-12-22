@@ -312,8 +312,13 @@ int shim_internal_fd(int fd) {
     return moved;
 }
 
+// A test names its own socket, because every process in the network namespace shares these names.
+#ifndef SPAN_STUB_SOCKET
+#define SPAN_STUB_SOCKET "fabric-span.stub"
+#endif
+
 int shim_connect_supervisor(void) {
-    static const char name[] = "\0fabric-span.stub";
+    static const char name[] = "\0" SPAN_STUB_SOCKET;
     int fd = shim_internal_fd(socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0));
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     memcpy(addr.sun_path, name, sizeof(name) - 1);

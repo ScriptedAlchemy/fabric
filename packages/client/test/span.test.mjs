@@ -707,9 +707,11 @@ test("the Span caller rejects placed output before it can reach a root callback"
   await alpha.emit(spawn(id, root.id));
   await beta.next();
   await beta.raw(wire({ t: "out", id, fd: 1, data: Buffer.from("placed bytes") }));
-  const failed = await result;
-  assert.match(failed.exit.error, /provider beta.*placed output reached the Span caller/);
-  assert.deepEqual(await alpha.next(), { t: "exit", id, signal: 9, lost: true });
+  await tellsOrigin(alpha, [id], beta, { remote: 0, running: 0, routed: 1, members: [] });
+  await alpha.exit(root.id, { status: 0 });
+  const report = await result;
+  assert.deepEqual(report.exit, { status: 0 });
+  assert.match(report.members[1].warning, /provider beta.*placed output reached the Span caller/);
   assert.deepEqual(observed, []);
 });
 
@@ -765,10 +767,19 @@ test("a closed root stdout sends closed to the origin and the guest supplies the
   assert.equal(alpha.pending, 0);
 });
 
-test("a lost span member fails every outstanding process on it and cancels the run", async t => {
+// What the origin hears of a lost member: an exit for each process it ran, then the loss, then what is left.
+async function tellsOrigin(alpha, ids, member, capacity) {
+  for (const id of ids) assert.deepEqual(await alpha.next(), { t: "exit", id, signal: 9, lost: true });
+  assert.deepEqual(await alpha.next(), { t: "member-lost", provider: member.provider.id });
+  assert.deepEqual(await alpha.next(), { t: "capacity", ...capacity });
+}
+
+test("a lost member ends only its own processes, and the span places nothing more there", async t => {
   const outputs = [];
-  const { members, result } = scripted(t, { alpha: 1, beta: 2, gamma: 1 }, {
+  const diagnostics = [];
+  const { members, result } = scripted(t, { alpha: 1, beta: 4, gamma: 1 }, {
     output: (fd, bytes) => { outputs.push([fd, bytes.toString()]); },
+    diagnostic: (provider, bytes) => { diagnostics.push(`${provider.name}: ${bytes}`); },
   });
   const [alpha, beta, gamma] = members.values();
   beta.admit();
@@ -783,19 +794,99 @@ test("a lost span member fails every outstanding process on it and cancels the r
     await alpha.emit(spawn(id, root.id));
     assert.equal((await beta.next()).id, id);
   }
+  await alpha.emit({ ...spawn(processId("third"), root.id), target: "gamma-linux" });
+  assert.equal((await gamma.next()).id, processId("third"));
   await beta.stderr(Buffer.from("beta runtime diagnostic\n"));
-  beta.finish({ error: "connection reset", outcome: "lost" });
-  const failed = await result;
-  assert.deepEqual(failed.exit, { error: `Span member beta-linux on provider beta (${beta.provider.id}): connection reset` });
+  beta.finish({ error: "connection reset\nVM console tail:", outcome: "lost" });
+  await tellsOrigin(alpha, [processId("first"), processId("second")], beta, { remote: 1, running: 1, routed: 3, members: ["gamma-linux"] });
+
+  // Beta offered the most vCPUs. The next process and a pin to beta show that it takes nothing more.
+  await alpha.emit(spawn(processId("fourth"), root.id));
+  assert.equal((await gamma.next()).id, processId("fourth"));
+  await alpha.emit({ ...spawn(processId("pinned"), root.id), target: "beta-linux" });
+  assert.deepEqual(await alpha.next(), { t: "exit", id: processId("pinned"), signal: 9, lost: true });
+  for (const name of ["third", "fourth"]) {
+    await gamma.exit(processId(name), { status: 0 });
+    assert.equal((await alpha.next()).t, "stats");
+    assert.deepEqual(await alpha.next(), { t: "exit", id: processId(name), status: 0 });
+  }
+  await alpha.exit(root.id, { status: 0 });
+  const report = await result;
+  assert.deepEqual(report.exit, { status: 0 });
+  assert.equal(report.error, undefined);
   assert.deepEqual(outputs, [[2, data.toString()]]);
-  assert.deepEqual(await alpha.next(), { t: "exit", id: processId("first"), signal: 9, lost: true });
-  assert.deepEqual(await alpha.next(), { t: "exit", id: processId("second"), signal: 9, lost: true });
-  assert.equal(gamma.pending, 0);
-  assert.deepEqual(failed.records.map(record => record.id), [processId("first"), processId("second"), root.id]);
-  assert.ok(failed.records.every(record => record.exit.error === failed.exit.error));
-  t.diagnostic("the origin gets a signal exit for each dispatched process; receipts retain connection reset");
-  assert.deepEqual(await alpha.stopped, { error: "cancelled by hub" });
-  assert.deepEqual(await gamma.stopped, { error: "cancelled by hub" });
+  const error = `Span member beta-linux on provider beta (${beta.provider.id}): connection reset\nVM console tail:`;
+  assert.deepEqual(report.records.map(record => [record.id, record.exit]), [[processId("first"), { error }], [processId("second"), { error }],
+    [processId("third"), { status: 0 }], [processId("fourth"), { status: 0 }], [root.id, { status: 0 }]]);
+  assert.deepEqual(report.members.map(member => member.warning), [undefined, error, undefined]);
+  assert.deepEqual([alpha.endCount, beta.endCount, gamma.endCount], [1, 0, 1]);
+  assert.match(diagnostics.at(-1), /^beta: fabric-span: this member was lost\. Processes ended with it: 2\. connection reset\n$/);
+});
+
+test("a span outlives an idle member, two members lost at once and a placement that crossed the loss of the last one", async t => {
+  const { members, span } = scripted(t, { alpha: 1, beta: 1, gamma: 1, delta: 1 }, { session: true });
+  const [alpha, beta, gamma, delta] = members.values();
+  await Promise.all([...members.values()].map(member => member.hello()));
+  await alpha.next();
+  beta.finish({ error: "guest killed" });
+  await tellsOrigin(alpha, [], beta, { remote: 2, running: 0, routed: 0, members: ["gamma-linux", "delta-linux"] });
+
+  const run = span.run(command);
+  const root = await alpha.next();
+  for (const [name, member] of [["one", gamma], ["two", delta]]) {
+    await alpha.emit(spawn(processId(name), root.id));
+    assert.equal((await member.next()).id, processId(name));
+  }
+  gamma.finish({ error: "host gone", outcome: "lost" });
+  delta.finish({ error: "host gone", outcome: "lost" });
+  await tellsOrigin(alpha, [processId("one")], gamma, { remote: 1, running: 1, routed: 2, members: ["delta-linux"] });
+  await tellsOrigin(alpha, [processId("two")], delta, { remote: 0, running: 0, routed: 2, members: [] });
+  await alpha.emit(spawn(processId("crossed"), root.id));
+  assert.deepEqual(await alpha.next(), { t: "exit", id: processId("crossed"), signal: 9, lost: true });
+  await alpha.exit(root.id, { status: 0 });
+  assert.deepEqual((await run).exit, { status: 0 });
+
+  const next = runOnSpan(span, "/bin/true");
+  await alpha.exit((await alpha.next()).id, { status: 0 });
+  assert.equal((await next).exitCode, 0);
+  const report = await span.close();
+  assert.equal(report.error, undefined);
+  assert.deepEqual(report.members.map(member => member.warning?.split("): ")[1]), [undefined, "guest killed", "host gone", "host gone"]);
+});
+
+test("the origin's word that a link failed retires that member alone and ends its guest", async t => {
+  const { members, span } = scripted(t, { alpha: 1, beta: 2, gamma: 1 }, { session: true });
+  const [alpha, beta, gamma] = members.values();
+  await Promise.all([...members.values()].map(member => member.hello()));
+  await alpha.next();
+  const run = span.run(command);
+  const root = await alpha.next();
+  await alpha.emit(spawn(processId("linked"), root.id));
+  await beta.next();
+  await alpha.emit({ t: "member-lost", provider: beta.provider.id, error: "link timed out" });
+  assert.deepEqual(await beta.stopped, { error: "cancelled by hub" });
+  await tellsOrigin(alpha, [processId("linked")], beta, { remote: 1, running: 0, routed: 1, members: ["gamma-linux"] });
+  // Its last frames may still be on the way.
+  await beta.exit(processId("linked"), { status: 0 });
+  await alpha.exit(root.id, { status: 0 });
+  assert.match((await run).records[0].exit.error, /beta-linux.*link timed out/);
+  assert.equal((await span.close()).error, undefined);
+  assert.equal(gamma.endCount, 1);
+});
+
+test("losing the origin ends the span and every process in it", async t => {
+  const { members, result } = scripted(t, { alpha: 1, beta: 1 });
+  const [alpha, beta] = members.values();
+  await Promise.all([alpha.hello(), beta.hello()]);
+  await alpha.next();
+  const root = await alpha.next();
+  await alpha.emit(spawn(processId("placed"), root.id));
+  await beta.next();
+  alpha.finish({ error: "connection reset", outcome: "lost" });
+  const failed = await result;
+  assert.deepEqual(failed.exit, { error: `Span member alpha-linux on provider alpha (${alpha.provider.id}): connection reset` });
+  assert.deepEqual(failed.records.map(record => record.exit), [failed.exit, failed.exit]);
+  assert.deepEqual(await beta.stopped, { error: "cancelled by hub" });
 });
 
 test("a target's explicit could-not-start exit reaches the origin unchanged", async t => {
@@ -848,7 +939,7 @@ test("a span report keeps each member's validated network, root and filesystem r
   ]);
 });
 
-test("a lost or unknown member outcome fails the aggregate span outcome instead of becoming a warning, whatever its text", async t => {
+test("a member lost while the span closes leaves the root status and a warning, and a lost origin fails the span, whatever the text", async t => {
   for (const [endWith, text] of [
     [{ error: `lost · ${guestReceiptMismatch}`, outcome: "lost" }, /Guest receipt does not match the submission/],
     [{ error: "lost · provider went quiet", outcome: "lost" }, /provider went quiet/],
@@ -863,12 +954,24 @@ test("a lost or unknown member outcome fails the aggregate span outcome instead 
     assert.equal((await beta.next()).id, processId("background"));
     beta.endWith = endWith;
     await alpha.exit(root.id, { status: 0 });
-    const failed = await result;
-    assert.match(failed.error, /Span member beta-linux on provider beta /);
-    assert.match(failed.error, text);
-    assert.equal(failed.members[1].warning, undefined);
-    assert.deepEqual(failed.records.find(record => record.id === processId("background")).exit, { error: failed.error });
+    const report = await result;
+    assert.deepEqual(report.exit, { status: 0 });
+    assert.equal(report.error, undefined);
+    const { warning } = report.members[1];
+    assert.match(warning, /Span member beta-linux on provider beta /);
+    assert.match(warning, text);
+    assert.deepEqual(report.records.find(record => record.id === processId("background")).exit, { error: warning });
     assert.equal(beta.endCount, 1);
+
+    const origin = scripted(t, { alpha: 1, beta: 1 });
+    await Promise.all([...origin.members.values()].map(member => member.hello()));
+    const first = origin.members.get("alpha");
+    await first.next();
+    first.endWith = endWith;
+    await first.exit((await first.next()).id, { status: 0 });
+    const failed = await origin.result;
+    assert.match(failed.error, /Span member alpha-linux on provider alpha /);
+    assert.match(failed.error, text);
   }
 });
 
@@ -905,7 +1008,7 @@ test("a member that ends nonzero during drain leaves the root status and records
   t.diagnostic(warning);
 });
 
-test("span fails when a member sends a malformed frame or exits before the root", async t => {
+test("a member that sends a malformed frame or exits before the root is lost alone", async t => {
   for (const [breakMember, expected] of [
     [member => member.raw(Buffer.of(0, 3, 1, 0, 0, 0)), /Invalid span data frame header/],
     [async member => {
@@ -918,12 +1021,14 @@ test("span fails when a member sends a malformed frame or exits before the root"
     const [alpha, beta] = members.values();
     await Promise.all([alpha.hello(), beta.hello()]);
     await alpha.next();
-    await alpha.next();
+    const root = await alpha.next();
     await breakMember(beta);
-    const failed = await result;
-    assert.match(failed.exit.error, /provider beta/);
-    assert.match(failed.exit.error, expected);
-    assert.deepEqual(await alpha.stopped, { error: "cancelled by hub" });
+    await tellsOrigin(alpha, [], beta, { remote: 0, running: 0, routed: 0, members: [] });
+    await alpha.exit(root.id, { status: 0 });
+    const report = await result;
+    assert.deepEqual(report.exit, { status: 0 });
+    assert.match(report.members[1].warning, /provider beta/);
+    assert.match(report.members[1].warning, expected);
   }
 });
 
@@ -1144,7 +1249,7 @@ test("a stdin source stalled in next is returned when its command ends, is abort
   const lost = stalledSource();
   const failing = runOnSpan(span, "/bin/true", [], { stdin: lost });
   await sent(alpha);
-  beta.finish({ error: "connection reset" });
+  alpha.finish({ error: "connection reset" });
   assert.match((await failing).error, /connection reset/);
   await settledTurn();
   assert.equal(lost.returned, true);
@@ -1212,9 +1317,9 @@ test("a span says when every member's guest has ended, whether it closed, failed
 
   const lost = scripted(t, { alpha: 1, beta: 1 }, { session: true });
   await Promise.all([...lost.members.values()].map(member => member.hello()));
-  lost.members.get("beta").finish({ error: "connection reset" });
+  lost.members.get("alpha").finish({ error: "connection reset" });
   await lost.span.ended();
-  assert.deepEqual(await lost.members.get("alpha").stopped, { error: "cancelled by hub" });
+  assert.deepEqual(await lost.members.get("beta").stopped, { error: "cancelled by hub" });
 
   const closed = scripted(t, { alpha: 1 }, { session: true });
   await closed.members.get("alpha").hello();
@@ -1312,6 +1417,33 @@ test("the hub tells the origin what the other members report and sends a spawn t
   await span.ended();
 });
 
+test("a placed job that sleeps still counts, so jobs started together spread over idle members", async t => {
+  const { members, span, result } = scripted(t, { alpha: 1, beta: 6, gamma: 6 });
+  const [alpha, beta, gamma] = members.values();
+  await Promise.all([alpha.hello(), beta.hello(), gamma.hello()]);
+  await alpha.next();
+  const root = await alpha.next();
+  const placed = { beta: [], gamma: [] };
+  for (const [name, member] of [["first", beta], ["second", gamma], ["third", beta], ["fourth", gamma]]) {
+    await alpha.emit(spawn(processId(name), root.id));
+    assert.deepEqual(await member.next(), spawn(processId(name), root.id), `${name} went to the other member`);
+    placed[member === beta ? "beta" : "gamma"].push(name);
+    // The job has started and waits for something, so its guest has no runnable task.
+    await member.emit({ t: "load", running: 0, started: placed[member === beta ? "beta" : "gamma"].length });
+    assert.equal((await alpha.next()).t, "capacity");
+  }
+  for (const [member, names] of [[beta, placed.beta], [gamma, placed.gamma]]) {
+    for (const name of names) {
+      await member.exit(processId(name), { status: 0 });
+      assert.equal((await alpha.next()).t, "stats");
+      assert.equal((await alpha.next()).t, "exit");
+    }
+  }
+  await alpha.exit(root.id, { status: 0 });
+  assert.deepEqual((await result).exit, { status: 0 });
+  await span.ended();
+});
+
 test("a pinned spawn runs on the one other member that advertised its name, whatever the load", async t => {
   const { members, span, result } = scripted(t, { alpha: 1, beta: 8, gamma: 1 });
   const [alpha, beta, gamma] = members.values();
@@ -1385,11 +1517,13 @@ test("a pinned spawn asked for after its command was killed is refused, and one 
   await alpha.emit(pinned("lost", next.id));
   assert.deepEqual(await gamma.next(), pinned("lost", next.id));
   gamma.finish({ error: "connection reset" });
-  const failed = await second;
-  assert.match(failed.exit.error, /gamma-linux.*connection reset/);
-  assert.deepEqual(await alpha.next(), { t: "exit", id: processId("lost"), signal: 9, lost: true });
+  await tellsOrigin(alpha, [processId("lost")], gamma, { remote: 1, running: 0, routed: 2, members: ["beta-linux"] });
   assert.equal(beta.pending, 0, "the lost pin was not sent to the member that remained");
-  await span.ended();
+  await alpha.exit(next.id, { status: 0 });
+  const result = await second;
+  assert.deepEqual(result.exit, { status: 0 });
+  assert.match(result.records[0].exit.error, /gamma-linux.*connection reset/);
+  await span.close();
 });
 
 // Ends every process a test placed, so that the span can close.
@@ -1467,9 +1601,10 @@ test("a member cannot report starting spawns the hub never sent", async t => {
   const [alpha, beta] = members.values();
   await Promise.all([alpha.hello(), beta.hello()]);
   await alpha.next(); // capacity
-  await alpha.next(); // root
+  const root = await alpha.next();
   await beta.emit({ t: "load", running: 0, started: 1 });
-  assert.match((await result).exit.error, /provider beta.*never sent/);
+  await alpha.exit(root.id, { status: 0 });
+  assert.match((await result).members[1].warning, /provider beta.*never sent/);
 });
 
 test("the origin may not report load", async t => {

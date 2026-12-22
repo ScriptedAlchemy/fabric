@@ -35,6 +35,13 @@ test("Span link and terminal documents identify the roster and distinguish lost 
     const frame = { t: "exit", id: process, ...terminal };
     assert.deepEqual(parse(frame), frame);
   }
+  for (const loss of [{ provider: peer }, { provider: peer, error: "link timed out" }]) {
+    const frame = { t: "member-lost", ...loss };
+    assert.deepEqual(parse(frame), frame);
+  }
+  for (const loss of [{}, { provider: "beta" }, { provider: peer, error: "" }, { provider: peer, id: process }]) {
+    assert.throws(() => parse({ t: "member-lost", ...loss }), /Invalid span frame/);
+  }
   for (const terminal of [{ status: 0, neverStarted: true }, { error: "lost", lost: true }, { signal: 15, lost: true }]) {
     assert.throws(() => parse({ t: "exit", id: process, ...terminal }), /Invalid span frame/);
   }

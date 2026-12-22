@@ -205,7 +205,7 @@ The two IDs differ because the third line ran in the other guest.
 - It gives each guest only loopback unless the span requests direct networking. `--network direct`, or `fabric run --distributed --network direct`, asks every member to use direct networking. Every selected provider must opt in with `--allow-guest-network` and advertise it. If one does not, the span refuses before reserving a member, allocating a work disk or booting a guest.
 - Each member uses its provider’s [outbound network path](project-commands.md#choose-a-toolchain-and-network). Direct networking does not forward host loopback or connect guests to one another. Keep a server and its client in one guest with `FABRIC_SPAN=local`.
 - It does not make short tasks faster. Starting a process in another guest can take longer than running it on the origin.
-- Losing a machine fails the command and stops the other guests.
+- It does not replace a lost machine. Processes placed there die by `SIGKILL`, the other guests keep running, and Span places nothing more there. The command decides how to handle the failed process, as it would for any child. `fabric span` names the lost machine on stderr at once and warns again at the end. Losing the origin ends the span. A machine that returns can join the next span.
 
 ## Popcorn Linux and Span
 
