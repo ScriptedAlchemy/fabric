@@ -231,6 +231,8 @@ selected provider on first use and reuse its image by SHA-256.
 this host's. A fleet run or span uses the one platform its ready native providers run, places the guest only on
 providers of that platform, and refuses to choose between several. A fleet run keeps the image's exported
 filesystem in FABRIC_HOME/image-archives by image ID and platform, so a later run of the same image exports nothing.
+A fleet run or span of a public image named by digest, REPOSITORY@sha256:DIGEST, needs no Docker and uploads nothing:
+its providers download the image themselves.
 A --root archive chooses its platform from its programs. An explicit --platform must match.
 --cwd, --env and --user set the command's working directory, environment and user. Repeat --env to set
 several variables. With --root, the user is looked up in the root's /etc/passwd and HOME comes from that entry.

@@ -56,7 +56,7 @@ test("a module's functions run in another process and answer with their values",
   assert.equal(await checks.leave(), "left");
   assert.equal(await checks.imitate(), "real");
   assert.equal(calls[0]!.image, "node:26");
-  assert.equal(calls[0]!.source, import.meta.dirname);
+  assert.equal(calls[0]!.source, false);
   assert.equal(await Promise.resolve(checks), checks);
   assert.deepEqual(await readdir(join(fabricHome(), "staging", "call")), []);
 });
@@ -106,18 +106,57 @@ test("a timeout is not taken for a lost machine", () => {
   assert.equal(ended("fabric: lost · Provider link closed · m."), "machine-lost");
 });
 
+test("an async generator's items arrive while it runs", async () => {
+  const checks = local().connect();
+  const steps = [];
+  for await (const step of checks.build("release")) steps.push(step);
+  assert.deepEqual(steps, [{ step: 0, target: "release" }, { step: 1, target: "release" }, { step: 2, target: "release" }]);
+  const partial: number[] = [];
+  await assert.rejects(async () => { for await (const n of checks.breaks()) partial.push(n); }, { name: "TypeError", message: "after one" });
+  assert.deepEqual(partial, [1]);
+  const cut: number[] = [];
+  await assert.rejects(async () => { for await (const n of checks.stops()) cut.push(n); }, MachineError);
+  assert.deepEqual(cut, [1]);
+});
+
+test("a slow reader holds the generator back, and leaving the loop stops its job", async () => {
+  const { connect, calls } = local();
+  let made = 0;
+  for await (const item of connect({ onStderr: bytes => { made += Buffer.from(bytes).toString().split("\n").length - 1; } }).endless(100_000)) {
+    assert.equal(item.length, 100_000);
+    if (made) { await new Promise(resolve => setTimeout(resolve, 300)); break; }
+  }
+  // What the pipes between them hold, and not what the generator could make in that time.
+  assert(made < 20, `${made} items were made`);
+  assert.equal(calls[0]!.signal!.aborted, true);
+});
+
+test("a call that misses the project's files says how to get them", async () => {
+  const { connect } = local();
+  const without = connect(), given = connect({ source: "." });
+  const hint = /source: "\."/;
+  await assert.rejects(without.read("no-such-file.json"), { code: "ENOENT", message: hint });
+  await assert.rejects(without.command("cat", ["no-such-file"]), { message: hint });
+  const plain = (error: Error) => !hint.test(error.message);
+  await assert.rejects(given.read("no-such-file.json"), plain);
+  await assert.rejects(without.command("no-such-program", []), plain);
+});
+
 test("options can depend on the call, and with() overrides them for one use", async () => {
   const { connect, calls } = local();
   const checks = connect(call => ({ env: { CALL: call.name === "add" ? String(call.args[0]) : call.name }, timeout: "1m" }));
-  await Promise.all([checks.add(1, 2), checks.with({ timeout: "2m", source: false }).add(3, 4)]);
+  await Promise.all([checks.add(1, 2), checks.with({ timeout: "2m", source: "." }).add(3, 4)]);
   assert.deepEqual(calls.map(({ env, timeout, source }) => [env!.CALL, timeout, source]).sort(),
-    [["1", "1m", import.meta.dirname], ["3", "2m", false]]);
+    [["1", "1m", false], ["3", "2m", import.meta.dirname]]);
 });
 
 test("cancelling a call stops its function and rejects with the caller's reason", async () => {
   const stop = new AbortController();
-  const run = local().connect({ signal: stop.signal, onStdout: () => stop.abort(new Error("enough")) }).wait();
+  let pid = 0;
+  const run = local().connect({ signal: stop.signal, onStdout: bytes => { pid = Number(Buffer.from(bytes)); stop.abort(new Error("enough")); } }).wait();
   await assert.rejects(run, (error: Error) => error.name === "AbortError" || error.message === "enough");
+  // Resolves only once the function's process is gone.
+  while (true) { try { process.kill(pid, 0); } catch { break; } await new Promise(resolve => setTimeout(resolve, 20)); }
 });
 
 test("each call has its own copy of the bundle, and a changed copy never runs", async () => {
@@ -147,7 +186,7 @@ test("a reply is found wherever its bytes are split, and only with the call's ow
   const bytes = Buffer.from('a\x1b_fabric:other:{}\x1b\\b\x1b_fabric:n:{"type":"return","value":"é"}\x1b\\c');
   for (const size of [1, 2, 7, bytes.length]) {
     let output = "";
-    const reader = replyReader("n", chunk => { output += Buffer.from(chunk).toString("latin1"); });
+    const reader = replyReader("n", { output: chunk => { output += Buffer.from(chunk).toString("latin1"); } });
     for (let at = 0; at < bytes.length; at += size) await reader.write(bytes.subarray(at, at + size));
     assert.deepEqual(await reader.finish(), { type: "return", value: "é" });
     assert.equal(output, "a\x1b_fabric:other:{}\x1b\\bc");
@@ -163,5 +202,8 @@ export function types(checks: ReturnType<ReturnType<typeof local>["connect"]>) {
   void checks.version;
   // @ts-expect-error The module has no such function.
   void checks.missing;
-  return later;
+  const items: AsyncIterable<{ step: number }> = checks.build("release");
+  // @ts-expect-error A generator is read with for await.
+  void checks.build("release").then;
+  return [later, items];
 }

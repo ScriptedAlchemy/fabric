@@ -1,6 +1,6 @@
 import type { Readable } from "node:stream";
-import { guestRootHeader, parseJobOutcomeJson, parseRootRdmaFrame, readLines, rootRdmaHeader } from "@fabric/contract";
-import type { DataTransfer, GuestRoot, JobId, RootRdmaRequest } from "@fabric/contract";
+import { guestRootHeader, parseGuestImageFetchJson, parseJobOutcomeJson, parseRootRdmaFrame, readLines, rootRdmaHeader } from "@fabric/contract";
+import type { DataTransfer, GuestImageFetch, GuestImageRoot, GuestRoot, JobId, RootRdmaRequest } from "@fabric/contract";
 import { membershipBodyLimit } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import type { LinkInterface } from "@fabric/contract/transports";
@@ -42,6 +42,22 @@ export async function stageGuestRoot(target: ProviderAddress, grant: string, id:
   }
 }
 
+
+/** Have a provider fetch an image by its digest. The submitter sends only its name. */
+export async function stageGuestImage(target: ProviderAddress, grant: string, id: JobId, root: GuestImageRoot, signal: AbortSignal,
+  localLinks?: readonly LinkInterface[]): Promise<{ status: "ready"; fetched?: GuestImageFetch } | Exclude<StageResult, { status: "ready" }>> {
+  const response = await pinnedRequest(target, `/v1/guest-roots/${target.id}/${id}`, { signal, localLinks, method: "POST",
+    headers: { authorization: `Bearer ${grant}`, [guestRootHeader]: JSON.stringify(root) } });
+  try {
+    if (response.statusCode === 204) return { status: "ready" };
+    if (response.statusCode !== 200) return await rootRefusal(response, true);
+    const fetched = parseGuestImageFetchJson((await readMembershipBody(response, membershipBodyLimit)).toString());
+    if (!fetched.ok) throw new Error("Invalid response to image staging");
+    return { status: "ready", fetched: fetched.value };
+  } finally {
+    response.destroy();
+  }
+}
 
 export interface RdmaRootSource {
   request: RootRdmaRequest;

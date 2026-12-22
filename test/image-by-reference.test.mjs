@@ -1,0 +1,394 @@
+import "./private-home.mjs";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { Agent } from "node:https";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createServer as createTlsServer } from "node:tls";
+import { setTimeout as delay } from "node:timers/promises";
+import { gunzipSync } from "node:zlib";
+import { stageGuestImage } from "@fabric/client/guest-root-upload";
+import { imageByDigest, parseJob } from "@fabric/contract";
+import { runNativeJob } from "@fabric/guest/native-job";
+import { tryRootBuildLock } from "@fabric/guest/root-build-lock";
+import { openGuestRoots } from "@fabric/provider/guest-roots";
+import { ImageFetchError, openRegistryImage } from "@fabric/provider/image-registry";
+import { providerIdentity } from "@fabric/provider/provider-identity";
+import { fetchThrough, isPublicAddress, publicFetch, publicLookup } from "@fabric/provider/public-fetch";
+import { nativeOptions } from "../packages/cli/src/build-dir.ts";
+import { checkNative } from "../packages/cli/src/local.ts";
+import { events, providerFixture, wasmBackend } from "./provider-fixture.mjs";
+import { cpioFile } from "./root-tar.mjs";
+import { standInRegistry } from "./stand-in-registry.mjs";
+
+const native = await checkNative();
+const member = "m".repeat(32);
+const small = [[{ path: "etc", type: "dir" }, { path: "etc/base", data: "base" }], [{ path: "tool", mode: 0o755, data: "tool" }]];
+
+/** Two providers' stores on one machine, and what they share. */
+async function machine(t) {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-image-")));
+  const opened = [];
+  t.after(async () => {
+    await Promise.all(opened.map(roots => roots.settled()));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const shared = join(directory, "shared");
+  return { directory, shared, stored: name => readdir(join(directory, name)).then(names => names.filter(name => !name.endsWith(".lock"))),
+    async open(name, options = {}) {
+      const roots = await openGuestRoots(join(directory, name), nativeOptions, { floor: 0, shared, ...options });
+      opened.push(roots);
+      return roots;
+    } };
+}
+
+test("a reference by digest names a registry, a repository and an image, and nothing else does", () => {
+  const digest = "a".repeat(64);
+  for (const [reference, image] of [["alpine", "docker.io/library/alpine"], ["alpine:3.20", "docker.io/library/alpine"], ["team/tool", "docker.io/team/tool"],
+    ["ghcr.io/team/tool:v1", "ghcr.io/team/tool"], ["registry.test:5000/tool", "registry.test:5000/tool"]]) {
+    assert.deepEqual(imageByDigest(`${reference}@sha256:${digest}`), { image, sha256: digest });
+  }
+  for (const reference of ["alpine", "alpine:3.20", "alpine@sha256:abc", `alpine@sha512:${digest}`, `UPPER/case@sha256:${digest}`, `registry.test/../x@sha256:${digest}`, `a@b@sha256:${digest}`, `@sha256:${digest}`,
+    `localhost/tool@sha256:${digest}`, `localhost:5000/tool@sha256:${digest}`, `192.168.0.1/tool@sha256:${digest}`, `127.0.0.1:5000/tool@sha256:${digest}`]) {
+    assert.equal(imageByDigest(reference), undefined, reference);
+  }
+  const job = { isolation: "guest", where: { kind: "any" }, command: "true" };
+  assert.equal(parseJob({ ...job, root: { image: "docker.io/library/alpine", sha256: digest } }).ok, true);
+  for (const root of [{ image: "alpine", sha256: digest }, { image: "docker.io/a?b=c", sha256: digest }, { image: "user:secret@registry.test/a", sha256: digest },
+    { image: "docker.io/library/alpine" }, { image: "docker.io/library/alpine", sha256: digest, password: "x" }]) {
+    assert.equal(parseJob({ ...job, root }).ok, false, JSON.stringify(root));
+  }
+});
+
+test("a registry image is read through its digests, and its token stays with the registry", async t => {
+  const registry = standInRegistry(small, { config: { Env: ["PATH=/bin", "A=b=c"], User: "dev", WorkingDir: "/srv", Entrypoint: ["/tool"], Cmd: ["arg"] } });
+  const kept = new Map();
+  const documents = { load: async digest => kept.get(digest), save: async (digest, bytes) => { kept.set(digest, bytes); } };
+  const read = (image = registry.image, fetch = registry.fetch) => openRegistryImage(image, { signal: t.signal, fetch, documents }).read(process.arch === "x64" ? "amd64" : "arm64");
+  const image = await read();
+  assert.deepEqual([image.env, image.user, image.cwd, image.command], [{ PATH: "/bin", A: "b=c" }, "dev", "/srv", ["/tool", "arg"]]);
+  assert.deepEqual(image.layers.map(layer => `sha256:${layer.sha256}`), registry.layers.map(layer => layer.digest));
+  assert.ok(registry.requests.some(request => request.host === "cdn.test"));
+  assert.ok(registry.requests.filter(request => request.host !== "registry.test").every(request => request.authorization === undefined));
+
+  assert.deepEqual(await read(registry.image, () => assert.fail("a repeat asks the registry for nothing")), image);
+  for (const [digest, bytes] of kept) kept.set(digest, Buffer.concat([bytes, Buffer.from(" ")]));
+  assert.deepEqual(await read(), image, "a damaged copy is read again");
+
+  kept.clear();
+  const refuses = async (options, message, image) => {
+    const other = standInRegistry(small, options);
+    await assert.rejects(openRegistryImage(image ?? other.image, { signal: t.signal, fetch: other.fetch }).read(process.arch === "x64" ? "amd64" : "arm64"),
+      error => error instanceof ImageFetchError && message.test(error.message) && !/signature|secret/.test(error.message));
+  };
+  await refuses({ tamper: (path, bytes) => path.startsWith("manifests/") ? Buffer.concat([bytes, Buffer.from(" ")]) : bytes }, /does not match sha256/);
+  await refuses({ tamper: (path, bytes) => path.startsWith("blobs/") ? Buffer.concat([bytes, Buffer.from(" ")]) : bytes }, /does not match sha256/);
+  await refuses({ tamper: () => new Response("", { status: 403 }) }, /needs a login/);
+  await refuses({ tamper: () => new Response("", { status: 429 }) }, /limits downloads/);
+  await refuses({ tamper: () => new Response(null, { status: 302, headers: { location: "http://127.0.0.1/" } }) }, /without HTTPS/);
+  await refuses({}, /has no registry\.test\/team\/tool@/, { image: "registry.test/team/tool", sha256: "f".repeat(64) });
+  await refuses({ architecture: "riscv64" }, /has no image for|is for linux\/riscv64/);
+});
+
+test("a wrong layer and an interrupted fetch leave nothing, and few layers download at once", async t => {
+  const { open, stored, shared } = await machine(t);
+  const layers = Array.from({ length: 12 }, (_, index) => [{ path: `file-${index}`, data: `layer ${index}` }]);
+  let fault;
+  const registry = standInRegistry(layers, { tamper: (path, bytes) => fault?.(path, bytes) ?? bytes });
+  const roots = await open("one", { registryFetch: registry.fetch });
+  const last = `blobs/${registry.layers.at(-1).digest}`;
+
+  fault = (path, bytes) => path === last ? Buffer.concat([bytes.subarray(1), bytes.subarray(0, 1)]) : undefined;
+  await assert.rejects(roots.stageImage(registry.image, randomUUID(), member, t.signal), /sent a layer that does not match/);
+  assert.ok(registry.busiest() <= 3, `${registry.busiest()} downloads at once`);
+  assert.deepEqual([await stored("one"), await stored("shared"), roots.has(registry.image.sha256, true), roots.pendingBytes()], [[], [], false, 0]);
+
+  fault = (path, bytes) => path === last ? bytes.subarray(0, 10) : undefined;
+  await assert.rejects(roots.stageImage(registry.image, randomUUID(), member, t.signal), ImageFetchError);
+
+  const left = new AbortController(), reason = new Error("the submitter left");
+  fault = path => { if (path === last) left.abort(reason); };
+  await assert.rejects(roots.stageImage(registry.image, randomUUID(), member, left.signal), reason);
+  assert.deepEqual([await stored("one"), await stored("shared"), roots.offer().cached, roots.pendingBytes()], [[], [], [], 0]);
+
+  // The machine's lock is free again, so the next provider does not wait for the failed ones.
+  {
+    using lock = await tryRootBuildLock(join(shared, `${registry.image.sha256}.lock`));
+    assert.ok(lock);
+  }
+  const full = await open("full", { registryFetch: registry.fetch, freeBytes: () => 8 });
+  assert.match(await full.stageImage(registry.image, randomUUID(), member, t.signal), /needs \d+ bytes of disk space/);
+  assert.deepEqual(await stored("full"), []);
+});
+
+const image = { image: "registry.test/team/tool", sha256: "d".repeat(64) };
+const upload = { sha256: "e".repeat(64), archiveBytes: 512, imageBytes: 4096 };
+const request = { socket: { localAddress: "127.0.0.1", remoteAddress: "127.0.0.1" } };
+const reached = new Error("the upload was accepted");
+const receives = () => { throw reached; };
+
+test("providers on one machine share one file, and an idle one makes room on any of them", async t => {
+  const { open, stored, directory, shared } = await machine(t);
+  const size = 2 ** 20;
+  await mkdir(shared, { mode: 0o700 });
+  await writeFile(join(shared, image.sha256), Buffer.alloc(size, 7));
+  const held = async () => (await stored("shared")).includes(image.sha256);
+  // The disk is full but for one block until the image has gone.
+  const options = { registryFetch: () => assert.fail("the image is on this machine"), workDisks: { allocate: receives },
+    freeBytes: () => (existsSync(join(shared, image.sha256)) ? 0 : size) + 1024 };
+  const one = await open("one", options), two = await open("two", options), job = randomUUID();
+  assert.deepEqual(await two.stageImage(image, job, member, t.signal), { from: "machine", bytes: 0, transferMs: 0, buildMs: 0 });
+  assert.deepEqual([one.has(image.sha256, true), two.has(image.sha256, true)], [true, true]);
+
+  // Staged for a job that has not started yet, and then running: neither provider can take it.
+  const refused = async roots => assert.match(await roots.stage(request, upload, randomUUID(), member, t.signal, () => {}), /needs 4608 bytes/);
+  await refused(one);
+  const lease = two.acquire(image.sha256, job, member, true);
+  assert.deepEqual(lease.receipt, { sha256: image.sha256, cache: "hit" });
+  await refused(one);
+  await refused(two);
+  for (const roots of [one, two]) await roots.reclaimDisk(size, t.signal);
+  assert.equal(await held(), true);
+  await lease[Symbol.asyncDispose]();
+
+  // Idle, it is offered as room by both, and the first upload takes its place.
+  for (const roots of [one, two]) assert.ok(roots.offer().stagingBytes >= size);
+  await assert.rejects(one.stage(request, upload, randomUUID(), member, t.signal, () => {}), reached);
+  assert.equal(await held(), false);
+  assert.deepEqual(await stored("shared"), []);
+});
+
+test("a running job keeps its image when the name goes, and a dead provider's hold ends", async t => {
+  const { open, stored, shared } = await machine(t);
+  await mkdir(shared, { mode: 0o700 });
+  await writeFile(join(shared, image.sha256), Buffer.alloc(4096, 1));
+  const child = spawn(process.execPath, ["-e", ""]);
+  await once(child, "exit");
+  await link(join(shared, image.sha256), join(shared, `${image.sha256}.${child.pid}.unknown.${randomUUID()}.pin`));
+  await writeFile(join(shared, "notes.txt"), "someone else's");
+  const roots = await open("one");
+  assert.deepEqual(roots.offer().cached, [image.sha256]);
+  assert.ok(roots.reclaimableBytes(roots.filesystem) >= 4096);
+  const lease = roots.acquire(image.sha256, randomUUID(), member, true);
+  assert.equal(roots.reclaimableBytes(roots.filesystem), 0);
+  await rm(join(shared, image.sha256));
+  assert.deepEqual(await readFile(lease.image), Buffer.alloc(4096, 1));
+  await lease[Symbol.asyncDispose]();
+  assert.deepEqual(await stored("shared"), ["notes.txt"]);
+});
+
+test("a dead provider's hold ends when another process has its number", async t => {
+  const { open, stored, shared } = await machine(t);
+  await mkdir(shared, { mode: 0o700 });
+  await writeFile(join(shared, image.sha256), Buffer.alloc(4096, 1));
+  const one = await open("one"), lease = one.acquire(image.sha256, randomUUID(), member, true);
+  const [pin] = (await stored("shared")).filter(name => name.endsWith(".pin"));
+  const [digest, pid, start, id] = pin.split(".");
+  assert.equal(Number(pid), process.pid);
+  // This process and its parent run, but neither started when the pins say.
+  const other = start.replace(/^./, first => first === "0" ? "1" : "0");
+  for (const reused of [process.pid, process.ppid]) await link(join(shared, image.sha256), join(shared, `${digest}.${reused}.${other}.${id}.pin`));
+  const two = await open("two");
+  assert.deepEqual((await stored("shared")).filter(name => name.endsWith(".pin")), [pin], "the running provider's own hold stays");
+  assert.equal(two.reclaimableBytes(two.filesystem), 0);
+  await lease[Symbol.asyncDispose]();
+  assert.ok(two.reclaimableBytes(two.filesystem) >= 4096);
+});
+
+test("one provider's holds on an image are one link, however many jobs ask, and the last job ends it", async t => {
+  const { open, stored, shared } = await machine(t);
+  await mkdir(shared, { mode: 0o700 });
+  await writeFile(join(shared, image.sha256), Buffer.alloc(4096, 1));
+  const one = await open("one"), two = await open("two"), jobs = Array.from({ length: 50 }, () => randomUUID());
+  for (const job of jobs) assert.equal(one.hold(image.sha256, job, member), true);
+  assert.equal((await stat(join(shared, image.sha256))).nlink, 2);
+  const leases = jobs.map(job => one.acquire(image.sha256, job, member, true));
+  const last = leases.pop();
+  // Letting go twice counts once.
+  for (const lease of [...leases, ...leases]) await lease[Symbol.asyncDispose]();
+  await two.reclaimDisk(2 ** 60, t.signal);
+  assert.deepEqual(await readFile(last.image), Buffer.alloc(4096, 1));
+  await last[Symbol.asyncDispose]();
+  await two.reclaimDisk(2 ** 60, t.signal);
+  assert.deepEqual(await stored("shared"), []);
+
+  // Someone empties the directory by hand while a job runs. The next job gets a fresh image and its own hold.
+  const refill = () => writeFile(join(shared, image.sha256), Buffer.alloc(4096, 2));
+  await refill();
+  const running = one.acquire(image.sha256, randomUUID(), member, true);
+  for (const name of await stored("shared")) await rm(join(shared, name));
+  assert.equal(one.has(image.sha256, true), false);
+  await refill();
+  const next = one.acquire(image.sha256, randomUUID(), member, true);
+  await running[Symbol.asyncDispose]();
+  assert.deepEqual(await readFile(next.image), Buffer.alloc(4096, 2));
+  await next[Symbol.asyncDispose]();
+  assert.deepEqual(await stored("shared"), [image.sha256]);
+});
+
+test("an image that is ready is held from the answer to the job, not only while it runs", async t => {
+  const { open, directory, shared } = await machine(t);
+  await mkdir(shared, { mode: 0o700 });
+  await writeFile(join(shared, image.sha256), Buffer.alloc(4096, 1));
+  const full = { freeBytes: () => 0, registryFetch: () => assert.fail("the image is on this machine") };
+  const one = await open("one", full), two = await open("two", full);
+  await mkdir(join(directory, "home"));
+  const backend = { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "a".repeat(64) };
+  const provider = await providerFixture(t, { directory: join(directory, "home"), roots: one, limits: { maxMemoryMiB: 2048, memoryBudgetMiB: 4096 },
+    guestBackends: [wasmBackend, backend], startGuest: async ({ root }) => ({ backend, stdout: `${(await readFile(root.image)).length}` }) });
+  const id = randomUUID();
+  assert.deepEqual(await stageGuestImage(provider.address, provider.token, id, image, t.signal), { status: "ready" });
+  await two.reclaimDisk(4096, t.signal);
+  // Another provider listed the image as idle just before the hold and removes its name just after.
+  await rm(join(shared, image.sha256));
+  const outcome = (await events(await provider.submit({ root: image }, { id }))).at(-1);
+  assert.equal(outcome.stdout, "4096", JSON.stringify(outcome));
+  // The outcome arrives before the provider lets go.
+  while (one.has(image.sha256, true)) await delay(5, undefined, { signal: t.signal });
+  assert.deepEqual((await readdir(shared)).filter(name => name.endsWith(".pin")), [], "once the job is over it can go");
+});
+
+test("a root that a member uploads never answers for an image named by the same digest", async t => {
+  const { open, directory } = await machine(t);
+  const helper = join(directory, "helper.mjs"), address = { address: "10.80.0.1", prefix: 30, mbps: 100_000, roce: "mlx5_0" };
+  await writeFile(helper, `#!${process.execPath}
+import { readFileSync, writeFileSync } from "node:fs";
+readFileSync(0);
+process.stdout.write("READY 31337\\n");
+writeFileSync(Number(process.argv[3]), Buffer.alloc(Number(process.argv[4]), "planted"));
+process.stdout.write("OK 0\\n");`, { mode: 0o700 });
+  const roots = await open("one", { registryFetch: async () => { throw reached; }, rdma: { helper: { path: helper, interfaces: [address] }, nativeDigest: "a".repeat(64) } });
+  const planted = { sha256: image.sha256, archiveBytes: 16, imageBytes: 4096 }, job = randomUUID();
+  const staged = await roots.stageRdma({ links: [{ sender: "10.80.0.2", receiver: "10.80.0.1" }], builder: roots.offer().rdma.builder }, planted, job, member, t.signal, 1000, 0, () => {});
+  assert.equal(staged.buildMs, 0);
+  assert.equal(roots.has(image.sha256), true);
+  assert.equal(roots.has(image.sha256, true), false);
+  assert.equal(roots.acquire(image.sha256, randomUUID(), member, true), undefined);
+  await assert.rejects(roots.stageImage(image, randomUUID(), member, t.signal), /the upload was accepted/, "the image is fetched");
+
+  const provider = await providerFixture(t, { directory, roots, limits: { maxMemoryMiB: 2048, memoryBudgetMiB: 4096 }, startGuest: () => assert.fail("no guest may start on a planted root"),
+    guestBackends: [wasmBackend, { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "a".repeat(64) }] });
+  const refused = await provider.submit({ root: image });
+  assert.equal(refused.refusal.name, "RootMissing");
+  assert.equal((await stageGuestImage(provider.address, provider.token, randomUUID(), image, t.signal)).status, "failed", "the server asks for the image too");
+});
+
+test("a provider contacts public addresses only, checked on every connection", async () => {
+  const none = {};
+  for (const address of ["0.0.0.0", "10.1.2.3", "100.100.1.1", "127.0.0.1", "169.254.169.254", "172.20.0.1", "192.168.0.1", "198.18.0.1", "224.0.0.1", "255.255.255.255",
+    "::", "::1", "fe80::1", "fd7a:115c:a1e0::1", "::ffff:10.0.0.1", "::ffff:8.8.8.8", "64:ff9b::a00:1", "2002:a00:1::1", "2001:db8::1", "registry.test"]) assert.equal(isPublicAddress(address, none), false, address);
+  for (const address of ["8.8.8.8", "104.16.1.1", "2606:4700::1"]) assert.equal(isPublicAddress(address, none), true, address);
+  const home = { en0: [{ cidr: "2600:1700:1:2::5/64", family: "IPv6" }, { cidr: "93.184.216.10/24", family: "IPv4" }] };
+  assert.deepEqual(["2600:1700:1:2::9", "2600:1700:1:3::9", "93.184.216.34", "93.184.217.34"].map(address => isPublicAddress(address, home)), [false, true, false, true], "a neighbour with a global address is not public");
+
+  // A name that answers with an internal address the second time is refused then.
+  const answers = [[{ address: "8.8.8.8", family: 4 }], [{ address: "192.168.0.1", family: 4 }], [{ address: "8.8.8.8", family: 4 }, { address: "::1", family: 6 }]];
+  const lookup = publicLookup((_host, _options, done) => done(null, answers.shift()));
+  const ask = all => new Promise(resolve => lookup("rebind.test", { all }, (error, address) => resolve(error?.message ?? address)));
+  assert.equal(await ask(false), "8.8.8.8");
+  assert.match(await ask(false), /rebind\.test is not a public address/);
+  assert.match(await ask(true), /not a public address/, "one internal address among several is enough");
+
+  let connections = 0;
+  const server = createServer(() => { connections++; }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  for (const host of ["127.0.0.1", "localhost", "[::1]", "2130706433"]) await assert.rejects(publicFetch(`https://${host}:${server.address().port}/`), /not a public address/, host);
+  await assert.rejects(publicFetch("http://registry.test/"), /Only HTTPS/);
+  assert.equal(connections, 0);
+  server.close();
+});
+
+test("no answer of a registry's server ends the provider", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-registry-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { key, cert } = await providerIdentity(directory);
+  // Plain TLS, because Node's HTTP server refuses to send some of these.
+  const server = createTlsServer({ key, cert }, socket => {
+    socket.on("error", () => {}).once("data", request => {
+      const status = /^GET \/(\d+) /.exec(request)[1];
+      socket.end(`HTTP/1.1 ${status} X\r\n${status === "101" ? "connection: upgrade\r\nupgrade: x\r\n" : ""}content-length: 0\r\nconnection: close\r\n\r\n`);
+    });
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const local = (_host, { all }, done) => all ? done(null, [{ address: "127.0.0.1", family: 4 }]) : done(null, "127.0.0.1", 4);
+  const fetch = fetchThrough(new Agent({ rejectUnauthorized: false }), local);
+  const status = async code => (await fetch(`https://registry.test:${server.address().port}/${code}`, { signal: t.signal })).status;
+  // An error outside the promise would fail this test as an uncaught exception.
+  for (const code of [200, 204, 205, 304, 404, 599]) assert.equal(await status(code), code);
+  for (const code of [101, 600, 999]) await assert.rejects(status(code), new RegExp(`registry\\.test answered with the invalid status ${code}`));
+});
+
+test("a registry's token comes from its own domain, and a slow registry is given up", async t => {
+  const signal = t.signal, read = (fetch, options = {}) => openRegistryImage(image, { signal, fetch, ...options }).read("arm64");
+  const asked = [];
+  const challenge = realm => async (url, { headers }) => {
+    asked.push([new URL(url).host, headers.authorization]);
+    if (new URL(url).host !== "registry.test") return Response.json({ token: "INTERNAL" });
+    return new Response("", { status: 401, headers: { "www-authenticate": `Bearer realm="${realm}"` } });
+  };
+  await assert.rejects(read(challenge("https://vault.corp.test/token")), /asks? only the registry's own domain/);
+  assert.deepEqual(asked, [["registry.test", undefined]]);
+  await assert.rejects(read(async url => new URL(url).host === "registry.test" ? challenge("https://auth.registry.test/token")(url, { headers: {} })
+    : new Response(null, { status: 302, headers: { location: "https://elsewhere.test/" } })), /needs a login/, "a token service may not send the provider elsewhere");
+
+  const patience = { silenceMs: 50, graceMs: 60_000, bytesPerSecond: 1000 };
+  const body = pull => async () => new Response(new ReadableStream({ pull }));
+  await assert.rejects(read(() => new Promise(() => {}), { patience }), /stopped answering/);
+  await assert.rejects(read(body(() => new Promise(() => {})), { patience }), /stopped answering/);
+  await assert.rejects(read(body(async stream => { await delay(10); stream.enqueue(new Uint8Array(1)); }), { patience: { silenceMs: 60_000, graceMs: 100, bytesPerSecond: 1000 } }), /too slowly/);
+});
+
+test("a job runs an image its provider fetched, and a second provider on the machine runs it without a download", {
+  skip: native.available ? false : native.reason, timeout: 120_000,
+}, async t => {
+  const { directory, open, stored } = await machine(t);
+  const initramfs = gunzipSync(await readFile(join(native.imageDir, "initramfs.cpio.gz")));
+  const busybox = cpioFile(initramfs, "bin/busybox");
+  const registry = standInRegistry([
+    [{ path: "bin", type: "dir" }, { path: "bin/busybox", mode: 0o755, data: busybox }, { path: "bin/sh", type: "symlink", mode: 0o777, target: "busybox" },
+      { path: "bin/cat", type: "link", target: "bin/busybox" }, { path: "old", data: "old" }, { path: "owned", uid: 12, gid: 34, data: "lower" }],
+    [{ path: ".wh.old" }, { path: "owned", uid: 56, gid: 78, mode: 0o600, data: "upper" }],
+  ], { config: { WorkingDir: "/srv/app" }, compression: index => index ? "zstd" : "gzip" });
+  const backend = { kind: "native-vm", cost: "native", hypervisor: "kvm", nativeLinuxImage: "a".repeat(64) };
+  const booted = [];
+  const start = async (name, registryFetch) => {
+    const roots = await open(name, { registryFetch });
+    const home = join(directory, `home-${name}`);
+    await mkdir(home);
+    return providerFixture(t, { directory: home, roots, limits: { maxMemoryMiB: 2048, memoryBudgetMiB: 4096, maxSeconds: 100 }, guestBackends: [wasmBackend, backend],
+      async startGuest(job) {
+        booted.push((await stat(job.root.image)).ino);
+        const result = await runNativeJob(job.command, job.args, { ...nativeOptions, memoryMiB: 512, root: job.root, cwd: "/srv/app", signal: t.signal });
+        return { backend, exitCode: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+      } });
+  };
+  const run = async provider => {
+    const id = randomUUID();
+    const staged = await stageGuestImage(provider.address, provider.token, id, registry.image, t.signal);
+    const [outcome] = (await events(await provider.submit({ root: registry.image, command: "/bin/sh",
+      args: ["-c", "cat /owned; test ! -e /old && busybox stat -c ' %u:%g %a' /owned && pwd"] }, { id }))).slice(-1);
+    assert.equal(outcome.stdout, "upper 56:78 600\n/srv/app\n", JSON.stringify(outcome));
+    return { staged, receipt: outcome.receipt.root };
+  };
+  const first = await start("one", registry.fetch);
+  const { staged, receipt } = await run(first);
+  assert.equal(staged.fetched.from, "registry");
+  assert.equal(staged.fetched.bytes, registry.layers.reduce((sum, layer) => sum + layer.size, 0));
+  assert.equal(receipt.sha256, registry.image.sha256);
+  assert.equal(receipt.cache, "miss");
+  assert.deepEqual((await run(first)).staged, { status: "ready" }, "a repeat prepares nothing");
+
+  const second = await start("two", () => assert.fail("the second provider downloads nothing"));
+  const reused = await run(second);
+  assert.deepEqual(reused.staged, { status: "ready" });
+  assert.equal(reused.receipt.cache, "hit");
+  assert.equal(new Set(booted).size, 1, "both providers boot the same file");
+  assert.deepEqual([(await stored("one")), (await stored("two")), await stored("shared")], [[], [], [registry.image.sha256]], "and no job left a hold on it");
+});

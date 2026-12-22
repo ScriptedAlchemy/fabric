@@ -5,7 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import type { FleetAdmission, FleetFit } from "@fabric/client/provider-pool";
 import { privateDirectory } from "@fabric/provider/provider-identity";
-import { isSqliteBusy, ownerGone, processStart } from "./jobs.ts";
+import { processStart } from "@fabric/guest/process-start";
+import { isSqliteBusy, ownerGone } from "./jobs.ts";
 
 const waitingLeaseMs = 5_000;
 
