@@ -45,6 +45,8 @@ if [ "$target" = kernel-part ]; then
   exit
 fi
 [[ "$*" == *"--build-context kernel=$NATIVE_VM_KERNEL_DIR "* ]]
+modules="$(sed -E 's/.*--build-context modules=([^ ]+) .*/\\1/' <<< "$*")"
+[ -d "$modules" ] && [[ -z "\${NATIVE_VM_GO_MODULES:-}" || "$modules" = "$NATIVE_VM_GO_MODULES" ]]
 if [ "$target" = kernel-check ]; then
   grep -q current "$NATIVE_VM_KERNEL_DIR/kernel.json" && : > "$destination/refused" || echo "refused: a renamed patch" > "$destination/refused"
   exit
@@ -52,10 +54,10 @@ fi
 printf '{\\n  "kernel": "Image",\\n  "architecture": "arm64"\\n}\\n' > "$destination/manifest.json"
 touch "$destination/Image" "$destination/initramfs.cpio.gz"
 `, { mode: 0o700 });
-  const build = async () => {
+  const build = async (extra = {}) => {
     await writeFile(log, "");
     const { stderr } = await execute("scripts/build-native-vm-image.sh", ["arm64-64k"], {
-      env: { ...process.env, PATH: `${scratch}:${process.env.PATH}`, NATIVE_VM_IMAGE_DIR: output, NATIVE_VM_KERNEL_DIR: part },
+      env: { ...process.env, PATH: `${scratch}:${process.env.PATH}`, NATIVE_VM_IMAGE_DIR: output, NATIVE_VM_KERNEL_DIR: part, ...extra },
     });
     return { stderr, targets: (await readFile(log, "utf8")).trim().split("\n") };
   };
@@ -65,7 +67,7 @@ touch "$destination/Image" "$destination/initramfs.cpio.gz"
   const rebuilt = await build();
   assert.deepEqual(rebuilt.targets, ["kernel-check", "kernel-part", "image"]);
   assert.match(rebuilt.stderr, /refused: a renamed patch/);
-  assert.deepEqual((await build()).targets, ["kernel-check", "image"]);
+  assert.deepEqual((await build({ NATIVE_VM_GO_MODULES: scratch })).targets, ["kernel-check", "image"]);
   assert.equal(JSON.parse(await readFile(join(output, "manifest.json"), "utf8")).architecture, "arm64");
 });
 

@@ -83,7 +83,8 @@ jobs:
 
   kernel:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}
-    runs-on: fabric-live-arm64
+    # It only restores files, and both smoke jobs wait for it. ARM64 has the longer queue.
+    runs-on: fabric-live-x64
     timeout-minutes: 35
     outputs:
       wasm: ${{ steps.upload.outcome }}
@@ -206,8 +207,7 @@ jobs:
       matrix:
         include:
           - variant: arm64
-            runner: fabric-live-arm64
-          - variant: arm64-64k
+            also: arm64-64k
             runner: fabric-live-arm64
           - variant: x86_64
             runner: fabric-live-x64
@@ -220,6 +220,10 @@ jobs:
       - uses: ./.github/actions/pr-image
         with:
           variant: ${{ matrix.variant }}
+      - if: matrix.also
+        uses: ./.github/actions/pr-image
+        with:
+          variant: ${{ matrix.also }}
       # A pull request keeps its images in the cache.
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -259,7 +263,15 @@ jobs:
           merge-multiple: true
       - run: npm run test:preview
       - run: node scripts/pack.mjs preview --preview
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # The installer action needs envsubst, which the runner image does not have.
+      - name: Fetch cosign v3.1.5
+        run: |
+          mkdir -p "$RUNNER_TEMP/cosign"
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output "$RUNNER_TEMP/cosign/cosign" \
+            https://github.com/sigstore/cosign/releases/download/v3.1.5/cosign-linux-amd64
+          echo "912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6  $RUNNER_TEMP/cosign/cosign" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/cosign/cosign"
+          echo "$RUNNER_TEMP/cosign" >> "$GITHUB_PATH"
       - name: Sign preview checksums with GitHub Actions OIDC
         working-directory: preview
         run: |

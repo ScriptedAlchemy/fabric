@@ -17,8 +17,8 @@ The [workflow](../../.github/workflows/unkernel.yml) sends every job to a Fabric
 | Fleet tests, including Span and Bazel | `fabric-live-arm64` |
 | ARM64 smoke | `fabric-live-arm64` |
 | Linux helpers | `fabric-live-arm64` |
-| Wasm kernel, and the `arm64` and `arm64-64k` guest images | `fabric-live-arm64` |
-| `x86_64` guest image | `fabric-live-x64` |
+| The `arm64` and `arm64-64k` guest images, in one job | `fabric-live-arm64` |
+| Wasm kernel, and the `x86_64` guest image | `fabric-live-x64` |
 | Signed preview on `main` | `fabric-live-x64` |
 | macOS helper | `fabric-macos-arm64`, or `fabric-macos-arm64-main` for `main` |
 
@@ -84,7 +84,7 @@ The dispatcher publishes whether it takes jobs to `FABRIC_LIVE_SPAN` in the `fab
 
 ## How the live Spans run
 
-- **No slots.** The dispatcher takes as many jobs as can start now and leaves the rest with GitHub. It writes down each job GitHub offers, so one that arrives while no Span is open is taken later. It starts a runner while a member has room for one: 8 idle CPUs, as many as one job may use, and 8 GiB available beyond a 4 GiB reserve. The member's own kernel and its machine's provider both measure this, and the lower reading counts, so other guests on the machine take room too. A CPU that waits for the disk is not idle, and a member whose CPUs spend more than an eighth of their time so takes no new runner. Neither does a machine that is paused or under pressure. A new runner counts in full for its first three minutes, because its tests start late. It runs on the member with the most room.
+- **No slots.** The dispatcher takes as many jobs as can start now and leaves the rest with GitHub. It writes down each job GitHub offers, so one that arrives while no Span is open is taken later. GitHub picks which waiting job a runner gets. The dispatcher learns it once the job has started, and logs it. A short one (`image`, `kernel`, `linux-helpers`) then gives its claim on eight cores back. It starts a runner while a member has room for one: 8 idle CPUs, as many as one job may use, that no running job has a claim to, and 8 GiB available beyond a 4 GiB reserve. The member's own kernel and its machine's provider both measure this, and the lower reading counts, so other guests on the machine take room too. A CPU that waits for the disk is not idle, and a member whose CPUs spend more than an eighth of their time so takes no new runner. Neither does a machine that is paused or under pressure. A new runner counts in full for its first three minutes, because its tests start late. It runs on the member with the most room.
 - **Origin.** The origin is a guest with 2 vCPUs and 2 GiB that runs no jobs. It needs a provider of its own, so enroll a second one on a machine of that architecture.
 - **Losses.** When the origin is lost, the dispatcher opens another Span at once and then waits longer after each failure, up to 10 minutes. A lost runner's job is never run again. Until GitHub confirms that it let go of the runner, the job counts as running. Its registration is removed as soon as GitHub ends the job.
 - **Failed starts.** A member whose runner ends within 30 seconds without success gets no other for a minute, then one at a time after pauses that double up to 15 minutes. The same holds for every member while GitHub refuses registrations.
@@ -99,6 +99,20 @@ The dispatcher publishes whether it takes jobs to `FABRIC_LIVE_SPAN` in the `fab
 The signal is up while every configured Span can start jobs. It goes down when a Span is gone, when no member has had room for 5 minutes, or when queued jobs have seen no start for 5 minutes. A start brings it back. A GitHub failure shorter than 2 minutes does not change it.
 
 Jobs that wait start when their Span works again. If a pool has been unable to start jobs for 45 minutes, the dispatcher cancels the runs with a job queued for it that long, so they fail in sight. Start those runs again once the Span works. If the dispatcher itself is stopped, cancel them yourself. GitHub ends queued jobs after a day.
+
+## Install the runner's tools without a runner image
+
+[`setup.sh`](../../scripts/fleet-ci/setup.sh) installs the runner image's tools on a public Node.js image. It is the start of replacing the runner image. No runner uses it yet.
+
+The script names its base image. It pins that image, a Debian snapshot, Go, the Actions runner and the `unkernel` guest images by digest. It reads no other file. After a new base image, set `snapshot` and its three index digests to the snapshot that image was built from. The script stops with that snapshot's name if they differ. npm packages, Go modules and Chromium follow the lockfiles, so jobs download them.
+
+After a change, run the check for both architectures. It needs a host with KVM, Docker, and Go or Docker to build the launcher:
+
+```sh
+FABRIC_WORK_DISK_MIB=24576 node scripts/fleet-ci/setup-check.mjs arm64
+```
+
+It installs the tools in a guest with [`fabric-job`](../../native/span/README.md) and then runs the steps of the Linux CI jobs on the committed tree, as the user `runner`. Each step prints a line that starts with `STEP`, with its exit status, its time and the bytes the job received. The check fails if any step does. Use `amd64` on an x64 host. Options after the architecture go to `fabric run`.
 
 ## Build the macOS helper on a trusted Mac
 

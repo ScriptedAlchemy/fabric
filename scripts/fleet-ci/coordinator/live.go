@@ -21,8 +21,8 @@ import (
 
 const (
 	liveTick = 5 * time.Second
-	// A member takes another runner while its kernel measures as much idle as one runner may use. A new runner counts
-	// in full until its tests have had time to start.
+	// A member takes another runner while its kernel measures as much idle as one runner may use, and while no running
+	// one has a claim to those cores. A new runner's memory counts in full until its tests have had time to start.
 	runnerCPUs       = 8
 	runnerMemoryMiB  = 8192
 	reserveMemoryMiB = 4096
@@ -128,6 +128,15 @@ type offer struct {
 	At time.Time
 }
 
+// shortJobs run for seconds, mostly from a cache. No timing depends on their share of a member.
+var shortJobs = []string{"image", "kernel", "linux-helpers"}
+
+// isShort takes a job's name as GitHub shows it, such as "image (arm64, fabric-live-arm64)".
+func isShort(name string) bool {
+	job, _, _ := strings.Cut(name, " (")
+	return slices.Contains(shortJobs, job)
+}
+
 // failure holds back a member whose runners do not start, or every start while GitHub registers none.
 type failure struct {
 	count int
@@ -156,6 +165,7 @@ type dispatcher struct {
 	kept       map[string]time.Time // When to ask again about ended runners that GitHub would not remove.
 	failing    map[string]failure
 	proven     map[string]bool // Runners that have started, so their end says nothing about the launcher.
+	short      map[string]bool // Runners that GitHub gave a short job.
 	starting   int             // Runners sent to a Span that have not proven to run yet.
 	readAt     time.Time       // When GitHub's counts were read, or zero once a runner has ended since.
 	waiting    int
@@ -316,6 +326,7 @@ func (d *dispatcher) settle(ctx context.Context, held []heldSpan) (covered int, 
 		}
 		delete(d.kept, r.Name)
 		delete(d.proven, r.Name)
+		delete(d.short, r.Name)
 		if err := os.Remove(d.path(r.Name)); err != nil {
 			return 0, errors.New("clear private runner state")
 		}
@@ -425,13 +436,21 @@ func (d *dispatcher) room(s heldSpan, held []heldSpan) map[string]int {
 			memory = min(memory, *host.HostAvailableMiB-reserveMemoryMiB)
 		}
 		unproven := false
+		unclaimed := float64(load.CPUs)
 		for id, job := range s.status.Jobs {
-			if job.Member == name && !job.Done && d.now().Sub(job.Started) < settleTime {
+			// Which job a runner gets is known only once it has started. What a short one uses shows in the measured load.
+			if job.Member != name || job.Done || d.short[id] {
+				continue
+			}
+			unclaimed -= runnerCPUs
+			if d.now().Sub(job.Started) < settleTime {
 				cpus -= runnerCPUs
 				memory -= runnerMemoryMiB
 				unproven = unproven || !d.proven[id]
 			}
 		}
+		// A job that waits for a download looks idle, and its tests want its cores back later.
+		cpus = min(cpus, unclaimed)
 		n := min(int(cpus/runnerCPUs), memory/runnerMemoryMiB)
 		if d.failing[name].count > 0 {
 			// One runner at a time shows whether the member works again.
@@ -492,15 +511,20 @@ func (d *dispatcher) remember(msg *scaleset.RunnerScaleSetMessage) error {
 	}
 	for _, job := range msg.JobStartedMessages {
 		gone[job.RunnerRequestID] = true
+		log.Printf("runner %s runs %s", job.RunnerName, job.JobDisplayName)
+		if isShort(job.JobDisplayName) {
+			d.short[job.RunnerName] = true
+		}
 	}
 	for _, job := range msg.JobCompletedMessages {
 		gone[job.RunnerRequestID] = true
 	}
 	offers := slices.DeleteFunc(slices.Clone(d.offers), func(o offer) bool { return gone[o.ID] })
-	for _, id := range availableJobs(msg) {
-		if !slices.ContainsFunc(offers, func(o offer) bool { return o.ID == id }) {
-			offers = append(offers, offer{id, d.now()})
+	for _, job := range msg.JobAvailableMessages {
+		if job == nil || job.RunnerRequestID <= 0 || slices.ContainsFunc(offers, func(o offer) bool { return o.ID == job.RunnerRequestID }) {
+			continue
 		}
+		offers = append(offers, offer{job.RunnerRequestID, d.now()})
 	}
 	return d.saveOffers(offers)
 }
@@ -664,7 +688,7 @@ func signalAt(pools []*dispatcher, now time.Time, stopping bool) liveSignal {
 
 func newDispatcher(p pool, c spanConfig, dir string, wake func()) *dispatcher {
 	return &dispatcher{pool: p, next: newGeneration(c, p.platform, runnerCommand), dir: dir, spans: spanDir(dir), now: time.Now, wake: wake,
-		kept: map[string]time.Time{}, failing: map[string]failure{}, proven: map[string]bool{}}
+		kept: map[string]time.Time{}, failing: map[string]failure{}, proven: map[string]bool{}, short: map[string]bool{}}
 }
 
 func live(ctx context.Context, configPath, dir string) error {

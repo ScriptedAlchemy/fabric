@@ -98,6 +98,9 @@ function paxRecords(data: Buffer) {
   return records;
 }
 
+/** The header fields of a tar, for code that reads one for another purpose. */
+export { checksumMatches as tarChecksumMatches, number as tarNumber, paxRecords, text as tarText };
+
 /**
  * One pass over an uncompressed tar: its SHA-256, its entry count, and the owner of every symbolic
  * link. BusyBox tar, which unpacks the archive, creates each link as root and never changes it.
