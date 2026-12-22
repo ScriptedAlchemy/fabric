@@ -47,9 +47,16 @@ func offHost(ip net.IP, addrs []net.Addr) bool {
 	return true
 }
 
-func dialHost(ctx context.Context, network string, destination netip.AddrPort, dial dialFunc) (net.Conn, error) {
+func dialHost(ctx context.Context, network string, destination netip.AddrPort, dial dialFunc, admit admitFunc) (net.Conn, error) {
 	if !allowedDestination(destination) {
 		return nil, errors.New("guest destination is not an off-host IPv4 address")
+	}
+	if admit != nil && !localPeer(destination.Addr()) {
+		settled, err := admit(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer settled()
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -62,8 +69,8 @@ func relayTCP(ctx context.Context, guest, host net.Conn, abort func()) {
 
 const udpIdle = 60 * time.Second
 
-func relayUDP(ctx context.Context, guest net.Conn, destination netip.AddrPort, dial dialFunc) {
-	host, err := dialHost(ctx, "udp", destination, dial)
+func relayUDP(ctx context.Context, guest net.Conn, destination netip.AddrPort, dial dialFunc, admit admitFunc) {
+	host, err := dialHost(ctx, "udp", destination, dial, admit)
 	if err != nil {
 		guest.Close()
 		return

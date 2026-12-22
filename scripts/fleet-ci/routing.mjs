@@ -4,18 +4,18 @@ import poolLimits from "./coordinator/slots.json" with { type: "json" };
 const armLabel = "fabric-jit-arm64";
 const x64Label = "fabric-jit-x64";
 
-/** The counts per pool in a fresh, well-formed snapshot from the coordinator, or none. */
+/**
+ * The counts per pool in a fresh, well-formed snapshot from the coordinator, or none. A run on an older main can know
+ * lower limits than the coordinator, so a higher count is lowered to the limit here.
+ */
 function counts(snapshot, now) {
   let capacity;
   try { capacity = JSON.parse(snapshot); } catch {}
   const { at, free } = capacity ?? {};
   const fresh = Number.isSafeInteger(at) && at >= 0 && at <= now && now - at < 180_000;
   const valid = fresh && Object.keys(capacity).length === 2 && free && Object.keys(free).length === 2
-    && Object.entries(poolLimits).every(([label, limit]) => {
-      const count = free[label];
-      return Number.isSafeInteger(count) && count >= 0 && count <= limit;
-    });
-  return valid ? { ...free } : {};
+    && Object.keys(poolLimits).every(label => Number.isSafeInteger(free[label]) && free[label] >= 0);
+  return valid ? Object.fromEntries(Object.entries(poolLimits).map(([label, limit]) => [label, Math.min(free[label], limit)])) : {};
 }
 
 // The most jobs one run sends to one pool before its kernel job routes the smoke tests.
