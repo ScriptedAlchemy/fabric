@@ -8,9 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { mainModule } from "../src/build-dir.ts";
-import { padding, tarEntry, zeros } from "../src/group-root.ts";
 import { readLocalRoot, rootArchiveArchitecture } from "../src/root-architecture.ts";
 import { hostArchitecture } from "../src/run.ts";
+import { padding, tarEntry, zeros } from "../src/tar.ts";
 
 const owner = { uid: 0, gid: 0 };
 

@@ -98,7 +98,7 @@ test("parseProviderCapabilities accepts schema 1", () => {
   assert.equal(result.ok, true);
   if (result.ok) {
     assert.equal(result.value.schema, 1);
-    assert.equal(result.value.unavailable[0]?.fix, "Run fabric image build.");
+    assert.equal(result.value.unavailable[0]?.fix, "Install a guest image.");
   }
 });
 

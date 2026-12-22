@@ -7,10 +7,6 @@ submit the work based on what the commands need from each other.
   processes. The command can wait for its children and read their output.
 - Use [`fabric batch`](#submit-a-batch) for independent commands when you
   want each job’s output and exit status in submission order.
-- Use [`fabric groups`](../../docs/reference.md#run-independent-commands-across-hosts)
-  when jobs need private writable files and you want to publish their
-  results together. For example, two test suites can write the same report
-  path in separate guests without overwriting each other’s files.
 
 Build the checkout, then run the loopback smoke from the repository root.
 
@@ -79,11 +75,11 @@ The batch deadline stops new submissions. It defaults to 60 seconds and accepts 
 
 ## When a job waits for an image
 
-For [groups that use a Docker image](../../docs/reference.md#run-independent-commands-across-hosts),
+For a job that uses a Docker image,
 the provider needs a local copy of the image's root filesystem. Check `root.cache` in
 the guest receipt. A value of `hit` means the provider reused a cached root.
 
-Within one `fabric groups` or `fabric batch` run, Fabric prepares one uncached root
+Within one `fabric batch` run, Fabric prepares one uncached root
 at a time per provider.
 Another job can use a cached root or run without an image while preparation continues.
 The provider must still have a free slot, enough cores, and

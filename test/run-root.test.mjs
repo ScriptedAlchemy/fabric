@@ -48,7 +48,7 @@ test("fabric run --root runs a command in a root built from a tar and caches the
     "--env", "GREETING=hello", "--env", "FLAGS=a=b", "--timeout", "2m", "--",
     "sh", "-c", 'echo "$GREETING $FLAGS $(id -u):$(id -g) $PWD $HOME"; nproc; cat /etc/os-release; echo to-stderr >&2; exit 5');
   assert.equal(first.status, 5, first.stderr);
-  assert.doesNotMatch(first.stderr, /fabric image build/);
+  assert.doesNotMatch(first.stderr, /Check PATH/);
   assert.equal(first.stdout, "hello a=b 1000:1000 /work /home/dev\n2\nID=fabric-test-root\n");
   assert.match(first.stderr, /^to-stderr$/m);
   assert.match(first.stderr, new RegExp(`^fabric: building a root image from ${archive.replaceAll(".", "\\.")}\\. Later runs reuse it\\.$`, "m"));
@@ -74,10 +74,10 @@ test("fabric run --root runs a command in a root built from a tar and caches the
   const missingCommand = await fabric(home, "--no-project", "--root", archive, "--", "pnpm", "-r", "test");
   assert.equal(missingCommand.status, 127);
   assert.match(missingCommand.stderr, /^fabric: pnpm: command not found$/m);
-  assert.match(missingCommand.stderr, /Check PATH.*setup\(\).*fabric image build RECIPE.mjs --out ROOT.tar --replace/);
+  assert.match(missingCommand.stderr, /Check PATH.*add it to the root archive/);
   const intentional = await fabric(home, "--no-project", "--root", archive, "--", "sh", "-c", "exit 127");
   assert.equal(intentional.status, 127);
-  assert.doesNotMatch(intentional.stderr, /fabric image build/);
+  assert.doesNotMatch(intentional.stderr, /Check PATH/);
   assert.deepEqual(missingCommand.receipt.root, { sha256, cache: "hit" });
   const { state, exitCode, resources: [unused] } = await inspectJob(home, missingCommand);
   assert.equal(state, "refused");

@@ -48,6 +48,8 @@ test("uninstall removes the service, every recorded home, the caches and the ins
   await providerIdentity(other);
   await put(join(main, "jobs.sqlite")), await put(join(main, "jobs.sqlite-wal")), await put(join(main, "environments", "environment-web", "environment.json"));
   await put(join(other, "fleet-roots", "a".repeat(64)), "image");
+  // Older builds wrote this for `fabric groups`, and their homes still hold it.
+  await put(join(other, "group-archives", `${"c".repeat(64)}.index`), "{}");
   await put(join(cache, "machine", "git", "repo")), await put(join(cache, "b".repeat(64), "helper"));
   await installService(main);
   const prefix = join(user, ".local");

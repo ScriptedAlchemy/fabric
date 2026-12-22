@@ -55,7 +55,7 @@ export const providerCapabilities = {
     artifactManifest: digest,
   },
   backends: [wasmBackend],
-  unavailable: [{ kind: "native-vm", why: "No image is installed.", fix: "Run fabric image build." }],
+  unavailable: [{ kind: "native-vm", why: "No image is installed.", fix: "Install a guest image." }],
   limits: { cores: 20, capacitySlots: 4, maxGuestMemoryMiB: 8192, maxSeconds: 3600 },
   workspaces: ["rspack"],
 };

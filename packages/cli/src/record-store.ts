@@ -5,7 +5,7 @@ import type { HostStore } from "./host-store.ts";
 
 const days = 7;
 
-/** Records under `name` that only save reading an archive, a workspace or a registry again. Each goes seven days after it was written. */
+/** Records under `name` that only save reading an archive or a registry again. Each goes seven days after it was written. */
 function recordStore(name: string, record: RegExp): HostStore {
   return async (home, unreadable) => {
     const directory = join(home, name);
@@ -39,5 +39,3 @@ function recordStore(name: string, record: RegExp): HostStore {
 export const archiveDigestStore = recordStore("root-digests", /^[0-9a-f]{64}\.json$/);
 /** Manifests and configurations of images named by digest, and what an interrupted write of one left. */
 export const imageDocumentStore = recordStore("image-documents", /^(?:[0-9a-f]{64}|\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.partial)$/);
-/** What `fabric groups` knows of a workspace, beside the archives it built. */
-export const workspaceIndexStore = recordStore("group-archives", /^[0-9a-f]{64}\.index$/);

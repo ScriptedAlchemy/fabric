@@ -33,7 +33,6 @@ After [enrollment](setup.md), run `fabric status` for names, backends, CPU slots
 | `fabric run --on beta sh check.sh` | One ready provider named beta. You can also give its full ID. |
 | `fabric run --preset fleet sh check.sh` | A provider with compatible capacity, possibly this one. |
 | `fabric run --distributed sh check.sh` | A [Span](span.md) across ready providers. Requires at least two. Eligible child processes can run on other members. |
-| `fabric run --span -- pnpm test` | [Split independent Vitest files and cases](#split-vitest-tests-across-providers) across Span members. |
 | `fabric run --requires arm,host=linux sh check.sh` | A ready provider that matches every [requirement term](placement.md#requirement-terms). |
 
 `fabric on arm -- COMMAND` takes the same terms without mounting the project. If no ready provider matches, the command stops before sharing anything. [Choose a machine](placement.md) lists the terms and what to check when nothing matches.
@@ -59,28 +58,6 @@ The copy holds what Git shows: tracked files and untracked files no ignore rule 
 Writes stay in the guest and disappear when it exits. Name each file you want back with `--output`. After the command exits 0, Fabric prints `fabric: published N outputs to DIR`, where `DIR` is `artifacts/JOB` in your Fabric home, as for a [frozen check](environments.md#check-a-frozen-copy-and-keep-its-outputs). An output missing after a zero exit fails the job, and the copy leaves out a declared output so that an old file cannot pass as a new one. `--live` mounts the directory itself read-write, as local runs, Spans, `fabric prepare` and [tasks granted project files](remote-tasks.md) always do.
 
 Copying is the default because it pays for itself on file-heavy work. From a Mac Studio to a GX10, the 1,591 tests of T3 Code's shared package took a median 117 s end to end over the live mount and 41 s on the copy, in [three alternating runs each](../demos/cluster/results/project-copy-t3-shared-2026-12-19.json). Vitest itself took 91 s and 10 s. Copying 42,055 files, 486 MB, took 15 to 34 s on the Mac, which shared a thread with hashing the 7 GB root archive. The copy alone took 3.9 s, and the guest fetched and unpacked it in about 3 s. Both machines carried other work, the GX10 at load 17 to 72 and the Mac at 18 to 53. The numbers do not show a quiet machine, a smaller project or one with large ignored outputs.
-
-### Split Vitest tests across providers
-
-Use `--span` only if both test files and individual cases can run independently. Fabric relies on you to check this. Each member can load the same module and repeat its setup and teardown. If tests depend on order, reset a shared database, or write the same files, use `fabric run --distributed pnpm test` to start the suite once. Span distributes test processes across guests. It cannot split a computation across GPUs.
-
-Prepare pnpm and the project's Linux dependencies before the run. The package must use Vitest 5 with the exact `test` script `vitest run` and no `pretest` or `posttest` hooks. Use `pnpm test` or `corepack pnpm test` without arguments. Omit `--stdin` and `--mount`. Fabric reserves `FABRIC_*`, `VITEST*`, `NODE_OPTIONS`, `CI`, and `TMPDIR` and rejects `--env` overrides for them.
-
-By default, `--span` shares the current directory read-only with all eligible members before test discovery. Use `--project DIR` to choose another directory. Each shard copies the working directory to its own guest disk. Its writes disappear at exit. Leave enough space for two copies per member if a file splits by case.
-
-```sh
-fabric run --span --project . -- pnpm test
-```
-
-To run without sharing the live directory, prepare a [root filesystem archive](operators/images-and-roots.md) with Node, pnpm, the project, and its dependencies. Set `--cwd` to the package directory inside the guest.
-
-```sh
-fabric run --span --no-project --root project.tar --cwd /app -- pnpm test
-```
-
-Fabric first assigns whole files to members. On later runs, Fabric uses timings from the latest successful matching job to decide whether to split the slowest file by case. It keeps files whole if the file list changes or the recorded case names or line numbers are ambiguous.
-
-If discovery fails or fewer than two files qualify, Fabric stops before running tests. Vitest runs in CI mode with snapshot updates and pnpm’s automatic dependency installation disabled. A failed shard or a missing, duplicate, or mismatched result fails the job. After launch, Fabric never retries the tests.
 
 ## Choose providers for a repository
 
@@ -200,7 +177,7 @@ Storage counts allocated blocks in this Fabric home once per inode. If Fabric ca
 
 Fabric records each home it uses in `~/.local/state/fabric/homes`, or under `XDG_STATE_HOME`. `fabric storage` lists the other homes on this machine with their size, last use and whether a provider answers there, so one that nothing uses any more can be found. `fabric clean` does not remove homes: one can hold environments and an enrollment. A home from an older build is recorded the next time Fabric uses it.
 
-Cleanup checks file identities, build locks and leases before removal. It can release verified leases left by dead processes. It first reclaims abandoned builds and quarantined files whose ownership it can still verify, then considers idle root images, image archives and the workspace archives of `fabric groups`, oldest first. A zero budget selects all eligible images. The default budget is 16 GiB, with a seven-day lifetime from build time. Set `FABRIC_CACHE_MIB` and `FABRIC_CACHE_DAYS` to change these defaults. Tracked image and root runs apply this policy after completion, including on failure or cancellation. Active or shared files can keep usage above budget. Fabric preserves files with missing ownership records, changed identities or unrecognized hard links. Cleanup leaves uploaded roots in provider storage, environments, snapshots, projects and Docker's own data alone. Remove stopped environments and snapshots explicitly.
+Cleanup checks file identities, build locks and leases before removal. It can release verified leases left by dead processes. It first reclaims abandoned builds and quarantined files whose ownership it can still verify, then considers idle root images and image archives, oldest first. A zero budget selects all eligible images. The default budget is 16 GiB, with a seven-day lifetime from build time. Set `FABRIC_CACHE_MIB` and `FABRIC_CACHE_DAYS` to change these defaults. Tracked image and root runs apply this policy after completion, including on failure or cancellation. Active or shared files can keep usage above budget. Fabric preserves files with missing ownership records, changed identities or unrecognized hard links. Cleanup leaves uploaded roots in provider storage, environments, snapshots, projects and Docker's own data alone. Remove stopped environments and snapshots explicitly.
 
 `fabric clean` also removes what killed commands left in `FABRIC_HOME/staging`, such as project copies and job inputs. Each directory there names the process that made it and goes once that process has ended. Builds from before December 2026 did not record a process, so their directories go after seven days without use. A directory stays while a provider still exports it, or while it holds the home of a provider that still answers. A running provider from before this check cannot say what it exports, so staging stays until that provider is updated. The preview lists each directory with its size, the reason it can go and when it was last used. `--budget-mib` and `--older-than-days` apply to cached images only.
 
@@ -208,7 +185,7 @@ Cleanup checks file identities, build locks and leases before removal. It can re
 
 Providers keep Git objects for jobs in `~/.cache/unkernel-fabric/machine`, or in `FABRIC_MACHINE_DIR`. All Fabric homes of one user share it. `fabric clean` removes a repository there after seven days without a checkout, and the checkouts of providers that have ended. It skips a repository that a provider is reading. The same directory holds named caches. `fabric clean` removes a cache that no job opened for seven days, unless a job is reading it. A cache that would grow past 16 GiB starts again from empty. The images that fleet jobs name by digest and their layers are in `images` there. They go after seven days without use, and what a provider left unfinished goes once it has ended. An image that a staged or running job holds stays, whichever provider runs the job.
 
-Small records that only save reading an archive, a workspace or a registry again, in `root-digests`, `group-archives` and `image-documents`, go seven days after they were written.
+Small records that only save reading an archive or a registry again, in `root-digests` and `image-documents`, go seven days after they were written.
 
 If a distributed command's submitting process dies, `fabric clean --dry-run` also lists its recorded temporary directories. Run `fabric clean` with the local provider available. Fabric verifies the original directory and checks that its publication has ended before deleting it. If it cannot confirm withdrawal, restore the provider and retry. For an interrupted named environment, use `fabric env stop NAME`.
 

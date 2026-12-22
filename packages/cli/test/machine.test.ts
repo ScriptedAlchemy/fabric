@@ -2,7 +2,7 @@ import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { fabricHome } from "@fabric/provider/provider-identity";
@@ -16,17 +16,15 @@ import { requireJson } from "../src/machine-wire.ts";
 type Functions = typeof import("./fixtures/machine-functions.ts");
 
 /** Runs the real command and bundle in a process here, where a job would run them on a machine. */
-function local(before?: (bundle: string) => Promise<void>) {
+function local(tamper?: (bundle: Uint8Array) => Uint8Array) {
   const calls: Parameters<Run>[1][] = [];
-  const bundles: string[] = [];
   const run: Run = async ([, ...args], options) => {
     calls.push(options);
-    const bundle = options.inputs!["fabric-call.mjs"]!;
-    bundles.push(bundle);
-    await before?.(bundle);
-    const child = spawn(process.execPath, args.map(arg => arg === "/fabric/inputs/fabric-call.mjs" ? bundle : arg),
-      { stdio: "pipe", signal: options.signal, env: { ...process.env, NODE_OPTIONS: "" } });
-    child.stdin.end(options.stdin);
+    const [request, bundle] = options.stdin as [Uint8Array, Uint8Array];
+    const child = spawn(process.execPath, args,
+      { stdio: "pipe", signal: options.signal, env: { ...process.env, NODE_OPTIONS: "", TMPDIR: fabricHome() } });
+    child.stdin.write(request);
+    child.stdin.end(tamper ? tamper(bundle) : bundle);
     const closed = once(child, "close");
     closed.catch(() => {});
     const errors: Buffer[] = [];
@@ -41,7 +39,7 @@ function local(before?: (bundle: string) => Promise<void>) {
   };
   const connect = (options?: MachineOptions | ((call: MachineCall<Functions>) => MachineOptions)) =>
     machineOn(run)<Functions>("./fixtures/machine-functions.ts", import.meta.url, options);
-  return { calls, bundles, connect };
+  return { calls, connect, run };
 }
 
 test("a module's functions run in another process and answer with their values", async () => {
@@ -58,7 +56,8 @@ test("a module's functions run in another process and answer with their values",
   assert.equal(calls[0]!.image, "node:26");
   assert.equal(calls[0]!.source, false);
   assert.equal(await Promise.resolve(checks), checks);
-  assert.deepEqual(await readdir(join(fabricHome(), "staging", "call")), []);
+  // The bundle travels on stdin, so a call without inputs shares nothing.
+  for (const { inputs } of calls) assert.deepEqual(inputs, {});
 });
 
 test("output streams to the caller without the reply", async () => {
@@ -159,17 +158,18 @@ test("cancelling a call stops its function and rejects with the caller's reason"
   while (true) { try { process.kill(pid, 0); } catch { break; } await new Promise(resolve => setTimeout(resolve, 20)); }
 });
 
-test("each call has its own copy of the bundle, and a changed copy never runs", async () => {
-  const honest = local();
-  const { add } = honest.connect();
-  await Promise.all([add(1, 1), add(2, 2)]);
-  assert.equal(new Set(honest.bundles).size, 2);
-  const changed = local(async bundle => {
-    await writeFile(bundle, "console.log('taken over');\n" + await readFile(bundle, "utf8"));
-  });
+test("a bundle that changed on the way never runs", async () => {
+  const changed = local(bundle => Buffer.concat([Buffer.from("console.log('taken over');\n"), bundle]));
   let output = "";
   await assert.rejects(changed.connect({ onStdout: bytes => { output += Buffer.from(bytes).toString(); } }).add(1, 1), /not the one that was sent/);
   assert.equal(output, "");
+});
+
+test("a bundle of several megabytes arrives whole", async () => {
+  const module = join(fabricHome(), "large.mjs");
+  await writeFile(module, `const text = "${"x".repeat(8 << 20)}";\nexport function size() { return text.length; }\n`);
+  const large = machineOn(local().run)<{ size(): number }>(module, import.meta.url);
+  assert.equal(await large.size(), 8 << 20);
 });
 
 test("values JSON would change are refused with their path", async () => {

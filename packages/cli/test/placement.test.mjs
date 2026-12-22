@@ -209,7 +209,6 @@ const distributedRun = await (async () => {
     const args = parseRunArgs(["--distributed", "--project", home, ...(network ? ["--network", network] : []), "--cpus", String(cpus),
       ...(memoryMiB === undefined ? [] : ["--memory-mib", String(memoryMiB)]), "--", "sh", "-c", "true"]);
     assert.equal(args.preset, "fleet");
-    assert.equal(args.span, false);
     record.published = [];
     record.dispatched = [];
     fleetBoundary.views = views;

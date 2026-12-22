@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the local UP and SMP kernels from third_party/unkernel in an arm64
-# Debian container, then bundle them with the published npm package's userland
+# Debian container, with Docker or, where there is none, with buildah, then bundle them with the published npm package's userland
 # and the checkout's guest tools.
 #
 #   scripts/build-kernel.sh              # unkernel.wasm and unkernel-memory64.wasm

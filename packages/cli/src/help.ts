@@ -35,7 +35,6 @@ Explore
 
 const benchFlags = "[--rounds N] [--out DIR] [--json]";
 export const benchUsage = `  fabric bench local|portable ${benchFlags}
-  fabric bench browser [--build-dir DIR] ${benchFlags}
   fabric bench mount [--across] ${benchFlags}
   fabric bench fleet [--local-providers N] [--backend wasm|native-vm] ${benchFlags}
   fabric bench span --workload mix [--tier base|real] [--remote-job ID]... [--image REF | --root ARCHIVE.tar] [--backend wasm|native-vm] [--provider NAME]... [--local-providers 2|3] [--cpus N] [--timeout DURATION] [--no-warmup] [--max-runs N] [--only ARM,...] [--batch-rounds N] [--matched-controls] ${benchFlags}
@@ -45,7 +44,7 @@ export const benchUsage = `  fabric bench local|portable ${benchFlags}
   fabric bench speed [--size-mib N] [--local-providers 2] [--out DIR] [--json]`;
 const benchHelp = `fabric bench local runs the native and Wasm arms on this host.
 fabric bench portable runs the Wasm arm only.
-fabric bench browser and fabric bench mount write a schema-2 record.
+fabric bench mount writes a schema-2 record.
 fabric bench mount compares guest-here with guest-elsewhere on two providers on this machine
 and labels the record local-socket. --across runs it on the enrolled providers.
 fabric bench speed records hardware ceilings and Fabric and guest paths on enrolled providers.
@@ -61,8 +60,7 @@ Fleet jobs request Wasm guests; --backend native-vm requests native VMs and need
 Full previews include the guest image for Apple Silicon and Linux ARM64 and x64.
 npm selects the matching platform package, including the Apple Virtualization helper on Apple Silicon.
 Run fabric doctor to check native support. Linux needs QEMU and KVM. Intel Macs use Wasm.
-Browser and mount find the checkout build or installed remote automatically.
-Browser also needs Chromium. Use --build-dir to select another build.
+Mount finds the checkout build or installed remote automatically.
 Use the checkout CLI for mount --across. Workspace --local-providers needs checkout fixtures.
 Workspace --workspace works from an installed CLI when each provider serves a checkout
 with the benchmark fixtures and dependencies.
@@ -79,7 +77,7 @@ const usage = {
   bindgen: "  fabric bindgen [--pin PUBLISHER@DIGEST] [--out FILE] [--check]",
   on: `  fabric on REQUIREMENT ... [--project DIR] [RUN OPTIONS] -- COMMAND [ARG ...]
   fabric on REQUIREMENT ... --workspace NAME [--workspace NAME ...] [--image REF] [--cpus N] [--timeout DURATION] [--dry-run [--json]] -- COMMAND [ARG ...]`,
-  run: `  fabric run [--dry-run [--check-providers] [--json]] [--local | --distributed | --span | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--live | --output PATH ...] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
+  run: `  fabric run [--dry-run [--check-providers] [--json]] [--local | --distributed | --on NAME | --requires LIST | --placement project] [--project DIR | --no-project] [--live | --output PATH ...] [--no-profile] [--network isolated|direct] COMMAND [ARG ...]
   fabric run [--preset local|portable|fleet] [--network isolated|direct] [--stdin] [--cpus N] [--memory-mib N] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--cwd PATH] [--env KEY=VALUE] [--user USER] [--timeout DURATION] [--mount SOURCE:/guest/path[:ro|rw]] [--input [NAME=]FILE] [--deadline DURATION] [--report-fd FD] [--record-fd FD] [-- COMMAND [ARG ...]]`,
   prepare: "  fabric prepare [--dry-run [--json]] [--project DIR] [--on NAME | --requires LIST | --placement project] [--image REF] [--network isolated|direct] TOOL",
   dev: `  fabric dev [NAME] --from-task TASK --pin PUBLISHER@DIGEST [--forward auto|[LOCAL:]PORT]... [--idle-timeout DURATION]
@@ -110,14 +108,11 @@ const usage = {
   explain: "  fabric explain JOB|last [--json]",
   cancel: "  fabric cancel JOB [--json]",
   span: "  fabric span [--provider NAME]... [--origin NAME [--origin-cpus N] [--origin-memory-mib N]] [[--cpus N] [--memory-mib N] | --max-resources] [--backend wasm|native-vm] [--network isolated|direct] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--user USER] [--stdin] [--record FILE] [--deadline DURATION] [--report-fd FD] [--record-fd FD] -- COMMAND [ARG ...]",
-  image: "  fabric image build RECIPE.mjs --out PATH [--platform linux/ARCH] [--replace] [--json]",
   batch: "  fabric batch FILE [--deadline DURATION] [--json]",
-  groups: "  fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR [--incremental]] [--deadline DURATION] [--json]",
   doctor: "  fabric doctor",
   ci: "  fabric ci doctor [WORKFLOW] [--job ID]",
   update: "  fabric update --preview COMMIT",
   fleet: `  ${fleetUpdateUsage}`,
-  open: "  fabric open [--build-dir DIR] [--no-browser]",
   share: `  ${shareUsage}`,
   unshare: "  fabric unshare NAME",
   bazel: "  fabric bazel --socket PATH [--jobs N] [--root ARCHIVE.tar] [--platform PLATFORM] [--cpus N] [--memory-mib N]",
@@ -155,7 +150,6 @@ const guides: Record<Command, string> = {
   submit: "Start a detached run. The ID confirms registration. Use --check NAME to run alongside an open shell and discard writes. Use fabric logs ID --follow and fabric wait ID. A submitted job has no stdin, so pass files with --input. The submitting machine must remain online.",
   wait: "Wait for a submitted job by ID and return its exit status. Interrupting wait leaves the job running.",
   quiet: "Temporarily decline new jobs on this provider. Existing jobs continue. Example: fabric quiet 30m.",
-  image: "Build a root tar from any container image with a JavaScript recipe and Docker, with no Dockerfile. fabric image build RECIPE.mjs --out tools.tar imports RECIPE.mjs, which runs as you, and nothing else imports it. Its default export is { from, platform?, inputs?, setup(image) }. from is any reference Docker pulls, such as ghcr.io/actions/actions-runner:latest. A GitHub-hosted VM label such as ubuntu-latest is not one. setup runs as root in a container with Docker's network: image.install(\"git\") uses the base's package manager, and image.exec([\"program\", \"arg\"], { user, cwd, env, stdin }) runs one explicit argv and fails on a non-zero status. inputs maps a name to a directory whose Git-tracked files are copied to /fabric/inputs/NAME during setup, and /fabric is removed before the save. The tar is written atomically, so a failed or cancelled build leaves nothing at --out, and --replace overwrites an existing file. Use it with fabric run --root tools.tar. The tar holds files only, so pass the --user and --cwd it prints. --json prints the path, SHA-256, size and the base image's configuration.",
   prepare: "Install Linux project dependencies in a guest. This writes to your project and can run install scripts. Review fabric prepare --dry-run npm first. Set project.prepare in fabric.ts to choose the command. Use --placement project to opt into its provider selection. Enable outbound access explicitly with --network direct; any remote provider must opt in with --allow-guest-network.",
   init: "Start the first provider as a per-user service. From a full npm preview, Fabric verifies the signed release and installs the service runtime under FABRIC_HOME/service automatically. Use fabric status to check capacity. For a foreground provider, use fabric up instead.",
   add: "Run fabric add HOST on the seed using a trusted SSH alias that connects without prompting. If the peer needs Fabric, it gets the same release. Check fabric status after enrollment.\nFor LAN discovery run fabric add --available on the new machine, then fabric discover here. Verify its ID before pairing. Guest access is separate from host workspace permission.",
@@ -193,7 +187,7 @@ Command input
 the file's own name or the one given as --input NAME=FILE. Repeat --input for several files, up to 256.
 Fabric copies each input into FABRIC_HOME/staging, reports its byte count and SHA-256, records both in the receipt and
 removes the copy when the job ends. A fleet guest reads the copy through an export granted to its provider for that job.
---distributed and --span take no --input. For a directory, or data reused across jobs, use fabric share --snapshot and --mount.
+--distributed takes no --input. For a directory, or data reused across jobs, use fabric share --snapshot and --mount.
 A single fleet guest accepts up to 65,536 UTF-16 code units per argument. Pass anything larger with --input.
   fabric run --preset fleet --no-project --input data.bin -- wc -c /fabric/inputs/data.bin
 --stdin streams data to a command that reads standard input. fabric submit has none.
@@ -208,7 +202,6 @@ A provider refuses a direct job before reserving it, allocating a work disk or b
 
 Guest selection
 --local stays here. --on pins one provider. --distributed runs a span on providers with room for the guest. Combine it with --requires to narrow the pool.
---span -- pnpm test splits independent Vitest 5 files and cases using the last successful run. It shares this project read-only with eligible native providers unless you use --no-project with a prepared --root or --image.
 For other runs with a leading --, choose --project DIR or --no-project unless using --mount or --preset portable. Use fabric shell for a trusted host workspace.
 local prefers a native VM and reports when it falls back to Wasm.
 portable always uses Wasm.
@@ -270,17 +263,6 @@ Networking defaults to isolated. --network direct requests outbound access for e
 Every selected Span provider must opt in with --allow-guest-network and advertise direct networking; otherwise the span refuses before reserving a member, allocating a work disk or booting a guest.`,
   batch: `Batch files accept guest shell commands or JSON objects, one job per line.
 In input order, each job's status line is followed by its output, each line prefixed with the job number, provider and stream. --json emits job records and a summary as JSON Lines.`,
-  groups: `fabric groups runs each plan command in its own native fleet guest from one image.
-Each group declares id, command (argv), cpus, memoryMiB, and outputs with paths relative to /out.
-A group can also name a provider and include a sha256 for any output.
---incremental reuses a cached workspace root for small file edits on a local filesystem.
---workspace DIR starts each command in a private copy-on-write /workspace from a stable source directory.
-Set changes to a list of relative files or subtrees to publish their differences. Keep NEW_DIR outside DIR.
---deadline bounds the wait for admission. --json emits one report with outcomes and verified hashes.
-NEW_DIR is published only after every group succeeds and all outputs are verified.`,
-  open: `fabric open serves the browser guest on loopback. When this machine runs a provider, the page also lists
-the providers and sends commands to the fleet or to a workspace owner.
-Pass --no-browser to print the URL and leave the server running.`,
   share: `${shareNote}
 This provider always receives grants for its own exports. --allow adds a recipient provider. Repeat it to add several.
 --allow-all-members issues grants to any member, including members that join later. Membership does not grant file access.

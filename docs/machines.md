@@ -87,6 +87,6 @@ await test(pull);
 
 ## What is sent
 
-Fabric bundles the module with what it imports, once for each `machine()`, without running it here. The bundle is named by its SHA-256. Every call sends its own read-only copy, and the machine checks the digest before it runs any of it. A call shares nothing with another.
+Fabric bundles the module with what it imports, once for each `machine()`, without running it here. The bundle is named by its SHA-256. Every call sends it over the job's own input, after the arguments, and the machine checks the digest before it runs any of it. A call without `source` or `inputs` publishes nothing, and the machine never has to connect back to you. A call shares nothing with another.
 
 Bundling needs the module's source when the program runs. A deployed program without its sources cannot use this yet.
