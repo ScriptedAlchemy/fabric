@@ -22,19 +22,22 @@ import { UsageError } from "./usage.ts";
 const logLimit = 1024 * 1024;
 const historyTimeoutMs = 5000;
 const sqliteBusy = 5;
+const settleRetryMs = 50;
 const week = 7 * 86400_000;
 
-/** fabric submit sets this in the child it forks. The child's first tracked job acknowledges it over IPC. */
+/** fabric submit sets this in the child it forks. The child reports its first tracked job over IPC. */
 export const submitTokenVariable = "FABRIC_SUBMIT_TOKEN";
-export interface SubmitRegistration { type: "fabric-submit-registered"; token: string; id: string }
+export type SubmitReport = { id: string } & (
+  | { type: "fabric-submit-registered" }
+  /** The job starts while the history is busy. Another report follows. */
+  | { type: "fabric-submit-delayed" }
+  | { type: "fabric-submit-unrecorded"; outcome: string });
 
-function acknowledgeSubmission(id: string) {
+function reportSubmission(report: SubmitReport) {
   const token = process.env[submitTokenVariable];
   if (token === undefined) return;
-  delete process.env[submitTokenVariable];
-  if (process.send && process.connected) {
-    process.send({ type: "fabric-submit-registered", token, id } satisfies SubmitRegistration, () => {});
-  }
+  if (report.type !== "fabric-submit-delayed") delete process.env[submitTokenVariable];
+  if (process.send && process.connected) process.send({ ...report, token }, () => {});
 }
 
 export interface JobSpec {
@@ -116,11 +119,17 @@ function storedJob(value: unknown): value is Job & { ownerStart?: string } {
     (!("ownerStart" in value) || typeof value.ownerStart === "string");
 }
 
-function jobReader(db: DatabaseSync, persist?: (job: Job) => void) {
-  const all = db.prepare("SELECT details,owner,cancelled FROM jobs ORDER BY started DESC,rowid DESC");
-  const latest = db.prepare("SELECT details,owner,cancelled FROM jobs ORDER BY started DESC,rowid DESC LIMIT 1");
-  const lookup = db.prepare("SELECT details,owner,cancelled FROM jobs WHERE substr(id,1,length(?))=? LIMIT 2");
-  const output = db.prepare("SELECT coalesce(substr(output,?),x'') AS bytes FROM jobs WHERE id=?");
+function lazy<T>(create: () => T) {
+  let value: T | undefined;
+  return () => value ??= create();
+}
+
+function jobReader(db: DatabaseSync, persist?: (job: Job) => void, open = () => db) {
+  // Preparing reads the schema, which another process can hold, so each statement waits for its first use.
+  const all = lazy(() => open().prepare("SELECT details,owner,cancelled FROM jobs ORDER BY started DESC,rowid DESC"));
+  const latest = lazy(() => open().prepare("SELECT details,owner,cancelled FROM jobs ORDER BY started DESC,rowid DESC LIMIT 1"));
+  const lookup = lazy(() => open().prepare("SELECT details,owner,cancelled FROM jobs WHERE substr(id,1,length(?))=? LIMIT 2"));
+  const output = lazy(() => open().prepare("SELECT coalesce(substr(output,?),x'') AS bytes FROM jobs WHERE id=?"));
   function readRow(row: Record<string, unknown>) {
     const details = String(row.details);
     const decoded = decodeJsonText(details, { maxNodes: details.length });
@@ -139,21 +148,26 @@ function jobReader(db: DatabaseSync, persist?: (job: Job) => void) {
     }
     return job;
   }
-  function list() { return all.all().map(readRow); }
+  function list() { return all().all().map(readRow); }
   function find(prefix: string) {
-    const matches = lookup.all(prefix, prefix);
+    const matches = lookup().all(prefix, prefix);
     if (matches.length !== 1 || !prefix) throw new UsageError(matches.length ? "Ambiguous job ID." : "No matching job.");
     return readRow(matches[0]!);
   }
   function newest() {
-    const row = latest.get();
+    const row = latest().get();
     return row ? readRow(row) : undefined;
   }
   return {
     [Symbol.dispose]() { db.close(); },
     list, find, newest,
+    /** Earlier jobs, for a choice that can do without them. Undefined when other processes keep the history busy. */
+    earlier() {
+      try { return list(); }
+      catch (error) { if (!isSqliteBusy(error)) throw error; }
+    },
     logs(prefix: string, offset = 0) {
-      const row = output.get(offset + 1, find(prefix).id);
+      const row = output().get(offset + 1, find(prefix).id);
       if (!(row?.bytes instanceof Uint8Array)) throw new Error("Job logs expired.");
       return Buffer.from(row.bytes);
     },
@@ -167,7 +181,10 @@ export async function readHistory(home: string) {
     const directory = await lstat(path);
     if (!directory.isDirectory() || directory.mode & 0o077 || process.getuid && directory.uid !== process.getuid()) throw new Error("Fabric state must be a private directory.");
     file = join(path, "jobs.sqlite");
-    if (!(await lstat(file)).isFile()) throw new Error("Expected a job database.");
+    const info = await lstat(file);
+    if (!info.isFile()) throw new Error("Expected a job database.");
+    // Another process has opened its first history and not yet created the table.
+    if (!info.size) return undefined;
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
     throw error;
@@ -182,18 +199,38 @@ export function isSqliteBusy(error: unknown) {
 export async function history(home = fabricHome()) {
   await privateDirectory(home);
   const db = new DatabaseSync(join(home, "jobs.sqlite"), { timeout: historyTimeoutMs });
-  try {
-    db.exec("PRAGMA secure_delete = ON");
+  /**
+   * Use the history only if no other process holds it. A job must neither fail nor stall because the file is
+   * busy, so what could not be written waits for the timer. Returns whether the history was free.
+   */
+  function unlessBusy(use: () => void) {
+    db.exec("PRAGMA busy_timeout = 0");
+    try {
+      use();
+      return true;
+    } catch (error) {
+      if (!isSqliteBusy(error)) throw error;
+      return false;
+    } finally {
+      db.exec(`PRAGMA busy_timeout = ${historyTimeoutMs}`);
+    }
+  }
+  const table = lazy(() => {
     db.exec(`CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY, owner INTEGER NOT NULL, started INTEGER NOT NULL, finished INTEGER,
       cancelled INTEGER DEFAULT 0, details TEXT NOT NULL, output BLOB DEFAULT x''
     ) STRICT`);
+    return db;
+  });
+  try {
+    db.exec("PRAGMA secure_delete = ON");
+    unlessBusy(table);
   } catch (error) {
     db.close();
     throw error;
   }
-  const store = db.prepare("UPDATE jobs SET details=?, finished=? WHERE id=? AND finished IS NULL");
-  const reader = jobReader(db, job => store.run(JSON.stringify(job), job.finished ?? null, job.id));
+  const store = lazy(() => table().prepare("UPDATE jobs SET details=?, finished=? WHERE id=? AND finished IS NULL"));
+  const reader = jobReader(db, job => store().run(JSON.stringify(job), job.finished ?? null, job.id), table);
   const { list, find } = reader;
   function compact() {
     // Keep small gaps for new logs. Repack an idle history after a large expiry, including older free pages.
@@ -228,19 +265,14 @@ export async function history(home = fabricHome()) {
       return job.id;
     },
     async track(spec: JobSpec, parent: AbortSignal, execute: (context: JobContext) => Promise<number>, recordFd?: number) {
-      prune(Date.now() - week, 99);
-      const localMedianMs = spec.mode === "span" ? localBaseline(list(), spec.workload) : undefined;
       const job: Job = { ...spec, id: randomUUID(), started: Date.now(), state: "starting" };
       const ownerStart = processStart(process.pid);
       const details = () => JSON.stringify(job.finished === undefined ? { ...job, ownerStart } : job);
-      const update = () => store.run(details(), job.finished ?? null, job.id);
+      const update = () => store().run(details(), job.finished ?? null, job.id);
       const stop = new AbortController();
       const signal = AbortSignal.any([parent, stop.signal]);
-      const cancellation = db.prepare("SELECT cancelled FROM jobs WHERE id=?");
-      const append = db.prepare("UPDATE jobs SET output=CAST(output || ? AS BLOB) WHERE id=?");
-      db.prepare("INSERT INTO jobs(id,owner,started,details) VALUES (?,?,?,?)")
-        .run(job.id, process.pid, job.started, details());
-      acknowledgeSubmission(job.id);
+      const cancellation = lazy(() => db.prepare("SELECT cancelled FROM jobs WHERE id=?"));
+      const append = lazy(() => db.prepare("UPDATE jobs SET output=CAST(output || ? AS BLOB) WHERE id=?"));
       const record = (value: JobRecord) => { if (recordFd !== undefined) writeSync(recordFd, encodeJobRecord(value)); };
       let remaining = logLimit;
       let pending = 0;
@@ -250,35 +282,77 @@ export async function history(home = fabricHome()) {
       const published = () => job.verification?.status === "verified" && job.verification.artifacts;
       let buffer = Buffer.allocUnsafe(64 * 1024);
       let unsaved = false;
+      let localMedianMs: number | undefined;
+      let recorded = false;
+      let announced = false;
+      /** Callers look a job up by the ID they receive, so they get it once the history holds the job. */
+      function announce() {
+        if (!recorded || announced) return;
+        announced = true;
+        reportSubmission({ type: "fabric-submit-registered", id: job.id });
+        record({ type: "registered", id: job.id });
+      }
+      /** The job runs without this record until the history is free, so every save tries it first. */
+      function register() {
+        if (recorded) return;
+        prepare();
+        insert();
+      }
+      function prepare() {
+        table();
+        prune(Date.now() - week, 99);
+        if (spec.mode === "span") localMedianMs = localBaseline(list(), spec.workload);
+      }
+      function insert() {
+        db.prepare("INSERT INTO jobs(id,owner,started,details) VALUES (?,?,?,?)")
+          .run(job.id, process.pid, job.started, details());
+        recorded = true;
+      }
       function flush() {
-        if (pending) append.run(buffer.subarray(0, pending), job.id);
+        if (pending) append().run(buffer.subarray(0, pending), job.id);
         pending = 0;
       }
-      /**
-       * Use the history only if no other process holds it. A job must neither fail nor stall because the file is
-       * busy, so what could not be written waits for the timer.
-       */
-      function unlessBusy(use: () => void) {
-        db.exec("PRAGMA busy_timeout = 0");
+      /** Followers stop at the clipped flag, so the output goes first. */
+      function save() {
+        unlessBusy(() => {
+          register();
+          flush();
+          if (unsaved) update();
+          unsaved = false;
+        });
+        announce();
+      }
+      /** Store the ended job whole or not at all, so that no finished job is left looking active. */
+      function finish() {
+        if (!recorded) prepare();
+        if (job.distribution && localMedianMs !== undefined) job.distribution.localMedianMs = localMedianMs;
+        const before = { recorded, pending };
         try {
-          use();
+          db.exec("BEGIN IMMEDIATE");
+          if (!recorded) insert();
+          flush();
+          update();
+          db.exec("COMMIT");
         } catch (error) {
-          if (!isSqliteBusy(error)) throw error;
-        } finally {
-          db.exec(`PRAGMA busy_timeout = ${historyTimeoutMs}`);
+          if (db.isTransaction) db.exec("ROLLBACK");
+          ({ recorded, pending } = before);
+          throw error;
         }
       }
-      /** Followers stop at the clipped flag, so the output goes first. */
-      const save = () => unlessBusy(() => {
-        flush();
-        if (unsaved) update();
-        unsaved = false;
-      });
+      /** Wait up to a minute for a busy history, or five seconds after a cancellation. A signal ends the wait. */
+      async function settle() {
+        const cancelled = parent.aborted;
+        for (let left = (cancelled ? historyTimeoutMs : 60_000) / settleRetryMs; !unlessBusy(finish); left--) {
+          if (left <= 0 || parent.aborted !== cancelled) throw new Error("Other processes kept the job history busy.");
+          await delay(settleRetryMs);
+        }
+      }
+      unlessBusy(register);
       const timer = setInterval(() => {
         try {
           save();
-          unlessBusy(() => {
-            if (cancellation.get(job.id)?.cancelled) stop.abort(new Error("Cancelled by fabric cancel."));
+          if (recorded) unlessBusy(() => {
+            if (cancellation().get(job.id)?.cancelled) stop.abort(new Error("Cancelled by fabric cancel."));
           });
         } catch (error) {
           if (!signal.aborted) {
@@ -289,10 +363,11 @@ export async function history(home = fabricHome()) {
       }, 200);
       timer.unref();
       try {
-        record({ type: "registered", id: job.id });
+        announce();
+        if (!recorded) reportSubmission({ type: "fabric-submit-delayed", id: job.id });
         signal.throwIfAborted();
         const status = await execute({
-          id: job.id, signal,
+          id: job.id, signal, job,
           exited(code) { exitCode = code; },
           output(bytes) {
             const take = Math.min(remaining, bytes.length);
@@ -326,14 +401,6 @@ export async function history(home = fabricHome()) {
         throw error;
       } finally {
         clearInterval(timer);
-        // The result is worth a longer wait than one busy timeout, which covers 5 seconds.
-        const settle = (write: () => void) => {
-          for (let left = 12; ; left--) {
-            try { return write(); }
-            catch (error) { if (left === 1 || !isSqliteBusy(error)) throw error; }
-          }
-        };
-        settle(flush);
         if (signal.aborted && !historyFailure && !published()) {
           job.state = "cancelled";
           if (signal.reason === 130 || signal.reason === 143) job.problem = `Cancelled by ${signal.reason === 130 ? "SIGINT" : "SIGTERM"}.`;
@@ -350,8 +417,17 @@ export async function history(home = fabricHome()) {
           job.problem = [job.problem, "Check for side effects before retrying."].filter(Boolean).join(" ");
         }
         job.finished = Date.now();
-        if (job.distribution && localMedianMs !== undefined) job.distribution.localMedianMs = localMedianMs;
-        settle(update);
+        try { await settle(); }
+        catch (error) {
+          process.stderr.write(`fabric: job ${job.id} ended, but its history record is incomplete or missing. ${errorMessage(error)}\n`);
+        }
+        announce();
+        if (!recorded) {
+          // Without the ID, the caller could take this job for one that never started and run it again.
+          const outcome = [job.exitCode === undefined ? `ended ${job.state}` : `ran and exited ${job.exitCode}`, job.problem].filter(Boolean).join(". ");
+          reportSubmission({ type: "fabric-submit-unrecorded", id: job.id, outcome });
+          record({ type: "registered", id: job.id });
+        }
         if (recordFd !== undefined) record(settlement(job));
       }
     },
@@ -361,6 +437,8 @@ export async function history(home = fabricHome()) {
 export interface JobContext {
   id: string;
   signal: AbortSignal;
+  /** The job as it stands, whether or not the history has it yet. */
+  job: Readonly<Job>;
   /** Only the guest backend can confirm an exit. The CLI's return value is independent. */
   exited(code: number): void;
   output(bytes: Uint8Array): void;

@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, copyFile, mkdir, mkdtemp, open, stat } from "node:fs/promises";
+import { chmod, copyFile, mkdir, open, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { maxJobInputs, parseJobInputName, parseJobInputs } from "@fabric/contract";
 import type { JobInput, JobInputName } from "@fabric/contract";
 import { errorMessage, field } from "@fabric/contract/wire";
 import { removeTree } from "./environment-store.ts";
 import { withdrawalConfirmed } from "./share.ts";
-import { stagingDirectory } from "./staging.ts";
+import { stagingScratch } from "./staging.ts";
 import { UsageError } from "./usage.ts";
 
 /** A file named by --input, before anything has read it. */
@@ -86,7 +86,7 @@ async function digest(path: string, signal: AbortSignal) {
  */
 export async function stageInputs(home: string, job: string, requested: readonly RequestedInput[], signal: AbortSignal): Promise<StagedInputs> {
   await checkInputs(requested);
-  const scratch = await mkdtemp(join(await stagingDirectory(home, "inputs"), "job-"));
+  const scratch = await stagingScratch(home, "inputs");
   const directory = join(scratch, "files");
   const name = "inputs-" + job;
   const publication = randomUUID();

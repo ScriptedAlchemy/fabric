@@ -461,15 +461,17 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   /**
    * Unreserved cores, or the cores measured idle when guests leave more of their reservation unused.
    * Reservations never pass `cpuOvercommit` times the cores, and a new guest counts in full until its
-   * load has reached the measurement. Host pressure still stops admission.
+   * load has reached the measurement. A Span member may take all that is left of `cpuOvercommit`, because it stays for
+   * hours whatever runs beside it, and its replacement has to start before it ends. Host pressure still stops admission.
    */
-  function freeCores() {
+  function freeCores(spanMember = false) {
     if (busy()) return 0;
     let reserved = heldElsewhere().cpus, starting = 0;
     for (const { cpus, admittedAt } of active.values()) {
       reserved += cpus;
       if (performance.now() - admittedAt < cpuSettleMs) starting += cpus;
     }
+    if (spanMember) return Math.max(0, cpuOvercommit * usableCores - reserved);
     const idle = Math.min(idleCores?.() ?? 0, usableCores) - starting;
     return Math.max(0, usableCores - reserved, Math.min(cpuOvercommit * usableCores - reserved, idle));
   }
@@ -552,22 +554,22 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
 
   function memoryOffer() {
     const remaining = remainingBudget();
-    const freeMemoryMiB = Math.min(remaining, liveMemory().headroomMiB);
-    // Even older clients check declared RAM against this field for every guest and pending reservation.
-    return { freeMemoryMiB, freeGuestBudgetMiB: protectedMemoryMiB ? freeMemoryMiB : remaining };
+    const { availableMiB, headroomMiB } = liveMemory();
+    const freeMemoryMiB = Math.min(remaining, headroomMiB);
+    return { freeMemoryMiB, freeGuestBudgetMiB: remaining,
+      ...(availableMiB !== undefined && Number.isSafeInteger(availableMiB) && availableMiB >= 0 && { hostAvailableMiB: availableMiB }) };
   }
   const freeMemoryMiB = () => memoryOffer().freeMemoryMiB;
-  const freeGuestBudgetMiB = () => protectedMemoryMiB ? memoryOffer().freeGuestBudgetMiB : remainingBudget();
   function admit(id: JobId, scope: JobScope, member: ProviderId,
     requestedCpus: number | undefined, memoryMiB: number, requestedTimeout: number | undefined, retry = () => {},
-    cpuLimit = maxJobCpus) {
+    cpuLimit = maxJobCpus, spanMember = false) {
     const reason = membership.admissionRefusal?.();
     if (reason || busy()) {
       retry();
       throw failure(429, "Busy", reason ?? `This provider runs ${config.concurrency} job(s) at a time`);
     }
 
-    const available = freeCores();
+    const available = freeCores(spanMember);
     const cpus = requestedCpus ?? Math.min(available, cpuLimit);
     if (cpus < 1 || cpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
     const memory = remainingBudget();
@@ -883,7 +885,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       // A submitter that abandoned this call before admission sends a cancel nobody would receive.
       signal.throwIfAborted();
       claim.signal.throwIfAborted();
-      const admitted = admit(id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs, undefined, run.cpuLimit);
+      const admitted = admit(id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs, undefined, run.cpuLimit, !!roster);
       const digest = job.isolation === "guest" ? job.root?.sha256 : undefined;
       let root: GuestRootImage | undefined;
       let workDisk: WorkDisk | undefined;
@@ -948,7 +950,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       controller.abort(new DOMException("Provider is shutting down", "AbortError"));
     }
   };
-  return Object.assign(server, { active, cancelJobs, handlePeer, freeCores, memoryOffer, freeMemoryMiB, freeGuestBudgetMiB, reservedMemoryMiB, watchMemory, held,
+  return Object.assign(server, { active, cancelJobs, handlePeer, freeCores: () => freeCores(), memoryOffer, freeMemoryMiB, freeGuestBudgetMiB: remainingBudget, reservedMemoryMiB, watchMemory, held,
     /** Another build takes this provider's new work. */
     replaced: () => spans?.replaced(),
     freeSlots: () => closing ? 0 : Math.max(0, config.concurrency - usedSlots()) });

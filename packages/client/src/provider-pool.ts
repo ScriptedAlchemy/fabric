@@ -1,4 +1,5 @@
 import type { Readable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
@@ -84,6 +85,12 @@ interface Exporter {
   readonly allow: "enrolled" | readonly ProviderId[] | undefined;
 }
 
+/** Once every export has a publisher, how long after the question a second publisher can still answer. */
+const secondPublisherMs = 1_000;
+
+const connectionReset = (error: unknown) => [error, error instanceof Error ? error.cause : undefined]
+  .some(cause => cause instanceof Error && "code" in cause && cause.code === "ECONNRESET");
+
 const ready = (view: ProviderView): view is ReadyProviderView => view.state === "ready";
 
 /** A membership or exporter request that failed, or a mount no exporter grants. A promise caller receives `cause`. */
@@ -105,6 +112,9 @@ async function settle<A>(effect: Effect.Effect<A, Unavailable>, signal: AbortSig
 
 export type FleetFit = {
   [Key in "cpus" | "memoryMiB" | "architecture" | "backend" | "network" | "root"]?: GuestJob[Key] | undefined;
+} & {
+  /** The provider admits a Span member past its idle cores. Only its own answer tells whether the member fits. */
+  spanMember?: boolean;
 };
 
 type Placement = NonNullable<ReturnType<typeof placeFleetJob>>;
@@ -201,7 +211,7 @@ function fit(job: GuestFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
   }
   const short = [
     offer.freeSlots < 1 && "0 free slots",
-    cpus > offer.freeCores && `${Math.max(0, offer.freeCores)} free cores for ${cpus}`,
+    !job.spanMember && cpus > offer.freeCores && `${Math.max(0, offer.freeCores)} free cores for ${cpus}`,
     memoryMiB > offer.freeMemoryMiB &&
       `${Math.max(0, offer.freeMemoryMiB)} MiB of live headroom above its memory floor for about ${memoryMiB} MiB`,
   ].filter(reason => typeof reason === "string");
@@ -298,32 +308,56 @@ export class EnrolledProviderPool {
     return membershipReply(response, membershipWire.hostSample, membershipBodyLimit);
   }
 
-  /** Asks every ready provider at once which exports it publishes, and who may receive their grants. A string says why an export has no single publisher. */
-  #exports(names: readonly ExportName[]) {
-    return Effect.suspend(() => {
-      const key = this.#key;
-      const targets = !names.length ? [] : this.registry.list().filter(ready).flatMap(view => this.registry.target(view.capabilities.id) ?? []);
-      return Effect.forEach(targets, target => request(stop => listFileExports(target, key, stop)).pipe(
-        Effect.catch(error => errorMessage(error.cause).includes("HTTP 404") ? Effect.succeed([]) : Effect.fail(error)),
-        Effect.map(listed => listed.filter(item => names.includes(item.name)).map(item => ({ name: item.name, target, allow: item.allow, snapshot: item.snapshot }))),
-      ), { concurrency: "unbounded" }).pipe(Effect.map(published => {
-        const found = Map.groupBy(published.flat(), exporter => exporter.name);
-        return { key, exports: new Map(names.map((name): [ExportName, Exporter | string] => {
-          const exporters = found.get(name) ?? [];
-          return [name, exporters.length === 1 ? exporters[0]! :
-            exporters.length === 0 ? `unknown export ${name}` : `Export ${name} is published by more than one provider`];
-        })) };
-      }));
+  /**
+   * Asks every ready provider at once which exports it publishes, and who may receive their grants. An error says why
+   * an export has no single publisher. A provider that does not answer holds up nothing that another one publishes. It
+   * could be a second publisher, and counts as one only if it answers within `secondPublisherMs`, as an unreachable
+   * provider never does.
+   */
+  async #findExports(names: readonly ExportName[], stop: AbortSignal) {
+    const found = new Map(names.map((name): [ExportName, Exporter[]] => [name, []]));
+    const silent: { name: string; error: unknown }[] = [];
+    const answered = Promise.withResolvers<void>();
+    const done = new AbortController();
+    const signal = AbortSignal.any([stop, done.signal]);
+    const asked = !names.length ? [] : this.registry.list().filter(ready).map(async ({ capabilities: { id, name } }) => {
+      const target = this.registry.target(id);
+      if (!target) return;
+      try {
+        for (const item of await listFileExports(target, this.#key, signal)) {
+          found.get(item.name)?.push({ target, allow: item.allow, snapshot: item.snapshot });
+        }
+        if ([...found.values()].every(exporters => exporters.length)) answered.resolve();
+      } catch (error) {
+        if (!errorMessage(error).includes("HTTP 404")) silent.push({ name, error });
+      }
     });
+    await Promise.race([Promise.all(asked), Promise.all([answered.promise, delay(secondPublisherMs, undefined, { signal }).catch(() => {})])]);
+    const cause = (silent.find(({ error }) => requestTimedOut(error) || connectionReset(error)) ?? silent[0])?.error;
+    const unanswered = silent.map(({ name, error }) => `${name} (${errorMessage(error)})`).join(", ");
+    done.abort();
+    stop.throwIfAborted();
+    return new Map([...found].map(([name, exporters]): [ExportName, Exporter | Error] => {
+      const [first, second] = exporters;
+      if (second) return [name, new Error(`Export ${name} is published by more than one provider`)];
+      return [name, first ?? (unanswered
+        ? new Error(`unknown export ${name}. These providers did not say what they publish: ${unanswered}`, { cause: cause instanceof PinnedRequestDispatched ? cause.cause : cause })
+        : new Error(`unknown export ${name}`))];
+    }));
+  }
+
+  #exports(names: readonly ExportName[]) {
+    return request(stop => this.#findExports(names, stop));
   }
 
   #mountGrants(mounts: readonly Mount[], audience: ProviderId, job: JobId, local?: ReadonlySet<ExportName>) {
     const names = mounts.map(mount => mount.export).filter(name => !local?.has(name));
-    return Effect.flatMap(this.#exports(names), ({ key, exports }) => Effect.forEach(mounts, mount => {
+    return Effect.flatMap(this.#exports(names), exports => Effect.forEach(mounts, mount => {
       const exporter = exports.get(mount.export);
-      const target = local?.has(mount.export) ? this.self : typeof exporter === "object" ? exporter.target : undefined;
-      if (!target) return Effect.fail(unavailable(new Error(typeof exporter === "string" ? exporter : `unknown export ${mount.export}`)));
-      return request(stop => requestFileGrant(target, key, { export: mount.export, audience, job, mode: mount.mode,
+      if (exporter instanceof Error) return Effect.fail(unavailable(exporter));
+      const target = local?.has(mount.export) ? this.self : exporter?.target;
+      if (!target) return Effect.fail(unavailable(new Error(`unknown export ${mount.export}`)));
+      return request(stop => requestFileGrant(target, this.#key, { export: mount.export, audience, job, mode: mount.mode,
         ...(mount.snapshot && { snapshot: mount.snapshot }) }, stop));
     }));
   }
@@ -340,7 +374,7 @@ export class EnrolledProviderPool {
     const names = [...new Set(jobs.flatMap(job => job.mounts?.map(mount => mount.export) ?? []))];
     const published = request(() => this.registry.refresh({ waitForUnreachable: false })).pipe(
       Effect.andThen(this.#exports(names)),
-      Effect.match({ onSuccess: found => found.exports, onFailure: error => errorMessage(error.cause) }),
+      Effect.match({ onSuccess: found => found, onFailure: error => errorMessage(error.cause) }),
     );
     return Effect.map(published, exports => {
       const known = new Map(this.registry.list().map(view => {
@@ -351,8 +385,8 @@ export class EnrolledProviderPool {
       return jobs.map(job => {
         const limits: { export: ExportName; ids: readonly ProviderId[] }[] = [];
         for (const mount of job.mounts ?? []) {
-          const exporter = typeof exports === "string" ? exports : exports.get(mount.export);
-          if (typeof exporter !== "object") return { refusal: { export: mount.export, why: exporter ?? `unknown export ${mount.export}` } };
+          const exporter = typeof exports === "string" ? new Error(exports) : exports.get(mount.export) ?? new Error(`unknown export ${mount.export}`);
+          if (exporter instanceof Error) return { refusal: { export: mount.export, why: exporter.message } };
           if (exporter.snapshot !== mount.snapshot) return { refusal: { export: mount.export, why: `Snapshot ID does not match export ${mount.export}` } };
           if (Array.isArray(exporter.allow)) limits.push({ export: mount.export, ids: exporter.allow });
         }
@@ -444,7 +478,7 @@ export class EnrolledProviderPool {
         return { provider: id, name, state: view.state, why: view.state !== "ready" ? view.why
           : work.job.where.kind === "provider" && work.job.where.id !== id ? "Job is pinned to another provider"
             : work.mountable && !work.mountable.has(id) ? "May not mount the job's exports"
-              : fit(work.job, view, view.offer, imageOnly).why ?? "Queue deadline elapsed before admission" };
+              : fit({ ...work.job, spanMember: !!span }, view, view.offer, imageOnly).why ?? "Queue deadline elapsed before admission" };
       });
       const diagnostics: FleetDiagnostic[] = [...reason];
       if (probeFailure || !reason.length) diagnostics.push({ name: "fabric", state: "unreachable", why: probeFailure ?? "No eligible providers discovered" });
@@ -493,8 +527,7 @@ export class EnrolledProviderPool {
             return retry("pre-dispatch", `Timed out requesting ${description}`);
           }
           // The exporter may have received the grant request. No guest has been submitted yet.
-          const cause = error instanceof PinnedRequestDispatched ? error.cause : error;
-          if (cause instanceof Error && "code" in cause && cause.code === "ECONNRESET") {
+          if (connectionReset(error)) {
             return retry("pre-dispatch", `Connection reset while requesting ${description} (ECONNRESET)`);
           }
           return finish({ status: "refused", reason: { kind: "mount-denied", export: named.export, why: errorMessage(error) } });
@@ -638,7 +671,7 @@ export class EnrolledProviderPool {
               const coolingDown = new Set([...work.retryAt].filter(([, until]) => until > now).map(([id]) => id));
               const { job, mountable } = work;
               const eligible = mountable ? offers.filter(view => mountable.has(view.capabilities.id)) : offers;
-              const place = (blocked: ReadonlySet<ProviderId>) => placeFleetJob(job, eligible, reservations, blocked, imageOnly);
+              const place = (blocked: ReadonlySet<ProviderId>) => placeFleetJob({ ...job, spanMember: !!span }, eligible, reservations, blocked, imageOnly);
               const turn = admission && (() => {
                 const targets = new Map(eligible.flatMap(view => {
                   const id = view.capabilities.id;
