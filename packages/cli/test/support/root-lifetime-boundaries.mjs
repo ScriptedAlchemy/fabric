@@ -17,6 +17,7 @@ export async function selectSpanProviders() {
   return [{ capabilities: { id: self.id, name: "fixture", architecture: "arm64", backends: [{ kind: "native-vm" }],
     limits: { cores: 4, maxGuestMemoryMiB: 512 } } }];
 }
+export function selectSpanAdmission(selected) { return { selected }; }
 export async function prepareSpanMembers() { return { agent: new Uint8Array(1), wasmOnly: new Set() }; }
 export async function openFleetSpan() { control.opened?.resolve(); return control.span; }
 export function spanRootFits() {}
