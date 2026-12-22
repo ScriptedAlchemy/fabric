@@ -174,3 +174,13 @@ test("the first provider of a jobs Span is its small origin and needs no room fo
   assert.equal(placed.memoryMiB, 8192);
   assert.throws(() => placeEnvironment({ ...record, members: ["b", "a", "c"] }, views), /Provider a cannot admit/);
 });
+
+test("a Span opens on the machines that run its root's programs", () => {
+  const roots = { freeCores: 8, freeMemoryMiB: 8192, freeGuestBudgetMiB: 8192, roots: { cached: [], stagingBytes: 0 } };
+  const native = architecture => ({ backends: [...providerCapabilities.backends, nativeBackend], architecture, limits: { ...providerCapabilities.limits, cores: 8, maxGuestMemoryMiB: 8192 } });
+  const views = [provider("a", roots, native("amd64")), provider("b", roots, native("amd64")), provider("c", roots, native("arm64"))];
+  const record = { name: "live", placement: "span", members: ["a", "b"], root: "/root.tar", jobs: true, cpus: 4, memoryMiB: 2048 };
+  assert.deepEqual(placeEnvironment({ ...record, architecture: "amd64" }, views).providers.map(view => view.capabilities.name), ["a", "b"]);
+  assert.throws(() => placeEnvironment({ ...record, architecture: "arm64" }, views), /Provider a cannot admit/);
+  assert.throws(() => placeEnvironment({ ...record, members: ["a", "c"], architecture: "amd64" }, views), /Provider c cannot admit/);
+});
