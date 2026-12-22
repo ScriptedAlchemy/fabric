@@ -214,10 +214,13 @@ async function preallocate(file: FileHandle, path: string, bytes: number, signal
   await allocated(file, path, bytes, "allocation");
 }
 
-/** mkfs.ext4 can discard the file's preallocated blocks unless given nodiscard. */
+/**
+ * mkfs.ext4 can discard the file's preallocated blocks unless given nodiscard. A growing disk is a new sparse file
+ * that reads as zeros, so writing out its empty journal would only take host space.
+ */
 async function formatExt4(file: FileHandle, path: string, bytes: number, grows: boolean, signal: AbortSignal): Promise<WorkDisk["filesystem"]> {
   const uuid = randomUUID();
-  await runDiskTool("mkfs.ext4", ["-q", "-F", "-b", "4096", "-I", "256", "-i", String(workDiskBytesPerInode), "-m", "0", "-U", uuid, "-E", "nodiscard"],
+  await runDiskTool("mkfs.ext4", ["-q", "-F", "-b", "4096", "-I", "256", "-i", String(workDiskBytesPerInode), "-m", "0", "-U", uuid, "-E", `nodiscard${grows ? ",lazy_journal_init=1" : ""}`],
     file, path, signal);
   if (!grows) await allocated(file, path, bytes, "formatting");
   const superblock = Buffer.alloc(1024);
