@@ -4,6 +4,8 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -47,13 +49,18 @@ func (s *script) Close() error                      { return nil }
 // chunks pumps the script and returns the size of each chunk sent.
 func (s *script) chunks(before func(j *joiner, write int)) (sizes []int) {
 	s.clock = time.Unix(1000, 0)
-	j := newJoiner(s)
-	j.now = func() time.Time { return s.clock }
+	j := joinerOn(func() time.Time { return s.clock })
 	if before != nil {
 		s.before = func(write int) { before(j, write) }
 	}
-	pump(j, newAllowance(), func(b []byte) { sizes = append(sizes, len(b)) })
+	j.add(s, newAllowance(), func(b []byte) { sizes = append(sizes, len(b)) }).pump()
 	return sizes
+}
+
+func joinerOn(now func() time.Time) *joiner {
+	j := newJoiner()
+	j.now = now
+	return j
 }
 
 func every(gap time.Duration, writes int) *script {
@@ -126,11 +133,88 @@ func (l *lockstep) Read(p []byte) (int, error) {
 func TestExchangesOutsideInputLoseOneWindowInNine(t *testing.T) {
 	l := &lockstep{script: *every(pace, 90)}
 	start := l.clock
-	j := newJoiner(l)
-	j.now = func() time.Time { return l.clock }
-	pump(j, newAllowance(), func([]byte) { l.written = false })
+	joinerOn(func() time.Time { return l.clock }).add(l, newAllowance(), func([]byte) { l.written = false }).pump()
 	if lost, want := l.clock.Sub(start)-90*pace, 10*joinWindow; lost != want {
 		t.Fatalf("90 exchanges lost %v, want %v", lost, want)
+	}
+}
+
+// message is a process that sends each message as two writes a pace apart, then waits until both were sent. Its reply
+// comes by another way than its input.
+type message struct {
+	script
+	unsent int // writes of this message read so far
+}
+
+func (m *message) Read(p []byte) (int, error) {
+	if m.unsent == 2 {
+		m.clock = m.deadline
+		return 0, os.ErrDeadlineExceeded
+	}
+	m.unsent++
+	return m.script.Read(p)
+}
+
+func TestMessagesInTwoWritesLoseOneWindowInFiveExchanges(t *testing.T) {
+	const exchanges = 90
+	m := &message{script: *every(pace, 2*exchanges)}
+	start, sent := m.clock, 0
+	joinerOn(func() time.Time { return m.clock }).add(m, newAllowance(), func(b []byte) {
+		if sent += len(b); sent%2 == 0 {
+			m.unsent = 0
+		}
+	}).pump()
+	if lost, most := m.clock.Sub(start)-2*exchanges*pace, exchanges/5*joinWindow; lost > most {
+		t.Fatalf("%d exchanges lost %v, more than %v", exchanges, lost, most)
+	}
+}
+
+// watched tells when each read starts, which is after the joiner took what the read before it returned.
+type watched struct {
+	*os.File
+	reading chan struct{}
+}
+
+func (w watched) Read(p []byte) (int, error) {
+	w.reading <- struct{}{}
+	return w.File.Read(p)
+}
+
+func TestStdoutAndStderrGoInTheOrderTheyWereRead(t *testing.T) {
+	for name, order := range map[string]string{
+		"an error after a steady stream":  strings.Repeat("1", 20) + "2",
+		"an error inside a steady stream": strings.Repeat("1", 20) + "2" + strings.Repeat("1", 20),
+		"two streams in turn":             strings.Repeat("12", 100),
+		"two steady streams":              strings.Repeat(strings.Repeat("1", 12)+strings.Repeat("2", 12), 10),
+	} {
+		// Windows an hour long end only when something ends them.
+		j := joinerOn(func() time.Time { return time.Now().Add(time.Hour) })
+		var pumps sync.WaitGroup
+		var writers [2]*os.File
+		var reading [2]chan struct{}
+		var got []byte // the joiner emits under its lock
+		for i := range writers {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			writers[i], reading[i] = w, make(chan struct{}, 1)
+			s := j.add(watched{r, reading[i]}, newAllowance(), func(b []byte) { got = append(got, b...) })
+			pumps.Add(1)
+			go func() { defer pumps.Done(); s.pump() }()
+			<-reading[i]
+		}
+		for _, fd := range []byte(order) {
+			writers[fd-'1'].Write([]byte{fd})
+			<-reading[fd-'1']
+		}
+		for _, w := range writers {
+			w.Close()
+		}
+		pumps.Wait()
+		if string(got) != order {
+			t.Errorf("%s: sent %s, want %s", name, got, order)
+		}
 	}
 }
 
@@ -147,7 +231,7 @@ func TestPumpKeepsEveryByteOfARealPipe(t *testing.T) {
 		w.Close()
 	}()
 	allow, total := newAllowance(), 0
-	pump(newJoiner(r), allow, func(b []byte) {
+	newJoiner().add(r, allow, func(b []byte) {
 		for _, c := range b {
 			i := total / 2
 			if want := byte(i >> (8 * (total % 2))); c != want {
@@ -156,7 +240,7 @@ func TestPumpKeepsEveryByteOfARealPipe(t *testing.T) {
 			total++
 		}
 		allow.grant(int64(len(b)))
-	})
+	}).pump()
 	if total != 2*writes {
 		t.Fatalf("got %d bytes, want %d", total, 2*writes)
 	}
