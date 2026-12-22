@@ -693,8 +693,10 @@ const packet = (to, port) => {
 let received = Buffer.alloc(0);
 channel("gate-in").on("data", data => {
   received = Buffer.concat([received, data]);
-  if (received.length % 58 || received.at(34 - 58) !== 10) return;
-  writeFileSync(${JSON.stringify(counted)}, String(received.length / 58 - 1));
+  // More connections may follow the local packet in the same read, once the limit lets them.
+  const before = Array.from({ length: Math.floor(received.length / 58) }, (_, i) => received[i * 58 + 34]).indexOf(10);
+  if (before < 0) return;
+  writeFileSync(${JSON.stringify(counted)}, String(before));
   process.exit(1);
 });
 channel("gate-out").write(Buffer.concat([...Array.from({ length: 150 }, (_, i) => packet([203, 0, 113, 9], 1000 + i)), packet([10, 0, 2, 1], 1)]));
