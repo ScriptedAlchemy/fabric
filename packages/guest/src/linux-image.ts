@@ -51,6 +51,8 @@ export interface Disk {
   readOnly: boolean;
   /** Disable discard and write-zeroes on this disk in QEMU. */
   reserved?: boolean;
+  /** The reserved disk takes host blocks as the guest writes and frees them as it discards. */
+  grows?: boolean;
 }
 
 export interface LocalImage {
@@ -144,14 +146,17 @@ export function qemuArguments(arch: string, image: LocalImage, gate?: readonly [
     "-chardev", "stdio,id=console,signal=off", "-device", "virtio-serial-pci", "-device", "virtconsole,chardev=console",
     "-kernel", kernel, "-append", image.network === "direct" ? `${image.append} ip=dhcp` : image.append];
   if (initrd) args.push("-initrd", initrd);
-  for (const [index, { host, serial, readOnly, reserved }] of disks.entries()) {
+  for (const [index, { host, serial, readOnly, reserved, grows }] of disks.entries()) {
     // The work disk goes with its VM, so nothing the guest syncs there has to reach the host's disk.
     const cache = reserved && { cache: { "no-flush": true } };
+    const holes = grows && { discard: "unmap" };
     args.push("-blockdev", JSON.stringify({ driver: "raw", "node-name": `disk${index}`, "read-only": readOnly, ...cache,
-      file: { driver: "file", filename: host, "read-only": readOnly, ...cache } }),
+      file: { driver: "file", filename: host, "read-only": readOnly, ...cache, ...holes }, ...holes }),
       // A discard or a zeroing request can punch a hole in the host's file. Without them the guest writes zeros.
+      // A growing disk wants the holes. When the host has no block left, QEMU pauses the guest instead of failing its write.
       // QEMU would merge the requests the guest keeps at 1 MiB (limitRequests in the agent) into writes of many MiB.
-      "-device", `virtio-blk-pci,drive=disk${index},serial=${serial}${reserved ? ",discard=off,write-zeroes=off,request-merging=off" : ""}`);
+      "-device", `virtio-blk-pci,drive=disk${index},serial=${serial}${reserved
+        ? `${grows ? ",werror=enospc" : ",discard=off,write-zeroes=off"},request-merging=off` : ""}`);
   }
   return args;
 }

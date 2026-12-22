@@ -1,5 +1,8 @@
 import "../../../test/private-home.mjs";
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import { setTimeout } from "node:timers/promises";
 import test from "node:test";
 import { createHttpApplicationHost, serveApplicationHost } from "../src/http.ts";
@@ -279,4 +282,16 @@ test("a cancelled HTTP retain cannot attach its owner after rollback has release
   resume();
   await retained;
   await local.close("counter");
+});
+
+test("an HTTP application host that switches protocols unasked fails the call", async t => {
+  let closed = 0;
+  const server = createServer(socket => {
+    socket.on("error", () => {}).once("close", () => { closed++; });
+    socket.once("data", () => { socket.write("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: x\r\n\r\n"); });
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  await assert.rejects(createHttpApplicationHost({ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, token: "t".repeat(32) }), /switched protocols/);
+  while (!closed) await setTimeout(5, undefined, { signal: t.signal });
 });

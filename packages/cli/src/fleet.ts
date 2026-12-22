@@ -561,8 +561,9 @@ export async function runFleet(requested: RequestedGuest, reference: string | un
     const received = `fabric: ${provider} received ${bytes} root ${kind} bytes in ${Number(transferMs.toFixed(3))} ms${protocol === "rdma" ? " over RoCEv2" : ""}`;
     report(received + (kind === "archive" ? ` and built the root image in ${buildMs} ms.` : "."));
   }, onImageFetch: ({ provider, from, bytes, transferMs, buildMs }) => {
-    report(from === "machine" ? `fabric: ${provider} found the image on its machine. Nothing was downloaded.`
-      : `fabric: ${provider} fetched ${bytes} image bytes from the registry in ${transferMs} ms and built the root image in ${buildMs} ms.`);
+    const built = buildMs ? ` and built the root image in ${buildMs} ms` : "";
+    report(from === "machine" ? `fabric: ${provider} found the image on its machine${built}. Nothing was downloaded.`
+      : `fabric: ${provider} ${from === "peer" ? "copied" : "fetched"} ${bytes} image bytes from ${from === "peer" ? "providers on its network" : "the registry"} in ${transferMs} ms${built}.`);
   }, onEvent: event => {
     if (event.type === "accepted") {
       tracking.update({ placement: providerName(fleet.pool.registry.list(), event.provider), providers: [event.provider], state: "admitted" });

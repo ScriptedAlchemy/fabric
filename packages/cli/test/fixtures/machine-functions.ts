@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { greeting } from "./machine-greeting.ts";
 
@@ -33,4 +34,17 @@ export function fail(kind: string) {
 export function bad() { return { when: new Date(0) }; }
 export function large() { return "x".repeat(5 << 20); }
 export function quit(status: number) { process.exit(status); }
-export async function wait() { console.log("waiting"); await delay(600_000); }
+export async function wait() { console.log(process.pid); await delay(600_000); }
+export async function* build(target: string) {
+  for (let step = 0; step < 3; step++) yield { step, target };
+}
+export async function* breaks() { yield 1; throw new TypeError("after one"); }
+export async function* stops() { yield 1; process.exit(0); }
+export async function* endless(size: number) {
+  for (;;) {
+    console.error("made");
+    yield "x".repeat(size);
+  }
+}
+export async function read(path: string) { return (await readFile(path, "utf8")).trim(); }
+export function command(file: string, args: string[]) { execFileSync(file, args, { stdio: "pipe" }); }
