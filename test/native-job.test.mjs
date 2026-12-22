@@ -912,6 +912,29 @@ test("a KVM guest returns memory it has freed to the host", {
   }
 });
 
+test("a KVM guest returns the cache of a file it keeps to the host", {
+  skip: !probe.available ? probe.reason : probe.hypervisor !== "kvm" && "needs KVM",
+}, async () => {
+  const stop = new AbortController();
+  let readMemory, timer, held;
+  try {
+    // A slow host may see the first pages leave while the guest still writes, so this waits for no peak.
+    await assert.rejects(runNativeJob("sh", ["-c", "dd if=/dev/zero of=/tmp/kept bs=1M count=1024 2>/dev/null; sync; echo WRITTEN; sleep 600"], {
+      cpus: 1, memoryMiB: 2048, workDiskMiB: 1536, timeoutMs: 300_000, signal: stop.signal,
+      onResidentMemory: read => { readMemory = read; },
+      onStdout: chunk => {
+        if (!chunk.toString().includes("WRITTEN")) return;
+        timer = setInterval(() => {
+          held = readMemory();
+          if (held && held.residentMiB + held.swappedMiB < 1024) stop.abort(new Error("returned"));
+        }, 200);
+      },
+    }), /returned/, `the host holds ${JSON.stringify(held)} for a guest that keeps a 1024 MiB file`);
+  } finally {
+    clearInterval(timer);
+  }
+});
+
 test("a KVM probe tells a missing device from a missing permission", { skip: process.getuid?.() === 0 && "root opens any file" }, async () => {
   const directory = await mkdtemp(join(tmpdir(), "native-job-kvm-"));
   try {

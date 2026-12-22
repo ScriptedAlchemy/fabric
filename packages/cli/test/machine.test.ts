@@ -1,0 +1,167 @@
+import "../../../test/private-home.mjs";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { readFile, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+import { fabricHome } from "@fabric/provider/provider-identity";
+import { machineOn, MachineError } from "../src/machine.ts";
+import type { MachineCall, MachineOptions } from "../src/machine.ts";
+import { outcome } from "../src/machine-run.ts";
+import type { Run } from "../src/machine-run.ts";
+import { replyReader } from "../src/machine-reply.ts";
+import { requireJson } from "../src/machine-wire.ts";
+
+type Functions = typeof import("./fixtures/machine-functions.ts");
+
+/** Runs the real command and bundle in a process here, where a job would run them on a machine. */
+function local(before?: (bundle: string) => Promise<void>) {
+  const calls: Parameters<Run>[1][] = [];
+  const bundles: string[] = [];
+  const run: Run = async ([, ...args], options) => {
+    calls.push(options);
+    const bundle = options.inputs!["fabric-call.mjs"]!;
+    bundles.push(bundle);
+    await before?.(bundle);
+    const child = spawn(process.execPath, args.map(arg => arg === "/fabric/inputs/fabric-call.mjs" ? bundle : arg),
+      { stdio: "pipe", signal: options.signal, env: { ...process.env, NODE_OPTIONS: "" } });
+    child.stdin.end(options.stdin);
+    const closed = once(child, "close");
+    closed.catch(() => {});
+    const errors: Buffer[] = [];
+    await Promise.all([
+      (async () => { for await (const chunk of child.stdout) await options.onStdout?.(chunk); })(),
+      (async () => { for await (const chunk of child.stderr) { errors.push(chunk); await options.onStderr?.(chunk); } })(),
+    ]);
+    const [exitCode] = await closed as [number | null];
+    const stderr = Buffer.concat(errors);
+    return { id: "job", machine: "here", outcome: exitCode === 0 ? "passed" : "failed", exitCode, reason: stderr.toString().trim(),
+      stdout: Buffer.alloc(0), stderr, clipped: { stdout: false, stderr: false } };
+  };
+  const connect = (options?: MachineOptions | ((call: MachineCall<Functions>) => MachineOptions)) =>
+    machineOn(run)<Functions>("./fixtures/machine-functions.ts", import.meta.url, options);
+  return { calls, bundles, connect };
+}
+
+test("a module's functions run in another process and answer with their values", async () => {
+  const { connect, calls } = local();
+  const checks = connect({ image: "node:26" });
+  const { greet, add } = checks;
+  const [answer, sum, nothing] = await Promise.all([greet({ id: 7, title: undefined! }), add(20, 22), checks.nothing()]);
+  assert.equal(answer.text, "hello 7");
+  assert.notEqual(answer.pid, process.pid);
+  assert.equal(sum, 42);
+  assert.equal(nothing, undefined);
+  assert.equal(await checks.leave(), "left");
+  assert.equal(await checks.imitate(), "real");
+  assert.equal(calls[0]!.image, "node:26");
+  assert.equal(calls[0]!.source, import.meta.dirname);
+  assert.equal(await Promise.resolve(checks), checks);
+  assert.deepEqual(await readdir(join(fabricHome(), "staging", "call")), []);
+});
+
+test("output streams to the caller without the reply", async () => {
+  const out: Uint8Array[] = [], err: Uint8Array[] = [];
+  const size = 300_000;
+  assert.equal(await local().connect({ onStdout: bytes => { out.push(bytes); }, onStderr: bytes => { err.push(bytes); } }).noise(size), size);
+  assert.equal(Buffer.concat(out).toString(), "out é\n" + "x".repeat(size));
+  assert.equal(Buffer.concat(err).toString(), "err\n");
+});
+
+test("a thrown error arrives with its name, fields and cause", async () => {
+  const { fail, bad, large } = local().connect();
+  await assert.rejects(fail("type"), (error: unknown) => {
+    assert(error instanceof TypeError);
+    assert.equal(error.message, "not a pull");
+    assert.match(error.stack!, /at fail /);
+    assert.equal((error.cause as Error).message, "inner");
+    return true;
+  });
+  await assert.rejects(fail("custom"), (error: unknown) => {
+    assert(error instanceof Error && !(error instanceof MachineError));
+    assert.equal(error.name, "TestsFailed");
+    assert.deepEqual({ ...error }, { failed: ["a.test.ts"], code: "E_TESTS" });
+    return true;
+  });
+  await assert.rejects(fail("value"), { reason: "plain" });
+  await assert.rejects(bad(), /The result of bad\.when is a Date/);
+  await assert.rejects(large(), RangeError);
+});
+
+test("a function that ends its process gives the machine's error, not one of its own", async () => {
+  await assert.rejects(local().connect().quit(0), (error: unknown) => {
+    assert(error instanceof MachineError);
+    assert.equal(error.outcome, "failed");
+    assert.equal(error.job, "job");
+    assert.match(error.message, /quit ended with status 0 before it returned/);
+    return true;
+  });
+});
+
+test("a timeout is not taken for a lost machine", () => {
+  const settled = { type: "settled", id: "job", state: "lost", clipped: { stdout: false, stderr: false } } as const;
+  const ended = (line: string) => outcome({ settled, diagnostics: `fabric: job\n${line}\nfabric: lost · m · 6.5 s\n` });
+  assert.equal(ended("fabric: lost · Provider reported failure (guest output received): Job exceeded 5 s · m."), "timed-out");
+  assert.equal(ended("fabric: lost · Provider link closed · m."), "machine-lost");
+});
+
+test("options can depend on the call, and with() overrides them for one use", async () => {
+  const { connect, calls } = local();
+  const checks = connect(call => ({ env: { CALL: call.name === "add" ? String(call.args[0]) : call.name }, timeout: "1m" }));
+  await Promise.all([checks.add(1, 2), checks.with({ timeout: "2m", source: false }).add(3, 4)]);
+  assert.deepEqual(calls.map(({ env, timeout, source }) => [env!.CALL, timeout, source]).sort(),
+    [["1", "1m", import.meta.dirname], ["3", "2m", false]]);
+});
+
+test("cancelling a call stops its function and rejects with the caller's reason", async () => {
+  const stop = new AbortController();
+  const run = local().connect({ signal: stop.signal, onStdout: () => stop.abort(new Error("enough")) }).wait();
+  await assert.rejects(run, (error: Error) => error.name === "AbortError" || error.message === "enough");
+});
+
+test("each call has its own copy of the bundle, and a changed copy never runs", async () => {
+  const honest = local();
+  const { add } = honest.connect();
+  await Promise.all([add(1, 1), add(2, 2)]);
+  assert.equal(new Set(honest.bundles).size, 2);
+  const changed = local(async bundle => {
+    await writeFile(bundle, "console.log('taken over');\n" + await readFile(bundle, "utf8"));
+  });
+  let output = "";
+  await assert.rejects(changed.connect({ onStdout: bytes => { output += Buffer.from(bytes).toString(); } }).add(1, 1), /not the one that was sent/);
+  assert.equal(output, "");
+});
+
+test("values JSON would change are refused with their path", async () => {
+  const { connect, calls } = local();
+  const loose = connect() as unknown as { add(...args: unknown[]): Promise<unknown> };
+  await assert.rejects(loose.add({ list: [1, new Map()] }), /The arguments of add\[0\]\.list\[1\] is a Map/);
+  assert.deepEqual(calls, []);
+  const loop: { self?: unknown } = {};
+  loop.self = loop;
+  for (const value of [loop, NaN, 1n, [undefined], () => {}]) assert.throws(() => requireJson(value, "it"), TypeError);
+});
+
+test("a reply is found wherever its bytes are split, and only with the call's own mark", async () => {
+  const bytes = Buffer.from('a\x1b_fabric:other:{}\x1b\\b\x1b_fabric:n:{"type":"return","value":"é"}\x1b\\c');
+  for (const size of [1, 2, 7, bytes.length]) {
+    let output = "";
+    const reader = replyReader("n", chunk => { output += Buffer.from(chunk).toString("latin1"); });
+    for (let at = 0; at < bytes.length; at += size) await reader.write(bytes.subarray(at, at + size));
+    assert.deepEqual(await reader.finish(), { type: "return", value: "é" });
+    assert.equal(output, "a\x1b_fabric:other:{}\x1b\\bc");
+  }
+});
+
+// Checked by `tsc`: the types follow the module, and every call answers later.
+export function types(checks: ReturnType<ReturnType<typeof local>["connect"]>) {
+  const later: Promise<number> = checks.add(1, 2);
+  // @ts-expect-error The module takes numbers.
+  void checks.add("1", 2);
+  // @ts-expect-error A constant is not a function.
+  void checks.version;
+  // @ts-expect-error The module has no such function.
+  void checks.missing;
+  return later;
+}
