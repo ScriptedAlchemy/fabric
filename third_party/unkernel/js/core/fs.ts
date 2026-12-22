@@ -45,6 +45,8 @@ export interface FsAttr {
 	atimeMs?: number;
 	mtimeMs?: number;
 	ctimeMs?: number;
+	/** When the host created the inode, 0 when it cannot say. The guest never sees it. */
+	birthtimeNs?: bigint;
 	/** Inode number (with `dev`). Without it one is derived from the path. */
 	ino?: number | bigint;
 	/** Device number, combined with `ino` (only needed when one tree spans devices). */
@@ -72,6 +74,12 @@ export interface FsDirEntry {
 	/** The inode number and device, as getattr gives them (else one is derived from the path). */
 	ino?: number | bigint;
 	dev?: number | bigint;
+}
+
+/** Who creates a name: the uid the guest acts as and the group its kernel chose. Absent when the guest named none. */
+export interface FsOwner {
+	uid?: number;
+	gid?: number;
 }
 
 export interface FsSetAttr {
@@ -207,10 +215,13 @@ export interface Fs {
 	 * file it opened, after any truncation, in one call. Without it an open asks getattr first.
 	 */
 	openAttr?(path: string, flags: FsOpenFlags): MaybePromise<{ file: FsFile; attr: FsAttr }>;
-	/** Create a regular file (EEXIST if the name exists) and return it open for reading and writing. */
-	create?(path: string, mode: number, options?: { append?: boolean }): MaybePromise<FsFile>;
-	mkdir?(path: string, mode: number): MaybePromise<void>;
-	symlink?(path: string, target: string): MaybePromise<void>;
+	/**
+	 * Create a regular file (EEXIST if the name exists) and return it open for reading and writing. create, mkdir and
+	 * symlink receive the creator, for a backend that records owners; nodeFs does not.
+	 */
+	create?(path: string, mode: number, options?: { append?: boolean } & FsOwner): MaybePromise<FsFile>;
+	mkdir?(path: string, mode: number, owner?: FsOwner): MaybePromise<void>;
+	symlink?(path: string, target: string, owner?: FsOwner): MaybePromise<void>;
 	readlink?(path: string): MaybePromise<string>;
 	/** `dir`: rmdir (ENOTEMPTY unless empty), else unlink. */
 	remove?(path: string, dir: boolean): MaybePromise<void>;

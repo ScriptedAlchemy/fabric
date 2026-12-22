@@ -255,7 +255,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
     }
     // Create on the host so the elected member only needs to open the seed file over 9P.
     await writeFile(join(shared, ".seed-pending"), "", { flag: "wx", mode: 0o600 });
-    ({ response } = await publishExport(home, { name, directory: shared, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: maxGrantTtlMs },
+    ({ response } = await publishExport(home, { name, directory: shared, mode: "rw", allow: providers.map(({ id }) => id), ttlMs: maxGrantTtlMs, guestOwners: true },
       scratch.publicationId, io.signal));
     const stopSpan = new AbortController();
     const stopSeed = new AbortController();

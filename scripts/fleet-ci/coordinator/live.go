@@ -170,6 +170,9 @@ func (d *dispatcher) settle(ctx context.Context, held []heldSpan) (covered int, 
 			default:
 				log.Printf("runner %s on %s exited %d", r.Name, job.Member, job.Code)
 			}
+			if known && (job.Lost || job.Code != 0) && job.Tail != "" {
+				log.Printf("runner %s ended with %q", r.Name, job.Tail)
+			}
 			if known && !job.Lost && job.Code != 0 {
 				d.hold[job.Member] = d.now().Add(retrySlotAfter)
 			}

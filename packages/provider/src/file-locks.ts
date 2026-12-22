@@ -1,6 +1,8 @@
 import { Buffer } from "node:buffer";
 import { encodePeerPath, peerLockStatus } from "@fabric/contract/peer";
 import type { PeerLockRequest } from "@fabric/contract/peer";
+import { createFileOwners } from "./file-owners.ts";
+import type { FileOwners } from "./file-owners.ts";
 import { fileDescriptors } from "@fabric/peer/native";
 import type { FileDescriptorBudget, NativeFileLocks } from "@fabric/peer/native";
 
@@ -165,8 +167,11 @@ export type OpenFileLocks = ReturnType<ReturnType<typeof createFileLocks>>;
 export interface ExportFileTables {
   readonly openLocks: ReturnType<typeof createFileLocks>;
   readonly descriptors: FileDescriptorBudget;
+  /** Guest ownership for one export. */
+  openOwners(): FileOwners;
 }
 
 export function createExportFileTables(native?: NativeFileLocks): ExportFileTables {
-  return { openLocks: createFileLocks(native), descriptors: native?.fileDescriptors ?? fileDescriptors };
+  return { openLocks: createFileLocks(native), descriptors: native?.fileDescriptors ?? fileDescriptors,
+    openOwners: () => createFileOwners(native) };
 }

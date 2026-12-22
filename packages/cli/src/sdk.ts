@@ -362,14 +362,19 @@ export function createFabric(options: { home?: string; project?: string; manifes
         if (config.resources === "available" && remote.supportsAvailableResources !== true) {
           throw new Error("The selected Fabric remote does not support resources: available.");
         }
+        // A remote from before this option would ignore it and open guests with separate memory.
+        if (config.memory !== undefined && remote.supportsCoherentMemory !== true) {
+          throw new Error("The selected Fabric remote does not support coherent memory.");
+        }
         const span = await remote.openSpan(config);
         const application = releasesIn(span.workspace);
         let report: ReturnType<OpenSpan["close"]> | undefined;
         const close = () => report ??= (async () => {
           let closed: Awaited<ReturnType<OpenSpan["close"]>>;
-          try { await application.close(); }
+          let stopped: string | undefined;
+          try { stopped = await application.close(); }
           finally { closed = await span.close(); }
-          return closed;
+          return stopped === undefined ? closed : { ...closed, error: closed.error ? `${closed.error} ${stopped}` : stopped };
         })().finally(() => { sessions.delete(handle); });
         const workspace = span.workspace?.path;
         const handle: FabricSession = { close, members: span.members, ended: () => span.ended(),
@@ -378,7 +383,7 @@ export function createFabric(options: { home?: string; project?: string; manifes
             return retain(application.import(contract, { ...options, signal: clientSignal(options.signal) }));
           },
           run(file, args, options = {}) {
-            const cwd = options.cwd ?? (config.resources === "available" ? workspace : undefined);
+            const cwd = options.cwd ?? (config.resources === "available" || config.memory === "coherent" ? workspace : undefined);
             return retain(span.run(file, args, { ...options, ...(cwd && { cwd }), signal: clientSignal(options.signal) }));
           },
           async [Symbol.asyncDispose]() { await close(); } };

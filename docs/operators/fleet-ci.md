@@ -37,6 +37,8 @@ The coordinator publishes the two free counts and the time of the oldest positiv
 
    The image holds the Alpine guest that the locked `unkernel` package would download, in `UNKERNEL_CACHE_DIR`. The build fails if `package-lock.json` locks another version. After such an update, change `UNKERNEL_VERSION` and both digests in the recipe, then rebuild and repin both images. Hosted runners keep the same files in an Actions cache.
 
+   The image also holds what jobs would otherwise download each time: the exact Go that `go.mod` names, the archives of the Go modules, the locked npm packages and, on x64, headless Chromium. A job whose lockfiles moved on downloads the difference, so an older image still works. Rebuild it when those downloads grow. The build pins the digest of Chromium's files, so it fails after a Playwright update until you check the new browser and replace `CHROMIUM_FILES_SHA256` with the digest from the error. Always build from `main`, because every job trusts what the image holds. A pull request's lockfile must not decide it.
+
    ```sh
    docker build --build-context repository=. -t fabric-ci:arm64 scripts/fleet-ci
    docker image inspect --format '{{.Id}} {{.Architecture}}' fabric-ci:arm64
@@ -54,7 +56,7 @@ The coordinator publishes the two free counts and the time of the oldest positiv
    }
    ```
 
-4. Build on a trusted machine with Go 1.27.4 or later. Use `GOARCH=amd64` for an x64 submitter.
+4. Build on a trusted machine with Go 1.27.5 or later. Use `GOARCH=amd64` for an x64 submitter.
 
    ```sh
    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go -C scripts/fleet-ci/coordinator build -trimpath -mod=readonly -o "$PWD/fabric-ci-coordinator" .
@@ -82,7 +84,7 @@ The executable also accepts `serve` and `worker INSTANCE`. The coordinator calls
 - **Losses.** When the origin is lost, the dispatcher opens another Span at once and then waits longer after each failure, up to 10 minutes. A lost runner's job is never run again. Its registration is removed as soon as GitHub ends the job.
 - **Restarts.** Each Span belongs to a holder process that outlives the dispatcher. A restarted dispatcher finds its Spans and runners under `~/.local/share/fabric-ci/live-state`.
 - **Replacement.** The dispatcher opens the next Span when its configuration or its own Span code changes, after 6.5 hours, or when a missing member has returned. New jobs go to the next Span once it is ready. The old one ends with its last job, or after 60 minutes. Members need a provider that allows 8-hour jobs. The next guest is admitted only while its full size is free beside the old one, so leave that much room when you choose `memoryMiB`. If it never fits, the old Span stops taking jobs an hour before the limit and the signal goes down until the next one opens.
-- **Private networks.** Each member blocks private IPv4 ranges and IPv6 before it takes a job. A member that cannot takes none.
+- **Slow disks.** Neither the dispatcher nor the origin needs a particular machine. Any enrolled Linux host will do, but choose one whose disk is not busy, such as gx10-dd3d or gx10-6a8d for ARM64 and ubuntu-main for x64. A slow state write delays only the next start. A runner's own output stays in memory, and its last 2,000 characters are logged if it fails.
 
 Set `~/.config/fabric-ci-live.json`, mode 0600. Leave out an architecture to run without it. `fabric` and `home` choose the build and enrollment that open the Span, so an update changes them and restarts the service.
 
@@ -91,7 +93,7 @@ Set `~/.config/fabric-ci-live.json`, mode 0600. Leave out an architecture to run
   "repository": "ScriptedAlchemy/fabric",
   "arm64": {
     "setId": 1, "fabric": "/opt/fabric/bin/fabric", "home": "/home/ci/.fabric", "image": "sha256:ARM64_IMAGE_ID",
-    "origin": "acer-origin", "members": ["acer", "gx10-6a8d", "gx10-dd3d"], "cpus": 20, "memoryMiB": 98304
+    "origin": "gx10-dd3d-origin", "members": ["acer", "gx10-6a8d", "gx10-dd3d"], "cpus": 20, "memoryMiB": 98304
   }
 }
 ```
@@ -110,7 +112,7 @@ Install Xcode, and Node.js 26, the GitHub CLI and `zstd` with Homebrew. Sign in 
 node scripts/fleet-ci/mac-runner.mjs install
 ```
 
-This verifies the pinned Actions runner, copies it with the service files to `~/.local/share/fabric-ci-mac`, and starts the `com.fabric.ci-mac` LaunchAgent. Before it touches a running service, the install starts one trial runner with the new files under a label no workflow uses. If that runner does not reach "Listening for Jobs" within a minute, the install fails and the old service keeps running. Run it again to update the service, when no job is running, because it restarts all three runners. `mac-runner.mjs check` runs only the trial. The agent keeps three single-use runners registered, so three jobs can run at once. Each has its own directory under `/Users/Shared/fabric-ci-mac`, which the agent deletes after the job. While GitHub reports any of them online, the repository variable `FABRIC_MAC_RUNNER` holds its label. The agent deletes the variable when it stops or loses them all, and new runs then use hosted runners. If the Mac loses power or its network, delete the variable yourself. Further jobs queue for the next free runner.
+This verifies the pinned Actions runner, Node.js and Go, adds the archives of the Go modules, copies it with the service files to `~/.local/share/fabric-ci-mac`, and starts the `com.fabric.ci-mac` LaunchAgent. Before it touches a running service, the install starts one trial runner with the new files under a label no workflow uses. If that runner does not reach "Listening for Jobs" within a minute, the install fails and the old service keeps running. Run it again to update the service, when no job is running, because it restarts all three runners. `mac-runner.mjs check` runs only the trial. The agent keeps three single-use runners registered, so three jobs can run at once. Each has its own directory under `/Users/Shared/fabric-ci-mac`, which the agent deletes after the job. While GitHub reports any of them online, the repository variable `FABRIC_MAC_RUNNER` holds its label. The agent deletes the variable when it stops or loses them all, and new runs then use hosted runners. If the Mac loses power or its network, delete the variable yourself. Further jobs queue for the next free runner.
 
 The [job hook](../../scripts/fleet-ci/hook.mjs) accepts only the `route` and `mac-helper` jobs of a same-repository pull request. A [sandbox profile](../../scripts/fleet-ci/mac-runner.sb) limits writes to the job directory. It blocks the owner's home directory, other volumes, the keychain, local services and other processes, including the other jobs: a job cannot read their files, arguments or environment, or signal them. The job runs as the same macOS user and can reach the local network, so this boundary is weaker than a guest's. Give branch write access only to people you would let run code on that Mac.
 

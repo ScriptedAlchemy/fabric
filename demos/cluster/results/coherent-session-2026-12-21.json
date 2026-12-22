@@ -1,0 +1,211 @@
+{
+  "date": "2026-12-21",
+  "scope": "One coherent ARM64 Linux guest opened with fabric.session({ memory: 'coherent' }) on two physical GB10 hosts, an ASUS GX10 (primary) and an Acer Veriton GN100 (peer). The working set exceeds the 512 MiB each host was configured to contribute. It does not exceed what either host could physically supply (about 121 GiB), so this does not show capacity beyond one host. Both hosts ran inference and other work throughout, workers ran at nice 10, and the session and loss proofs are single runs.",
+  "method": [
+    "At commit b6b8cd45: node scripts/coherent-session.mjs HOME 270, with 512 MiB and one vCPU per host. It checks one boot ID from a program, the two-thread probe and the import; 2,048 atomic increments and a futex wake across hosts; and 270 MiB filled and verified by each thread.",
+    "Loss: SIGKILL to the peer worker while a command held pages on both hosts.",
+    "Cost: coherent-guest-bench 0 1 2 7 in one guest with two vCPUs on the primary and one on the peer, alternating same-host and cross-host cases in each round. The first word of every cache line is checked after each pass. This ran on the same worker and guest image before the commit.",
+    "Control: 4 KiB request and reply over plain TCP on the same cable, 5,000 round trips from Python."
+  ],
+  "kernelSha256": "347e6d9a6e92dd0ae76e45fb607543d25fa4547d256b71915ffa71e22e3898bf",
+  "initrdSha256": "8ddacfdf0fa78db79f5554c8d7b5a21ff3023681f9141010a0833ec5b2f561fb",
+  "workerSha256": "f563be9ae9cd237ad93ea42f424a1a93149674120c9b1985b2119e5d8da41f3c",
+  "hosts": [
+    {
+      "hostname": "gx10-6a8d",
+      "role": "primary",
+      "machineIdSha256Prefix": "22fff1fabc70e36b"
+    },
+    {
+      "hostname": "gn100-77ed",
+      "role": "peer",
+      "machineIdSha256Prefix": "e3dd7c829e5d610f"
+    }
+  ],
+  "link": {
+    "transport": "tls-tcp",
+    "addresses": [
+      "10.77.14.1",
+      "10.77.14.2"
+    ],
+    "mbps": 200000,
+    "plainTcp4KiBRoundTripUsP50": 38.0
+  },
+  "session": {
+    "backingLimitBytesPerHost": 536870912,
+    "guestWorkingBytes": 566231040,
+    "steps": [
+      {
+        "atMs": 286,
+        "step": "opening"
+      },
+      {
+        "atMs": 2514,
+        "step": "open",
+        "members": [
+          {
+            "provider": {
+              "id": "SHA256:ecd5e371bdec5b78d37933a5562b8a37596601c107e794040a4b09c059f0731b",
+              "name": "coherent-memory"
+            },
+            "member": "coherent",
+            "cpus": 2,
+            "kernel": "7.3.10",
+            "arch": "aarch64"
+          }
+        ],
+        "workspace": "/workspace"
+      },
+      {
+        "atMs": 2696,
+        "step": "program",
+        "boot": "af3e20f2-b6fc-4b0d-aa1e-e20ca62682b4",
+        "cpus": "2"
+      },
+      {
+        "atMs": 8682,
+        "step": "probe",
+        "stdout": "coherent pass boot=af3e20f2-b6fc-4b0d-aa1e-e20ca62682b4 cpus=0,1 atomic=2048 futex=ok file=ok workingBytes=566231040"
+      },
+      {
+        "atMs": 20364,
+        "step": "import",
+        "platform": "linux",
+        "boot": "af3e20f2-b6fc-4b0d-aa1e-e20ca62682b4",
+        "pid": 76,
+        "workspace": "/workspace",
+        "asset": "coherent asset"
+      },
+      {
+        "atMs": 21047,
+        "step": "cancelled"
+      },
+      {
+        "atMs": 22906,
+        "step": "closed",
+        "processes": 7
+      }
+    ],
+    "pagers": [
+      "primary pager: pageBytes=4096 faults=194224 requests=32598 upgrades=34510 sent=42783 received=32598 discarded=31063 payloadBytes=175239168 peakBackingBytes=451198976",
+      "peer pager: pageBytes=4096 faults=151394 requests=42783 upgrades=28128 sent=32598 received=42783 discarded=37488 payloadBytes=133521408 peakBackingBytes=313511936"
+    ]
+  },
+  "loss": {
+    "reportedAfterMs": 828,
+    "commandExitCode": null,
+    "laterCommandFailed": true,
+    "closeReportedLoss": true,
+    "remainingWorkers": 0
+  },
+  "cost": {
+    "handoffUs": {
+      "sameHost": {
+        "median": 2.679,
+        "min": 0.583,
+        "max": 10.221
+      },
+      "crossHost": {
+        "median": 794.789,
+        "min": 397.172,
+        "max": 948.005
+      }
+    },
+    "pass32MiBMs": {
+      "owned": {
+        "median": 1.715,
+        "min": 1.012,
+        "max": 5.387
+      },
+      "moved": {
+        "median": 3089.623,
+        "min": 1877.876,
+        "max": 3976.732
+      }
+    },
+    "rounds": [
+      {
+        "round": 0,
+        "handoffUs": {
+          "sameHost": 2.679,
+          "crossHost": 397.172
+        },
+        "pass32MiBMs": {
+          "owned": 1.329,
+          "moved": 3094.063
+        }
+      },
+      {
+        "round": 1,
+        "handoffUs": {
+          "sameHost": 0.794,
+          "crossHost": 948.005
+        },
+        "pass32MiBMs": {
+          "owned": 3.13,
+          "moved": 3089.623
+        }
+      },
+      {
+        "round": 2,
+        "handoffUs": {
+          "sameHost": 4.268,
+          "crossHost": 794.789
+        },
+        "pass32MiBMs": {
+          "owned": 2.466,
+          "moved": 3976.732
+        }
+      },
+      {
+        "round": 3,
+        "handoffUs": {
+          "sameHost": 0.583,
+          "crossHost": 759.051
+        },
+        "pass32MiBMs": {
+          "owned": 1.715,
+          "moved": 3308.682
+        }
+      },
+      {
+        "round": 4,
+        "handoffUs": {
+          "sameHost": 6.622,
+          "crossHost": 920.949
+        },
+        "pass32MiBMs": {
+          "owned": 1.012,
+          "moved": 1877.876
+        }
+      },
+      {
+        "round": 5,
+        "handoffUs": {
+          "sameHost": 0.938,
+          "crossHost": 519.687
+        },
+        "pass32MiBMs": {
+          "owned": 1.306,
+          "moved": 2001.942
+        }
+      },
+      {
+        "round": 6,
+        "handoffUs": {
+          "sameHost": 10.221,
+          "crossHost": 824.951
+        },
+        "pass32MiBMs": {
+          "owned": 5.387,
+          "moved": 3024.23
+        }
+      }
+    ],
+    "pagers": [
+      "primary pager: pageBytes=4096 faults=261335 requests=87729 upgrades=99638 sent=100428 received=87729 discarded=86380 payloadBytes=411353088 peakBackingBytes=213712896",
+      "peer pager: pageBytes=4096 faults=204002 requests=100428 upgrades=86058 sent=87729 received=100428 discarded=100002 payloadBytes=359337984 peakBackingBytes=35696640"
+    ],
+    "limiter": "A page read and then written takes two exchanges, a read request and a write upgrade. The two pagers counted 188,157 and 185,696 of them. Exchanges take several times the 38 us wire round trip, so most of the time is attributed to fault delivery, thread wakeups and remapping. That attribution is inferred; no profile was taken. RoCEv2 was not measured."
+  }
+}

@@ -192,8 +192,8 @@ export async function history(home = fabricHome()) {
     db.close();
     throw error;
   }
-  const save = db.prepare("UPDATE jobs SET details=?, finished=? WHERE id=? AND finished IS NULL");
-  const reader = jobReader(db, job => save.run(JSON.stringify(job), job.finished ?? null, job.id));
+  const store = db.prepare("UPDATE jobs SET details=?, finished=? WHERE id=? AND finished IS NULL");
+  const reader = jobReader(db, job => store.run(JSON.stringify(job), job.finished ?? null, job.id));
   const { list, find } = reader;
   function compact() {
     // Keep small gaps for new logs. Repack an idle history after a large expiry, including older free pages.
@@ -233,7 +233,7 @@ export async function history(home = fabricHome()) {
       const job: Job = { ...spec, id: randomUUID(), started: Date.now(), state: "starting" };
       const ownerStart = processStart(process.pid);
       const details = () => JSON.stringify(job.finished === undefined ? { ...job, ownerStart } : job);
-      const update = () => save.run(details(), job.finished ?? null, job.id);
+      const update = () => store.run(details(), job.finished ?? null, job.id);
       const stop = new AbortController();
       const signal = AbortSignal.any([parent, stop.signal]);
       const cancellation = db.prepare("SELECT cancelled FROM jobs WHERE id=?");
@@ -249,32 +249,37 @@ export async function history(home = fabricHome()) {
       let historyFailure: Error | undefined;
       const published = () => job.verification?.status === "verified" && job.verification.artifacts;
       let buffer = Buffer.allocUnsafe(64 * 1024);
+      let unsaved = false;
       function flush() {
         if (pending) append.run(buffer.subarray(0, pending), job.id);
         pending = 0;
       }
-      function flushUnlessBusy() {
-        if (!pending) return;
+      /**
+       * Use the history only if no other process holds it. A job must neither fail nor stall because the file is
+       * busy, so what could not be written waits for the timer.
+       */
+      function unlessBusy(use: () => void) {
         db.exec("PRAGMA busy_timeout = 0");
         try {
-          flush();
+          use();
         } catch (error) {
           if (!isSqliteBusy(error)) throw error;
         } finally {
           db.exec(`PRAGMA busy_timeout = ${historyTimeoutMs}`);
         }
       }
-      function makeLogSpace() {
-        flushUnlessBusy();
-        if (!pending) return;
-        const larger = Buffer.allocUnsafe(logLimit);
-        buffer.copy(larger, 0, 0, pending);
-        buffer = larger;
-      }
+      /** Followers stop at the clipped flag, so the output goes first. */
+      const save = () => unlessBusy(() => {
+        flush();
+        if (unsaved) update();
+        unsaved = false;
+      });
       const timer = setInterval(() => {
         try {
-          flushUnlessBusy();
-          if (cancellation.get(job.id)?.cancelled) stop.abort(new Error("Cancelled by fabric cancel."));
+          save();
+          unlessBusy(() => {
+            if (cancellation.get(job.id)?.cancelled) stop.abort(new Error("Cancelled by fabric cancel."));
+          });
         } catch (error) {
           if (!signal.aborted) {
             historyFailure = error instanceof Error ? error : new Error(String(error));
@@ -291,21 +296,24 @@ export async function history(home = fabricHome()) {
           exited(code) { exitCode = code; },
           output(bytes) {
             const take = Math.min(remaining, bytes.length);
-            if (pending + take > buffer.length) makeLogSpace();
-            if (take && (take >= buffer.length || remaining === logLimit)) append.run(bytes.subarray(0, take), job.id);
-            else if (take) {
-              buffer.set(bytes.subarray(0, take), pending);
-              pending += take;
+            const first = remaining === logLimit;
+            if (pending + take > buffer.length) save();
+            if (pending + take > buffer.length) {
+              const larger = Buffer.allocUnsafe(logLimit);
+              buffer.copy(larger, 0, 0, pending);
+              buffer = larger;
             }
+            buffer.set(bytes.subarray(0, take), pending);
+            pending += take;
             remaining -= take;
-            if (take < bytes.length && !job.clipped) {
-              // Followers stop at the clipped flag, so publish the retained tail first.
-              flush();
-              job.clipped = true;
-              update();
-            }
+            if (take < bytes.length && !job.clipped) job.clipped = unsaved = true;
+            if (first || unsaved) save();
           },
-          update(fields) { Object.assign(job, fields); update(); },
+          update(fields) {
+            Object.assign(job, fields);
+            unsaved = true;
+            save();
+          },
         });
         if (historyFailure && !published()) throw historyFailure;
         return status;
@@ -318,7 +326,14 @@ export async function history(home = fabricHome()) {
         throw error;
       } finally {
         clearInterval(timer);
-        flush();
+        // The result is worth a longer wait than one busy timeout, which covers 5 seconds.
+        const settle = (write: () => void) => {
+          for (let left = 12; ; left--) {
+            try { return write(); }
+            catch (error) { if (left === 1 || !isSqliteBusy(error)) throw error; }
+          }
+        };
+        settle(flush);
         if (signal.aborted && !historyFailure && !published()) {
           job.state = "cancelled";
           if (signal.reason === 130 || signal.reason === 143) job.problem = `Cancelled by ${signal.reason === 130 ? "SIGINT" : "SIGTERM"}.`;
@@ -336,7 +351,7 @@ export async function history(home = fabricHome()) {
         }
         job.finished = Date.now();
         if (job.distribution && localMedianMs !== undefined) job.distribution.localMedianMs = localMedianMs;
-        update();
+        settle(update);
         if (recordFd !== undefined) record(settlement(job));
       }
     },

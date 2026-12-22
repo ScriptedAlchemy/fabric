@@ -509,7 +509,7 @@ func processSpan(t *testing.T, runner ...string) (spanDir, generation) {
 	if err := os.Mkdir(filepath.Join(root, "bin"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	for name, content := range map[string]string{"cli": fakeFabric, "bin/grep": fakeTool, "bin/ip": "#!/bin/sh\n", "bin/sysctl": "#!/bin/sh\n"} {
+	for name, content := range map[string]string{"cli": fakeFabric, "bin/grep": fakeTool} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -544,7 +544,7 @@ func until(t *testing.T, d spanDir, condition func([]heldSpan) bool) []heldSpan 
 
 func TestAHeldSpanRunsPlacedRunnersAndDrains(t *testing.T) {
 	d, g := processSpan(t, "/bin/sh", "-c", `cat > "$FABRIC_HOME/$1.in"
-while [ ! -e "$FABRIC_HOME/$1.go" ]; do sleep 0.05; done; exit "$(cat "$FABRIC_HOME/$1.go")"`, "launcher")
+while [ ! -e "$FABRIC_HOME/$1.go" ]; do sleep 0.05; done; echo bye; exit "$(cat "$FABRIC_HOME/$1.go")"`, "launcher")
 	if err := d.open(g); err != nil {
 		t.Fatal(err)
 	}
@@ -580,7 +580,7 @@ while [ ! -e "$FABRIC_HOME/$1.go" ]; do sleep 0.05; done; exit "$(cat "$FABRIC_H
 	finish("a", "7")
 	until(t, d, func(held []heldSpan) bool { return held[0].status != nil && held[0].status.Jobs["a"].Done })
 	held, err = d.list()
-	if err != nil || held[0].status.Jobs["a"].Code != 7 || held[0].status.Jobs["a"].Member != "one" {
+	if err != nil || held[0].status.Jobs["a"].Code != 7 || held[0].status.Jobs["a"].Tail != "bye\n" || held[0].status.Jobs["a"].Member != "one" {
 		t.Fatalf("the runner ended as %+v, error %v", held, err)
 	}
 	if input, err := os.ReadFile(file("a.in")); err != nil || string(input) != "first\x00bytes" {

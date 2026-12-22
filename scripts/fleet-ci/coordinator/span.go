@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/rpc"
 	"os"
@@ -56,8 +55,9 @@ type spanConfig struct {
 
 // runnerCommand runs one single-use runner on a member. It reads a tar of the registration files on stdin, gets the
 // runner's name as a last argument for process listings, and exits when the runner has.
-var runnerCommand = []string{"/usr/local/bin/fabric-job", "--memory-mib", strconv.Itoa(runnerMemoryMiB), "--pids", "8192",
-	"--", "/opt/fabric-ci/listen.sh"}
+var runnerCommand = []string{"/usr/local/bin/fabric-job", "--memory-mib", strconv.Itoa(runnerMemoryMiB),
+	// Parts of the suite refuse an overlay, so these are directly on the work disk.
+	"--disk", "/home/runner/_work", "--disk", "/home/runner/.cache", "--", "/opt/fabric-ci/listen.sh"}
 
 func (c spanConfig) valid() bool {
 	names := append([]string{c.Origin}, c.Members...)
@@ -120,6 +120,7 @@ type SpanJob struct {
 	Started    time.Time
 	Done, Lost bool // Lost means the runner died with its member or was killed.
 	Code       int
+	Tail       string // The end of the runner's own output.
 }
 
 type SpanStatus struct {
@@ -205,8 +206,8 @@ func (h *SpanHost) read(reports io.Reader) error {
 			Load *MemberLoad
 			Gone string
 			Exit *struct {
-				ID   string
-				Code *int
+				ID, Tail string
+				Code     *int
 			}
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &report); err != nil {
@@ -220,11 +221,10 @@ func (h *SpanHost) read(reports io.Reader) error {
 		}
 		if report.Gone != "" {
 			delete(h.status.Loads, report.Gone)
-			log.Printf("member %s left the live Span", report.Gone)
 		}
 		if report.Exit != nil {
 			job := h.status.Jobs[report.Exit.ID]
-			job.Done, job.Lost = true, report.Exit.Code == nil
+			job.Done, job.Lost, job.Tail = true, report.Exit.Code == nil, report.Exit.Tail
 			if !job.Lost {
 				job.Code = *report.Exit.Code
 			}

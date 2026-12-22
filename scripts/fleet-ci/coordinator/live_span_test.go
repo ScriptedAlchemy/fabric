@@ -38,7 +38,7 @@ func TestRealSpan(t *testing.T) {
 test "$(tar -tf - | tr '\n' ' ')" = ".runner .credentials .credentials_rsaparams "
 test "$(id -un)" = runner; test -z "$FABRIC_SPAN_TARGET"
 ! timeout 3 bash -c 'echo > /dev/tcp/192.168.0.1/443' 2>/dev/null
-ip route get 192.168.0.1 2>&1 | grep -qi -e prohibit -e denied
+touch ~/_work/file; test "$(stat -f -c %T ~/_work)" = ext2/ext3
 timeout 10 bash -c 'echo > /dev/tcp/github.com/443'
 echo "job ok as $(id -un)"; sleep `+seconds, "job")
 	}

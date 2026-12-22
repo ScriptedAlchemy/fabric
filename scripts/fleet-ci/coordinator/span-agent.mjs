@@ -13,14 +13,8 @@ const tell = report => process.stdout.write(JSON.stringify(report) + "\n");
 const place = (member, argv, stdin) => spawn("/bin/sh", ["-c", ...argv],
   { stdio: [stdin, "pipe", "pipe"], env: { ...process.env, FABRIC_SPAN_TARGET: member } });
 
-// Each member first shuts its jobs off from private networks. If that fails it reports no load and takes no runner.
-const meterScript = `set -e
-ip route replace 10.0.2.3/32 dev eth0
-for range in 10.0.2.0/25 10.0.2.128/25 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16; do
-  ip route replace prohibit "$range"
-done
-sysctl -q -w net.ipv6.conf.eth0.disable_ipv6=1
-while :; do grep ^cpu /proc/stat; grep -E '^Mem(Total|Available)' /proc/meminfo; echo; sleep 2; done`;
+const meterScript =
+  "while :; do grep ^cpu /proc/stat; grep -E '^Mem(Total|Available)' /proc/meminfo; echo; sleep 5; done";
 
 function measure(member) {
   const meter = place(member, [meterScript], "ignore");
@@ -52,18 +46,21 @@ function measure(member) {
 function start({ id, member, stdin }) {
   jobs.add(id);
   const job = place(member, [`unset FABRIC_SPAN_TARGET; exec "$@"`, "runner", ...JSON.parse(runner), id], "pipe");
+  // GitHub has the job's log. Only the end of the runner's own output is kept, in memory, because a write to a slow
+  // disk would hold up every job of this Span.
+  let tail = "";
   for (const stream of [job.stdout, job.stderr]) {
-    createInterface({ input: stream }).on("line", line => process.stderr.write(`${id}: ${line}\n`));
+    stream.setEncoding("utf8").on("data", chunk => { tail = (tail + chunk).slice(-2000); });
   }
   let ended = false;
   const end = exit => {
     if (ended) return;
     ended = true;
     jobs.delete(id);
-    tell({ exit: { id, ...exit } });
+    tell({ exit: { id, tail, ...exit } });
     finish();
   };
-  job.on("error", error => { process.stderr.write(`${id}: ${error.message}\n`); end({ code: 126 }); });
+  job.on("error", error => { tail = error.message; end({ code: 126 }); });
   // A runner that is lost with its member dies by SIGKILL, which a shell reports as 137.
   job.on("close", code => end(code === null || code === 137 ? {} : { code }));
   job.stdin.on("error", () => {});

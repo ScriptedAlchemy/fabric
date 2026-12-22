@@ -244,6 +244,7 @@ async function measure() {
         emit({ closed: { active, report: { ...report, records: report.records.length }, diagnostics,
           ...(archivePreparation && { archivePreparation }) } });
         assert.equal(report.error, undefined);
+        assert.deepEqual(report.members.flatMap(member => member.warning ?? []), [], "every member must last the whole run");
         assert.equal(report.cleanup, undefined);
         verifyTopology(topology, startup, report, { minStdout: Math.max(1, minStdout) });
         if (archiveInput) verifyArchiveMount(archiveInput, report);
