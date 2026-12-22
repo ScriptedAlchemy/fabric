@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -158,26 +158,49 @@ test("a pull request keeps its checked guest images in the cache and uploads non
   assert.doesNotMatch(action, /upload-artifact/);
 });
 
-test("CI rebuilds a guest image, and its kernel, only for files that can change them", () => {
-  // Catches an agent edit that compiles three kernels, and an agent test edit that rebuilds anything.
-  const action = readFileSync(new URL("../.github/actions/pr-image/action.yml", import.meta.url), "utf8");
+test("CI rebuilds a guest image, and its kernel, only for files that can change them", t => {
+  // Catches an agent edit that compiles three kernels, and a kernel kept although its build arguments or patch names changed.
+  const checkout = fileURLToPath(new URL("../", import.meta.url));
+  const action = readFileSync(join(checkout, ".github/actions/pr-image/action.yml"), "utf8");
+  for (const part of ["image", "kernel"]) assert.ok(action.includes(`key: native-${part}-\${{ inputs.variant }}-\${{ steps.inputs.outputs.${part} }}\n`), part);
   assert.doesNotMatch(workflow, /key: native-/, "pull requests and main share the action's keys");
-  const cwd = fileURLToPath(new URL("../", import.meta.url));
-  const files = pattern => globSync(pattern, { cwd }).filter(file => statSync(join(cwd, file)).isFile());
-  const keyed = name => {
-    const patterns = [...action.match(new RegExp(`key: ${name}-.*hashFiles\\((.+)\\)`))[1].matchAll(/'(!?)([^']+)'/g)];
-    const matched = excluded => patterns.filter(match => (match[1] === "!") === excluded).flatMap(match => files(match[2]));
-    const skipped = new Set(matched(true));
-    return matched(false).filter(file => !skipped.has(file)).sort();
+  const script = action.match(/- id: inputs\n +shell: bash\n +run: \|\n((?: {8}.*\n)+)/)[1];
+
+  const cwd = mkdtempSync(join(tmpdir(), "fabric-image-key-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+  const recipe = globSync("native/vm-image/**/*", { cwd: checkout }).filter(file => statSync(join(checkout, file)).isFile());
+  const builder = "scripts/build-native-vm-image.sh";
+  for (const file of [...recipe, builder]) {
+    mkdirSync(dirname(join(cwd, file)), { recursive: true });
+    writeFileSync(join(cwd, file), readFileSync(join(checkout, file)));
+  }
+  execFileSync("git", ["init", "--quiet", "--template="], { cwd, env });
+  const keys = () => {
+    execFileSync("git", ["add", "--all"], { cwd, env });
+    const output = join(cwd, ".git/outputs");
+    writeFileSync(output, "");
+    execFileSync("bash", ["-eo", "pipefail", "-c", script], { cwd, env: { ...env, GITHUB_OUTPUT: output } });
+    return Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map(line => line.split("=")));
   };
-  const recipe = files("native/vm-image/**/*");
-  assert.ok(recipe.some(file => file.endsWith("_test.go")));
-  assert.deepEqual(keyed("native-image"),
-    [...recipe.filter(file => isNativeSetupInput(file) && !file.endsWith("/LGPL-2.1.txt")), "scripts/build-native-vm-image.sh"].sort());
-  // The kernel build sees exactly the files its recipe copies.
-  const inputs = [...readFileSync(join(cwd, "native/vm-image/kernel.Dockerfile"), "utf8").matchAll(/^COPY (?!--from)(.+) \S+$/gm)]
-    .flatMap(match => match[1].split(" ")).flatMap(path => files(`native/vm-image/${path}${path.endsWith("/") ? "**/*" : ""}`));
-  assert.deepEqual(keyed("native-kernel"), inputs.sort());
+  const before = keys();
+  const changed = () => Object.entries(keys()).filter(([part, key]) => key !== before[part]).map(([part]) => part);
+
+  // The kernel build sees exactly the files its recipe copies, and the script that starts it.
+  const copied = new Set([...readFileSync(join(checkout, "native/vm-image/kernel.Dockerfile"), "utf8").matchAll(/^COPY (?!--from)(.+) \S+$/gm)]
+    .flatMap(match => match[1].split(" ")).flatMap(path => recipe.filter(file => file.startsWith(`native/vm-image/${path}`))));
+  assert.ok(copied.has("native/vm-image/build-kernel.sh"));
+  for (const file of [...recipe, builder]) {
+    const contents = readFileSync(join(cwd, file));
+    writeFileSync(join(cwd, file), contents + "\n# edited\n");
+    const expected = copied.has(file) ? ["image", "kernel"] : isNativeSetupInput(file) && !file.endsWith("/LGPL-2.1.txt") ? ["image"] : [];
+    assert.deepEqual(changed(), expected, file);
+    writeFileSync(join(cwd, file), contents);
+  }
+  assert.deepEqual(changed(), []);
+  const patch = join(cwd, recipe.find(file => file.endsWith(".patch")));
+  renameSync(patch, patch.replace(/\.patch$/, "-renamed.patch"));
+  assert.deepEqual(changed(), ["image", "kernel"], "a renamed patch");
 });
 
 test("hosted runners restore those guest images before every full test run", () => {

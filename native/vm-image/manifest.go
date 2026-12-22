@@ -1,5 +1,6 @@
 // manifest joins a kernel part and an initramfs into one image and writes its
 // manifest.json. It refuses a kernel part that these sources did not produce.
+// Without an output it only checks the part.
 package main
 
 import (
@@ -62,7 +63,7 @@ func checkKernelPart(part kernelPart, sources, directory, variant string) error 
 	if part.Variant != variant {
 		return fmt.Errorf("it is for %q, not %q", part.Variant, variant)
 	}
-	files := []string{"kernel.Dockerfile", "kernel.config", "kernel." + part.Architecture + ".config"}
+	files := []string{"kernel.Dockerfile", "build-kernel.sh", "kernel.config", "kernel." + part.Architecture + ".config"}
 	if variant == "arm64-64k" {
 		files = append(files, "kernel.arm64-64k.config")
 	}
@@ -101,19 +102,23 @@ func checkKernelPart(part kernelPart, sources, directory, variant string) error 
 	return nil
 }
 
-func run(sources, directory, out, variant, goImage string) error {
-	data, err := os.ReadFile(filepath.Join(directory, "kernel.json"))
-	if err != nil {
-		return err
-	}
+// readKernelPart returns the part in directory if these sources produced it for variant.
+func readKernelPart(sources, directory, variant string) (kernelPart, error) {
 	var part kernelPart
-	if err := json.Unmarshal(data, &part); err != nil {
-		return fmt.Errorf("kernel.json: %w", err)
+	data, err := os.ReadFile(filepath.Join(directory, "kernel.json"))
+	if err == nil {
+		err = json.Unmarshal(data, &part)
 	}
-	if err := checkKernelPart(part, sources, directory, variant); err != nil {
-		return fmt.Errorf("the kernel part does not belong to this image: %w. Remove the part to rebuild it", err)
+	if err == nil {
+		err = checkKernelPart(part, sources, directory, variant)
 	}
+	if err != nil {
+		return part, fmt.Errorf("the kernel part does not belong to this image: %w", err)
+	}
+	return part, nil
+}
 
+func join(part kernelPart, sources, directory, out, goImage string) error {
 	agent, err := os.ReadFile(filepath.Join(sources, "agent/main.go"))
 	if err != nil {
 		return err
@@ -176,11 +181,15 @@ func run(sources, directory, out, variant, goImage string) error {
 }
 
 func main() {
-	if len(os.Args) != 6 {
-		fmt.Fprintln(os.Stderr, "usage: manifest SOURCES KERNEL_PART OUTPUT VARIANT GO_IMAGE")
+	if len(os.Args) != 4 && len(os.Args) != 6 {
+		fmt.Fprintln(os.Stderr, "usage: manifest SOURCES KERNEL_PART VARIANT [OUTPUT GO_IMAGE]")
 		os.Exit(2)
 	}
-	if err := run(os.Args[1], os.Args[2], os.Args[3], os.Args[4], os.Args[5]); err != nil {
+	part, err := readKernelPart(os.Args[1], os.Args[2], os.Args[3])
+	if err == nil && len(os.Args) == 6 {
+		err = join(part, os.Args[1], os.Args[2], os.Args[4], os.Args[5])
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

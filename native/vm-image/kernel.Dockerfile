@@ -66,7 +66,7 @@ RUN case "$TARGETARCH" in \
     make -j"$(nproc)" ARCH=$karch $target && \
     mkdir -p /out && cp "arch/$karch/boot/$target" "/out/$target" && cp .config /work/kernel.final.config && \
     echo "$target" > /work/kernel.name
-COPY kernel.Dockerfile ./
+COPY kernel.Dockerfile build-kernel.sh ./
 ARG DEBIAN_IMAGE
 RUN cp /usr/bin/busybox /out/busybox && chmod 0755 /out/busybox && \
     kernel="$(cat kernel.name)" && \
@@ -97,7 +97,7 @@ RUN cp /usr/bin/busybox /out/busybox && chmod 0755 /out/busybox && \
       echo '  ],'; \
       echo "  \"packages\": {\"busybox-static\": \"$(version busybox-static)\", \"gcc\": \"$(version gcc)\", \"binutils\": \"$(version binutils)\"},"; \
       echo '  "sources": {'; \
-      for file in kernel.Dockerfile kernel.config "kernel.$TARGETARCH.config" patches/*.patch; do echo "    \"$file\": \"$(digest "$file")\","; done; \
+      for file in kernel.Dockerfile build-kernel.sh kernel.config "kernel.$TARGETARCH.config" patches/*.patch; do echo "    \"$file\": \"$(digest "$file")\","; done; \
       if [ "$NATIVE_VM_VARIANT" = arm64-64k ]; then echo "    \"kernel.arm64-64k.config\": \"$(digest kernel.arm64-64k.config)\","; fi; \
       echo "    \"kernel.final.config\": \"$(digest kernel.final.config)\""; \
       echo '  }'; \

@@ -28,31 +28,43 @@ test("the native image recipe rejects an unknown architecture before starting Do
   });
 });
 
-test("the image script compiles a kernel only without a kernel part, and keeps the one it built", async t => {
-  // Catches an agent change that compiles the kernel again.
+test("the image script compiles a kernel only without a kernel part that fits, and keeps the one it built", async t => {
+  // Catches an agent change that compiles the kernel again, and a refused part that fails every later build.
   const scratch = await mkdtemp(join(tmpdir(), "fabric-image-recipe-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const output = join(scratch, "image"), part = join(scratch, "part"), log = join(scratch, "log");
   await writeFile(join(scratch, "docker"), `#!/bin/bash
 set -eu
 [[ "$*" == "build --platform linux/arm64 --build-arg NATIVE_VM_VARIANT=arm64-64k "* ]]
+target="$(sed -E 's/.* --target ([^ ]+) .*/\\1/' <<< "$*")"
 destination="$(sed -E 's/.*,dest=([^ ]+) .*/\\1/' <<< "$*")"
-if [[ "$*" == *kernel.Dockerfile* ]]; then
-  echo kernel >> "${log}"
-  touch "$destination/kernel.json"
-else
-  echo image >> "${log}"
-  [[ "$*" == *"--build-context kernel=$NATIVE_VM_KERNEL_DIR "* ]]
-  printf '{\\n  "kernel": "Image",\\n  "architecture": "arm64"\\n}\\n' > "$destination/manifest.json"
-  touch "$destination/Image" "$destination/initramfs.cpio.gz"
+echo "$target" >> "${log}"
+if [ "$target" = kernel-part ]; then
+  echo current > "$destination/kernel.json"
+  exit
 fi
+[[ "$*" == *"--build-context kernel=$NATIVE_VM_KERNEL_DIR "* ]]
+if [ "$target" = kernel-check ]; then
+  grep -q current "$NATIVE_VM_KERNEL_DIR/kernel.json" && : > "$destination/refused" || echo "refused: a renamed patch" > "$destination/refused"
+  exit
+fi
+printf '{\\n  "kernel": "Image",\\n  "architecture": "arm64"\\n}\\n' > "$destination/manifest.json"
+touch "$destination/Image" "$destination/initramfs.cpio.gz"
 `, { mode: 0o700 });
-  for (let round = 0; round < 2; round++) {
-    await execute("scripts/build-native-vm-image.sh", ["arm64-64k"], {
+  const build = async () => {
+    await writeFile(log, "");
+    const { stderr } = await execute("scripts/build-native-vm-image.sh", ["arm64-64k"], {
       env: { ...process.env, PATH: `${scratch}:${process.env.PATH}`, NATIVE_VM_IMAGE_DIR: output, NATIVE_VM_KERNEL_DIR: part },
     });
-  }
-  assert.equal(await readFile(log, "utf8"), "kernel\nimage\nimage\n");
+    return { stderr, targets: (await readFile(log, "utf8")).trim().split("\n") };
+  };
+  assert.deepEqual((await build()).targets, ["kernel-part", "image"]);
+  assert.deepEqual((await build()).targets, ["kernel-check", "image"]);
+  await writeFile(join(part, "kernel.json"), "stale");
+  const rebuilt = await build();
+  assert.deepEqual(rebuilt.targets, ["kernel-check", "kernel-part", "image"]);
+  assert.match(rebuilt.stderr, /refused: a renamed patch/);
+  assert.deepEqual((await build()).targets, ["kernel-check", "image"]);
   assert.equal(JSON.parse(await readFile(join(output, "manifest.json"), "utf8")).architecture, "arm64");
 });
 
@@ -103,7 +115,7 @@ test("native image provenance rejects changed sources with the same agent protoc
   await mkdir(join(scratch, "agent"));
   await mkdir(join(scratch, "patches"));
   const patch = "patches/9p.patch";
-  const files = ["Dockerfile", "kernel.Dockerfile", "agent/main.go", "agent/go.mod", "archive.go", "manifest.go", "kernel.config", "kernel.arm64.config", "kernel.arm64-64k.config", patch];
+  const files = ["Dockerfile", "kernel.Dockerfile", "build-kernel.sh", "agent/main.go", "agent/go.mod", "archive.go", "manifest.go", "kernel.config", "kernel.arm64.config", "kernel.arm64-64k.config", patch];
   const sources = {};
   for (const file of files) {
     await writeFile(join(scratch, file), file);
@@ -174,7 +186,7 @@ test("an image joins only a kernel part that its own sources produced", async t 
   await mkdir(out);
   await writeFile(join(out, "initramfs.cpio.gz"), "initramfs");
   const recorded = { "kernel.final.config": hash("final") };
-  for (const file of ["kernel.Dockerfile", "kernel.config", "kernel.arm64.config", "kernel.arm64-64k.config", ...globSync("patches/*.patch", { cwd: sources })]) {
+  for (const file of ["kernel.Dockerfile", "build-kernel.sh", "kernel.config", "kernel.arm64.config", "kernel.arm64-64k.config", ...globSync("patches/*.patch", { cwd: sources })]) {
     recorded[file] = hash(readFileSync(join(sources, file)));
   }
   const save = async (change = {}) => {
@@ -186,7 +198,7 @@ test("an image joins only a kernel part that its own sources produced", async t 
     await writeFile(join(part, "kernel.json"), JSON.stringify({ variant: "arm64-64k", architecture: "arm64", pageSize: 65536,
       kernel: "Image", files, inputs: [{ kind: "source", name: "linux" }], packages: { gcc: "1" }, sources: recorded, ...change }));
   };
-  const assemble = (variant = "arm64-64k") => execute(tool, [sources, part, out, variant, "golang@sha256:1"]);
+  const assemble = (variant = "arm64-64k") => execute(tool, [sources, part, variant, out, "golang@sha256:1"]);
   await save();
   await assemble();
   const manifest = readNativeImage(out, sources, "arm64-64k");
@@ -197,16 +209,25 @@ test("an image joins only a kernel part that its own sources produced", async t 
   assert.deepEqual(Object.keys(manifest.sources).filter(file => file.startsWith("agent/")).sort(),
     globSync("agent/**/*", { cwd: sources }).filter(file => isNativeSetupInput(file) && statSync(join(sources, file)).isFile()).sort());
 
-  const refused = async (reason, variant) => assert.rejects(assemble(variant), error => {
-    assert.match(error.stderr, /^the kernel part does not belong to this image: /);
-    assert.match(error.stderr, reason);
-    return true;
-  });
+  const check = (variant = "arm64-64k") => execute(tool, [sources, part, variant]);
+  await check();
+  const refused = async (reason, variant) => {
+    for (const run of [assemble, check]) {
+      await assert.rejects(run(variant), error => {
+        assert.match(error.stderr, /^the kernel part does not belong to this image: /);
+        assert.match(error.stderr, reason);
+        return true;
+      });
+    }
+  };
   await refused(/it is for "arm64-64k", not "arm64"/, "arm64");
   await writeFile(join(part, "Image"), "other");
   await refused(/Image does not match kernel\.json/);
   await save({ sources: { ...recorded, "kernel.config": hash("old") } });
   await refused(/built from another kernel\.config/);
+  // The script holds every argument of the kernel build.
+  await save({ sources: { ...recorded, "build-kernel.sh": hash("--build-arg KERNEL_VERSION=1") } });
+  await refused(/built from another build-kernel\.sh/);
   await save({ sources: { ...recorded, "patches/old.patch": hash("old") } });
   await refused(/built with patches\/old\.patch, which these sources lack/);
   await save();
