@@ -117,20 +117,16 @@ test("SDK frozen checks preserve submitted output paths, history and cancellatio
   assert.equal((await fabric.inspect(cancelledId)).id, cancelledId);
 });
 
-test("reading SDK history leaves an absent home untouched and invalid or cancelled maps dispatch nothing", async t => {
+test("reading SDK history leaves an absent home untouched and cancelled runs dispatch nothing", async t => {
   const folder = await scratch(t);
   await using fabric = createFabric({ home: join(folder, "absent") });
   assert.deepEqual(await fabric.jobs(), []);
   await assert.rejects(fabric.inspect("missing"), /No matching job/);
   await assert.rejects(fabric.logs("missing"), /No matching job/);
-  const task = fabric.task("echo", { project: false });
-  await assert.rejects(task.map([["one"], ["two\0"]]), /NUL/);
-  await assert.rejects(task.map([[]], { concurrency: 0 }), /concurrency/);
+  assert.throws(() => fabric.submit("echo", ["one\0"], { project: false }), /NUL/);
   const reason = new Error("No dispatch");
   const signal = AbortSignal.abort(reason);
-  await assert.rejects(task.map([["one"]], { signal }), error => error === reason);
-  assert.deepEqual(await task.mapSettled([["one"], ["two"]], { signal }), Array(2).fill({ status: "rejected", reason }));
-  await assert.rejects(task.run([], { signal }), error => error === reason);
+  await assert.rejects(fabric.run("echo", [], { project: false, signal }), error => error === reason);
   await assert.rejects(fabric.environments.create("one", { signal }), error => error === reason);
   await assert.rejects(fabric.environments.list({ signal }), error => error === reason);
   assert.deepEqual(await readdir(folder), []);
@@ -153,48 +149,6 @@ test("submitted job exposes its ID, placement failure and diagnostics independen
   assert.deepEqual(await fabric.logs(id), Buffer.alloc(0));
 });
 
-test("a task snapshots its argument prefix and prepends it to every run, submit, map and mapSettled command", async t => {
-  const home = await scratch(t);
-  await using fabric = createFabric({ home });
-  // A missing provider refuses each job after the CLI records its workload, which hashes the full command.
-  const options = { project: false, placement: { on: "missing" } } as const;
-  const workload = async (id: string | Promise<string> | undefined) => {
-    assert.ok(id !== undefined);
-    return (await fabric.inspect(await id)).workload;
-  };
-  const direct = (args: string[]) => workload(fabric.submit("npm", args, options).id);
-  const prefix = ["run", "test"];
-  const task = fabric.task("npm", prefix, options);
-  prefix[0] = "changed";
-  prefix.push("--extra");
-  const [run, bare, submitted, mapped, settled] = await Promise.all([
-    task.run(["--", "one"]).then(result => workload(result.id)),
-    task.run().then(result => workload(result.id)),
-    workload(task.submit(["two"]).id),
-    task.map([["three"], ["four"]]).then(results => Promise.all(results.map(result => workload(result.id)))),
-    task.mapSettled([["five"]]).then(([outcome]) => {
-      assert.ok(outcome?.status === "fulfilled");
-      return workload(outcome.value.id);
-    }),
-  ]);
-  assert.equal(run, await direct(["run", "test", "--", "one"]));
-  assert.equal(bare, await direct(["run", "test"]));
-  assert.equal(submitted, await direct(["run", "test", "two"]));
-  assert.deepEqual(mapped, [await direct(["run", "test", "three"]), await direct(["run", "test", "four"])]);
-  assert.equal(settled, await direct(["run", "test", "five"]));
-  assert.notEqual(run, await direct(["changed", "test", "--extra", "--", "one"]));
-  const withoutPrefix = fabric.task("npm", options);
-  assert.equal(await workload((await withoutPrefix.run(["test"])).id), await direct(["test"]));
-  assert.throws(() => fabric.task("npm", ["run\0"], options), TypeError);
-  // @ts-expect-error A prefix must be an array of strings.
-  assert.throws(() => fabric.task("npm", "test"), TypeError);
-  // @ts-expect-error A prefix must be an array of strings.
-  assert.throws(() => fabric.task("npm", [1]), TypeError);
-  // @ts-expect-error Two option objects would silently discard the second.
-  assert.throws(() => fabric.task("npm", options, options), TypeError);
-  assert.equal((await fabric.jobs()).length, 15);
-});
-
 test("plan returns the CLI's dry-run plan for the same run flags, without arguments or secrets, and records nothing", async t => {
   const folder = await scratch(t);
   const home = join(folder, "home"), project = join(folder, "project");
@@ -214,11 +168,7 @@ test("plan returns the CLI's dry-run plan for the same run flags, without argume
     requested: { cpus: 2, memoryMiB: 256 }, cwd: "/workspace", tracked: true });
   assert.deepEqual((await fabric.plan("echo", [], { ...options, live: true })).files, [{ source: await realpath(project), at: "/workspace", mode: "rw" }]);
   assert.doesNotMatch(JSON.stringify(planned), /secret-argument|hunter2/);
-  const prefix = ["run", "test"];
-  const task = fabric.task("npm", prefix, { placement: { on: "box" } });
-  prefix[0] = "changed";
-  assert.deepEqual(await task.plan(["--", "x"]), await fabric.plan("npm", ["run", "test", "--", "x"], { placement: { on: "box" } }));
-  assert.equal((await task.plan()).placement, "box");
+  assert.equal((await fabric.plan("npm", ["test"], { placement: { on: "box" } })).placement, "box");
   assert.deepEqual(await fabric.plan("echo", [], { project: false, placement: "portable" }), { program: "echo", mode: "portable",
     placement: "portable", reason: "Running on this machine in a Linux guest.", filesystem: "stock Linux", files: [], network: "isolated",
     access: "none", platform: "linux/arm64", verification: "unchecked", requested: {}, tracked: true });
@@ -234,7 +184,6 @@ test("plan returns the CLI's dry-run plan for the same run flags, without argume
   assert.throws(() => fabric.plan("echo", ["a\0"]), TypeError);
   const reason = new Error("No plan");
   await assert.rejects(fabric.plan("echo", [], { signal: AbortSignal.abort(reason) }), error => error === reason);
-  await assert.rejects(task.plan([], { signal: AbortSignal.abort(reason) }), error => error === reason);
   assert.deepEqual(await readdir(folder), ["project"]);
 });
 
@@ -266,24 +215,6 @@ test("a run plan from the CLI must have exactly the documented fields and values
   for (const [name, plan] of invalid) assert.throws(() => parseRunPlan(JSON.stringify(plan)), /Invalid run plan/, name);
   assert.throws(() => parseRunPlan("{\"program\":"), /Invalid run plan/);
   assert.throws(() => parseRunPlan(JSON.stringify(valid) + "\n" + JSON.stringify(valid)), /Invalid run plan/);
-});
-
-test("a task can retain independent outcomes after an output callback fails without replaying the failed input", async t => {
-  const home = await scratch(t);
-  await using fabric = createFabric({ home });
-  const failure = new Error("output consumer stopped");
-  let fail = true;
-  // This size produces CLI stderr before a job or a guest is created.
-  const task = fabric.task("echo", { placement: "portable", memoryMiB: 0, onStderr() {
-    if (fail) { fail = false; throw failure; }
-  } });
-  const [first, second] = await task.mapSettled([["one"], ["two"]], { concurrency: 1 });
-  assert.deepEqual(first, { status: "rejected", reason: failure });
-  assert.ok(second?.status === "fulfilled");
-  assert.equal(second.value.exitCode, 2);
-  assert.match(second.value.stderr.toString(), /memory-mib/);
-  assert.equal(second.value.id, undefined);
-  assert.deepEqual(await fabric.jobs(), []);
 });
 
 test("scoped files preserve caller bytes, stream past the capture limit and release a blocked reader on disposal", async t => {

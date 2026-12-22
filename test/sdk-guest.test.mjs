@@ -14,7 +14,7 @@ import { startLoopbackFleet } from "../packages/cli/src/loopback-fleet.ts";
 import { unixSocketUnavailable } from "../packages/cli/test/support/unix-socket.ts";
 import { needsFederationBuild } from "./built-checkout.mjs";
 
-test("SDK returns live binary guest output, recorded logs and ordered task results", { skip: needsFederationBuild }, async t => {
+test("SDK returns live binary guest output, recorded logs and submitted bytes", { skip: needsFederationBuild }, async t => {
   const home = await mkdtemp(join(tmpdir(), "fabric-sdk-guest-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   await using fabric = createFabric({ home });
@@ -35,23 +35,16 @@ test("SDK returns live binary guest output, recorded logs and ordered task resul
   assert.ok(logs.includes(bytes));
   assert.ok(logs.includes(Buffer.from("error")));
   const config = { ...portable, stdin: Buffer.from("in"), env: { MARK: "!" } };
-  const task = fabric.task("sh", config);
+  const pending = fabric.run("sh", ["-c", 'cat; printf "one$MARK"'], config);
   config.stdin.fill(0);
   config.env.MARK = "?";
-  const inputs = [["-c", 'cat; printf "one$MARK"'], ["-c", 'cat; printf "two$MARK"; exit 3']];
-  const pending = task.map(inputs, { concurrency: 1 });
-  inputs[1][1] = "changed";
-  const results = await pending;
-  assert.deepEqual(results.map(r => [r.exitCode, r.stdout.toString()]), [[0, "inone!"], [3, "intwo!"]]);
-  assert.equal((await fabric.inspect(results[1].id)).state, "failed");
+  assert.equal((await pending).stdout.toString(), "inone!");
   const stop = new AbortController();
-  const interrupted = fabric.task("sh", { ...portable, onStdout() { stop.abort(new Error("stop map")); } });
-  const outcomes = await interrupted.mapSettled([["-c", "printf ready; exec sleep 120"], ["-c", "exit 1"]],
-    { concurrency: 1, signal: stop.signal });
-  assert.deepEqual(outcomes.map(o => [o.status, o.reason]), Array(2).fill(["rejected", stop.signal.reason]));
-  assert.equal((await fabric.inspect(outcomes[0].id)).state, "cancelled");
-  assert.equal(outcomes[1].id, undefined);
-  assert.equal((await fabric.jobs()).length, 4);
+  const interrupted = fabric.submit("sh", ["-c", "printf ready; exec sleep 120"], { ...portable, signal: stop.signal,
+    onStdout() { stop.abort(new Error("stop job")); } });
+  await assert.rejects(interrupted.result, error => error === stop.signal.reason);
+  assert.equal((await fabric.inspect(await interrupted.id)).state, "cancelled");
+  assert.equal((await fabric.jobs()).length, 3);
 });
 
 function codingAgent(home, ...args) {
