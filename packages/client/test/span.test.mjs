@@ -797,7 +797,7 @@ test("a lost member ends only its own processes, and the span places nothing mor
   await alpha.emit({ ...spawn(processId("third"), root.id), target: "gamma-linux" });
   assert.equal((await gamma.next()).id, processId("third"));
   await beta.stderr(Buffer.from("beta runtime diagnostic\n"));
-  beta.finish({ error: "connection reset", outcome: "lost" });
+  beta.finish({ error: "connection reset\nVM console tail:", outcome: "lost" });
   await tellsOrigin(alpha, [processId("first"), processId("second")], beta, { remote: 1, running: 1, routed: 3, members: ["gamma-linux"] });
 
   // Beta offered the most vCPUs. The next process and a pin to beta show that it takes nothing more.
@@ -815,12 +815,12 @@ test("a lost member ends only its own processes, and the span places nothing mor
   assert.deepEqual(report.exit, { status: 0 });
   assert.equal(report.error, undefined);
   assert.deepEqual(outputs, [[2, data.toString()]]);
-  const error = `Span member beta-linux on provider beta (${beta.provider.id}): connection reset`;
+  const error = `Span member beta-linux on provider beta (${beta.provider.id}): connection reset\nVM console tail:`;
   assert.deepEqual(report.records.map(record => [record.id, record.exit]), [[processId("first"), { error }], [processId("second"), { error }],
     [processId("third"), { status: 0 }], [processId("fourth"), { status: 0 }], [root.id, { status: 0 }]]);
   assert.deepEqual(report.members.map(member => member.warning), [undefined, error, undefined]);
   assert.deepEqual([alpha.endCount, beta.endCount, gamma.endCount], [1, 0, 1]);
-  assert.match(diagnostics.at(-1), /^beta: fabric-span: this member was lost with 2 running processes: connection reset\n$/);
+  assert.match(diagnostics.at(-1), /^beta: fabric-span: this member was lost\. Processes ended with it: 2\. connection reset\n$/);
 });
 
 test("a span outlives an idle member, two members lost at once and a placement that crossed the loss of the last one", async t => {

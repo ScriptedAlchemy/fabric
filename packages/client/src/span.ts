@@ -494,8 +494,9 @@ export function startSpan(options: SpanOptions): Span {
       relay(origin, capacity());
     }
     member.cancelled.abort(new Error(error));
-    // Said now, because a standing span may not report for hours.
-    void (async () => diagnostic?.(member.provider, Buffer.from(`fabric-span: this member was lost with ${lost.length} running processes: ${detail}\n`)))().catch(() => {});
+    // Said now, because a standing span may not report for hours. The receipt keeps the whole detail, such as a console tail.
+    const notice = `fabric-span: this member was lost. Processes ended with it: ${lost.length}. ${detail.split("\n", 1)[0]}\n`;
+    void (async () => diagnostic?.(member.provider, Buffer.from(notice)))().catch(() => {});
   }
 
   /** Ends the span, or only this member when the span is up and it is not the origin. Root commands run in the origin. */
