@@ -435,6 +435,7 @@ async function launch({ command, args, home }: Launch) {
         if (server?.listening) await server[Symbol.asyncDispose]();
         else server?.closeAllConnections();
         await fileOwner?.close();
+        roots?.close();
         await roots?.settled();
         await (authority ?? localScopes)?.settled();
       } finally {

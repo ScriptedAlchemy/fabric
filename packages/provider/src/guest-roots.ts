@@ -1,11 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { lstatSync, renameSync, statfsSync, unlinkSync } from "node:fs";
-import { link, lstat, mkdir, open, readdir, realpath, rm, rmdir, stat } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, realpath, rm, rmdir, stat } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { setTimeout as sleep } from "node:timers/promises";
 import type { IncomingMessage } from "node:http";
 import { guestArchitecture, parseSha256 } from "@fabric/contract";
 import { field } from "@fabric/contract/wire";
@@ -13,7 +12,6 @@ import type { GuestImageFetch, GuestImageRoot, GuestReceipt, GuestRoot, GuestRoo
 import { buildFleetRoot, builderWorkDiskMiB, RootArchiveError, rootBuilderIdentity } from "@fabric/guest/root-image";
 import { flattenLayers } from "@fabric/guest/image-layers";
 import { requireDisk } from "@fabric/guest/disk-backing";
-import { tryRootBuildLock } from "@fabric/guest/root-build-lock";
 import { rootRdmaPinnedMiB, startRootRdma } from "@fabric/guest/rdma";
 import { defaultWorkDiskDirectory, diskFloorBytes, openWorkDisks, releaseWorkDisk, WorkDiskRefused } from "@fabric/guest/work-disk";
 import type { WorkDisk, WorkDisks } from "@fabric/guest/work-disk";
@@ -22,6 +20,8 @@ import { sharesIpv4Subnet } from "@fabric/contract/transports";
 import type { RdmaHelper } from "@fabric/guest/rdma";
 import { openRegistryImage } from "./image-registry.ts";
 import type { RegistryLayer } from "./image-registry.ts";
+import { openMachineImages } from "./machine-images.ts";
+import type { ImagePin } from "./machine-images.ts";
 
 const MiB = 2 ** 20;
 const GiB = 2 ** 30;
@@ -52,8 +52,7 @@ interface RootEntry {
   ino: bigint;
   bytes: number;
   users: number;
-  /** The job it was staged for. `ms` is absent when another provider on this machine had built it. */
-  built?: { job: JobId; member: ProviderId; ms?: number; transfer?: JobTransfer; reservedUntil: number };
+  built?: { job: JobId; member: ProviderId; ms: number; transfer: JobTransfer; reservedUntil: number };
   used?: true;
 }
 interface UploadReservation { bytes: number; files: UploadFile[] }
@@ -77,7 +76,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     workDisks?: Pick<WorkDisks, "allocate">;
     /** Whether an older build of this provider still has a job on the image. */
     inUseElsewhere?: (digest: Sha256) => boolean;
-    /** Where this user's providers on this machine share the images they fetch, as hard links to one file. */
+    /** Where this user's providers on this machine keep the images they fetch, one file for each. */
     shared?: string;
     registryFetch?: typeof globalThis.fetch;
   } = {}) {
@@ -107,11 +106,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
   }
   await refresh();
 
-  /**
-   * The machine's shared images. Each is one more hard link to the file its providers hold, so the link count says
-   * who still uses it and a provider that dies or is removed corrupts nothing. SQLite holds each image's lock and
-   * the kernel drops it with its process. Only a complete, synced image is ever linked here.
-   */
+  /** The machine's image directory, or nothing when this provider cannot rename its images into it. */
   async function openShared(path: string) {
     try {
       await mkdir(path, { recursive: true, mode: 0o700 });
@@ -126,37 +121,28 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     }
   }
   const shared = sharedDirectory === undefined ? undefined : await openShared(sharedDirectory);
-
-  function sharedImage(digest: Sha256) {
-    if (shared === undefined) return;
-    const path = join(shared, digest);
-    const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-    if (info?.isFile() && info.dev === filesystem && info.size > 0n && (!process.getuid || info.uid === BigInt(process.getuid()))) return { path, info };
+  const named = openMachineImages(shared ?? join(directory, "images"));
+  /** Images staged for a job that has not started. A pin keeps every provider on the machine from removing them. */
+  const reserved = new Map<string, { pin: ImagePin; ms?: number; timer: NodeJS.Timeout }>();
+  const reservationKey = (digest: Sha256, job: JobId, member: ProviderId) => JSON.stringify([digest, job, member]);
+  function takeReservation(key: string) {
+    const held = reserved.get(key);
+    if (held) clearTimeout(held.timer);
+    reserved.delete(key);
+    return held;
   }
-  const tryShared = (digest: Sha256) => tryRootBuildLock(join(shared!, `${digest}.lock`));
-
-  /** Take a link to an image another provider on this machine has. The caller holds its lock. */
-  async function adopt(digest: Sha256, built?: RootEntry["built"]) {
-    const found = sharedImage(digest);
-    if (!found) return false;
-    const path = join(directory, digest);
-    try { await link(found.path, path); }
-    catch (error) { if (field(error, "code") !== "EEXIST") throw error; }
-    const info = await lstat(path, { bigint: true });
-    if (!info.isFile()) throw new Error(`${path} is not a root image`);
-    const previous = images.get(digest);
-    if (previous) stored -= previous.bytes;
-    images.set(digest, { path, ino: info.ino, bytes: Number(info.size), users: previous?.users ?? 0, ...(built && { built }) });
-    stored += Number(info.size);
+  function reserveNamed(digest: Sha256, job: JobId, member: ProviderId, ms?: number) {
+    const pin = named.pin(digest);
+    if (!pin) return false;
+    const key = reservationKey(digest, job, member);
+    takeReservation(key)?.pin[Symbol.dispose]();
+    const timer = setTimeout(() => takeReservation(key)?.pin[Symbol.dispose](), stagingOwnerMs).unref();
+    reserved.set(key, { pin, timer, ...(ms !== undefined && { ms }) });
     return true;
   }
-  // An image that lost its last provider, by a crash or a removed home, gets an owner again and can then be reclaimed.
-  for (const name of shared === undefined ? [] : await readdir(shared)) {
-    const digest = parseSha256(name);
-    if (!digest.ok || sharedImage(digest.value)?.info.nlink !== 1n) continue;
-    using lock = await tryShared(digest.value);
-    if (lock && sharedImage(digest.value)?.info.nlink === 1n) await adopt(digest.value);
-  }
+  /** What the cap covers: uploaded roots and the machine's named images. */
+  const storedBytes = () => named.list().reduce((sum, image) => sum + image.bytes, stored);
+
   let uploadReservation: UploadReservation | undefined;
   let preparing: Promise<void> | undefined;
   let pinnedMiB = 0;
@@ -169,7 +155,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
   const diskBytes = () => free() - floor;
 
   function stagingRoom(logical = 0, allocated = 0) {
-    return Math.max(0, Math.min(cap - stored + logical, diskBytes() + allocated));
+    return Math.max(0, Math.min(cap - storedBytes() + logical, diskBytes() + allocated));
   }
 
   function ownedFile(file: StoredFile, directory = false): BigIntStats | undefined {
@@ -182,8 +168,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     if (!entry) return;
     const info = ownedFile(entry);
     if (info?.size === BigInt(entry.bytes)) {
-      const links = sharedImage(digest)?.info.ino === info.ino ? 2n : 1n;
-      return { entry, allocated: info.nlink === links ? Number(info.blocks) * 512 : 0 };
+      return { entry, allocated: info.nlink === 1n ? Number(info.blocks) * 512 : 0 };
     }
     images.delete(digest);
     stored -= entry.bytes;
@@ -212,22 +197,18 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
   }
 
   async function reclaim(enough: () => boolean, signal: AbortSignal) {
-    let reclaimed = 0;
+    // Named images go first: their provider can fetch them again without the submitter.
+    let reclaimed = named.reclaim(enough);
     try {
       for (const digest of images.keys()) {
         const image = currentImage(digest);
         if (!image || !idle(digest, image.entry)) continue;
         if (enough()) break;
         signal.throwIfAborted();
-        const isShared = sharedImage(digest)?.info.ino === image.entry.ino;
-        using lock = isShared ? await tryShared(digest) : undefined;
-        if (isShared && (!lock || currentImage(digest)?.entry !== image.entry || !idle(digest, image.entry))) continue;
         const { entry, allocated } = image;
         images.delete(digest);
         try {
           await rm(entry.path, { force: true });
-          const left = isShared ? sharedImage(digest) : undefined;
-          if (left?.info.ino === entry.ino && left.info.nlink === 1n) unlinkSync(left.path);
         } catch (error) {
           images.set(digest, entry);
           throw error;
@@ -246,6 +227,11 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       const image = currentImage(digest);
       if (!image || !idle(digest, image.entry)) continue;
       logical += image.entry.bytes;
+      allocated += image.allocated;
+    }
+    for (const image of named.list()) {
+      if (!image.idle) continue;
+      logical += image.bytes;
       allocated += image.allocated;
     }
     return { logical, allocated };
@@ -392,12 +378,9 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
 
   async function stageImage(root: GuestImageRoot, job: JobId, member: ProviderId, signal: AbortSignal): Promise<GuestImageFetch | string> {
     return staged(0, async (upload, prepare): Promise<GuestImageFetch> => {
-      const reserved = () => ({ job, member, reservedUntil: performance.now() + stagingOwnerMs });
       // A provider that needs an image another one on this machine is fetching waits for it here.
-      let lock: Disposable | undefined;
-      while (shared !== undefined && !(lock = await tryShared(root.sha256))) await sleep(200, undefined, { signal });
-      using _lock = lock;
-      if (await adopt(root.sha256, reserved())) return { from: "machine", bytes: 0, transferMs: 0, buildMs: 0 };
+      using _turn = await named.turn(root.sha256, signal);
+      if (reserveNamed(root.sha256, job, member)) return { from: "machine", bytes: 0, transferMs: 0, buildMs: 0 };
 
       const started = performance.now();
       const { image, bytes } = await downloadLayers(root, upload, prepare, signal);
@@ -419,13 +402,10 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       const { result } = await build(upload, archive, archived, workDisk, signal);
       if (ownedFile(result)?.size !== BigInt(archived.imageBytes)) throw new RootArchiveError("The built root image changed before publication.");
       signal.throwIfAborted();
-      if (shared !== undefined) {
-        // Whatever is there failed the checks in adopt. The lock makes it this provider's to replace.
-        await rm(join(shared, root.sha256), { force: true });
-        await link(result.path, join(shared, root.sha256));
-      }
       const buildMs = Math.round(performance.now() - building);
-      publish(root.sha256, result, { ...reserved(), ms: buildMs });
+      named.publish(root.sha256, result.path);
+      uploadReservation = undefined;
+      if (!reserveNamed(root.sha256, job, member, buildMs)) throw new Error("The fetched image was removed before its job started");
       log?.(`fabric: fetched ${root.image}@sha256:${root.sha256}: ${bytes} bytes in ${transferMs} ms, built in ${buildMs} ms`);
       return { from: "registry", bytes, transferMs, buildMs };
     });
@@ -434,7 +414,7 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
   return {
     offer(): GuestRootOffer {
       const available = stagingBytes();
-      return { cached: [...images.keys()], stagingBytes: preparing ? 0 : available, ...(rdmaOffer && { rdma: rdmaOffer }) };
+      return { cached: [...new Set([...images.keys(), ...named.list().map(image => image.digest)])], stagingBytes: preparing ? 0 : available, ...(rdmaOffer && { rdma: rdmaOffer }) };
     },
     pinnedMiB: () => pinnedMiB,
     refresh,
@@ -450,7 +430,10 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     async settled() {
       await preparing;
     },
-    has: (sha256: Sha256) => currentImage(sha256) !== undefined,
+    /** Keep an image that is here for a job about to start, whichever provider on the machine fetched it. */
+    hold: reserveNamed,
+    /** Whether a root is here. An uploaded one never answers for an image named by digest, nor the other way round. */
+    has: (sha256: Sha256, image = false) => image ? named.has(sha256) : currentImage(sha256) !== undefined,
     async discard(sha256: Sha256, job: JobId, member: ProviderId) {
       await preparing;
       const found = currentImage(sha256)?.entry;
@@ -467,11 +450,17 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
         throw error;
       }
     },
-    acquire(sha256: Sha256, job: JobId, member: ProviderId): GuestRootImage | undefined {
+    acquire(sha256: Sha256, job: JobId, member: ProviderId, image = false): GuestRootImage | undefined {
+      if (image) {
+        const held = takeReservation(reservationKey(sha256, job, member));
+        const pin = held?.pin ?? named.pin(sha256);
+        return pin && { image: pin.path, receipt: held?.ms === undefined ? { sha256, cache: "hit" } : { sha256, cache: "miss", buildMs: held.ms },
+          async [Symbol.asyncDispose]() { pin[Symbol.dispose](); } };
+      }
       const found = currentImage(sha256)?.entry;
       if (!found) return;
       const built = found.built?.job === job && found.built.member === member ? found.built : undefined;
-      const receipt: GuestRootImage["receipt"] = built?.ms !== undefined
+      const receipt: GuestRootImage["receipt"] = built
         ? { sha256, cache: "miss", buildMs: built.ms }
         : { sha256, cache: "hit" };
       if (built) found.used = true;
@@ -480,13 +469,15 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
       images.delete(sha256);
       images.set(sha256, found);
       let released = false;
-      return { image: found.path, receipt, ...(built?.transfer && { transfer: built.transfer }), async [Symbol.asyncDispose]() {
+      return { image: found.path, receipt, ...(built && { transfer: built.transfer }), async [Symbol.asyncDispose]() {
         if (released) return;
         released = true;
         found.users--;
       } };
     },
     stageImage,
+    /** Gives up what is held for jobs that never started. */
+    close() { for (const key of [...reserved.keys()]) takeReservation(key)?.pin[Symbol.dispose](); },
     stage(request: IncomingMessage, root: GuestRoot, job: JobId, member: ProviderId, signal: AbortSignal, accept: () => void) {
       const transfer = { kind: "root", protocol: "tls", links: [socketTransferLink(request.socket, "receiver")] } as const;
       return stage(root, job, member, signal, false, 0, transfer, async file => {

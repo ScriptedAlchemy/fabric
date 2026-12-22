@@ -12,7 +12,7 @@ import { tar } from "../../../test/root-tar.mjs";
 
 const compressors = { gzip: gzipSync, zstd: zstdCompressSync, none: bytes => bytes };
 
-async function flatten(t, layers, { compression = "gzip", maxBytes = 2 ** 30, workingDir, change = bytes => bytes } = {}) {
+async function flatten(t, layers, { compression = "gzip", maxBytes = 2 ** 30, workingDir, limits, change = bytes => bytes } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "fabric-layers-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const files = await Promise.all(layers.map(async (entries, index) => {
@@ -20,7 +20,7 @@ async function flatten(t, layers, { compression = "gzip", maxBytes = 2 ** 30, wo
     await writeFile(path, change(compressors[compression](bytes)));
     return { path, compression, diffId: sha256(bytes) };
   }));
-  const flat = await flattenLayers(files, { signal: t.signal, maxBytes, workingDir });
+  const flat = await flattenLayers(files, { signal: t.signal, maxBytes, workingDir, ...(limits && { limits }) });
   const output = join(directory, "flat.tar");
   await using file = await open(output, "wx");
   const root = await flat.write(file, t.signal);
@@ -111,4 +111,22 @@ test("a damaged, unsafe or oversized layer is refused", async t => {
   await refused([[{ path: "link", type: "link", target: "missing" }]], {}, /not a file in it/);
   await refused([[{ path: "loop", type: "symlink", target: "loop" }, { path: "loop/file" }]], {}, /loop of symbolic links/);
   await refused([file], { maxBytes: 1024 }, /unpacks to more than the 1024 bytes/);
+});
+
+test("an image that names more than the provider can hold is refused while it is read", async t => {
+  const refused = (layers, limits, message) => assert.rejects(flatten(t, layers, { limits }), error => error instanceof RootArchiveError && message.test(error.message));
+  const directories = Array.from({ length: 20 }, (_, index) => ({ path: `d${index}`, type: "dir" }));
+  const few = { entries: 10, nameBytes: 2 ** 20 };
+  await refused([directories], few, /more than 10 files and directories/);
+  await refused([directories.slice(0, 6), directories.slice(0, 6)], few, /more than 10/, "what an upper layer replaces counts too");
+  await refused([[{ path: "a/b/c/d/e/f/g/h/i/j/k" }]], few, /more than 10/, "directories that no entry names count");
+  await refused([Array.from({ length: 20 }, () => ({ path: "./", type: "dir" }))], few, /more than 10/);
+  await refused([directories], { entries: 100, nameBytes: 20 }, /names in the image take more than 20 bytes/);
+  await refused([[{ path: "a/b/c/d/e/f" }]], { entries: 100, nameBytes: 12 }, /paths in the image take more than 12 bytes/);
+  const long = (path, link) => [{ path: "x", ...(link && { type: "symlink" }), pax: link ? { linkpath: path } : { path } }];
+  await refused([long("a/".repeat(100_000) + "f")], undefined, /path of more than 4095 bytes/);
+  await refused([long("t".repeat(5000), true)], undefined, /path of more than 4095 bytes/);
+  await refused([long("n".repeat(256))], undefined, /file name of more than 255 bytes/);
+  await refused([long("d/".repeat(1500) + "f")], undefined, /nests more than 1024 directories/);
+  assert.equal((await flatten(t, [long("n".repeat(255)), [{ path: `.wh.${"n".repeat(255)}` }, { path: "left" }]])).entries.size, 1);
 });

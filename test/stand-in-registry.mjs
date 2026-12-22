@@ -38,12 +38,12 @@ export function standInRegistry(layers, { config = {}, architecture = guestArchi
     const url = new URL(input);
     requests.push({ host: url.host, path: url.pathname, authorization: headers.authorization });
     signal?.throwIfAborted();
-    if (url.host === "auth.test") return Response.json({ token });
+    if (url.host === "auth.registry.test") return Response.json({ token });
     const path = url.pathname.replace(/^\/v2\/team\/tool\//, "").replace(/^\//, "");
     const found = contents.get(path);
     if (url.host === "registry.test") {
       if (headers.authorization !== `Bearer ${token}`) {
-        return new Response("", { status: 401, headers: { "www-authenticate": 'Bearer realm="https://auth.test/token",service="registry.test"' } });
+        return new Response("", { status: 401, headers: { "www-authenticate": 'Bearer realm="https://auth.registry.test/token",service="registry.test"' } });
       }
       if (!found) return new Response("", { status: 404 });
       if (path.startsWith("blobs/")) return new Response(null, { status: 307, headers: { location: `https://cdn.test/${path}?signature=secret` } });

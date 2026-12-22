@@ -21,9 +21,9 @@ export interface GuestImageRoot {
 export type JobRoot = GuestRoot | GuestImageRoot;
 export const isImageRoot = (root: JobRoot): root is GuestImageRoot => "image" in root;
 
-/** What a provider did to prepare an image. `bytes` came over the network: none when another provider on its machine had it. */
+/** What a provider did to prepare an image. `bytes` came over the network: none when its machine had it. */
 export interface GuestImageFetch {
-  readonly from: "registry" | "machine";
+  readonly from: "registry" | "peer" | "machine";
   readonly bytes: number;
   readonly transferMs: number;
   readonly buildMs: number;
@@ -57,7 +57,8 @@ export function guestRootAt(value: unknown, path: string): ParseResult<GuestRoot
   return ok({ sha256: sha256.value, archiveBytes: archive.value, imageBytes: image.value });
 }
 
-const registryName = /^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)+|localhost)(?::\d{1,5})?$/;
+/** A domain name. An address, or a name without a domain such as localhost, is not a public registry. */
+const registryName = /^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*(?::\d{1,5})?$/;
 const repositoryName = /^[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*)*$/;
 
 function validImageName(name: string) {
@@ -102,7 +103,7 @@ export const parseGuestImageFetchJson = jsonParser((value): ParseResult<GuestIma
   if (!record.ok) return record;
   const unexpected = onlyFields(record.value, ["from", "bytes", "transferMs", "buildMs"], "$");
   if (unexpected) return unexpected;
-  const from = literalAt(record.value.from, ["registry", "machine"] as const, "$.from");
+  const from = literalAt(record.value.from, ["registry", "peer", "machine"] as const, "$.from");
   if (!from.ok) return from;
   const bytes = bytesAt(record.value.bytes, "$.bytes", 0);
   if (!bytes.ok) return bytes;

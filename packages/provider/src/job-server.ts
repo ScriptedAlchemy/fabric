@@ -635,7 +635,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     if (request.method === "POST" && (request.headers["transfer-encoding"] || ![undefined, "0"].includes(request.headers["content-length"]))) {
       throw bad(`${image ? "Image" : "RDMA"} staging does not accept an HTTP body`);
     }
-    if (roots.has(root.sha256)) {
+    if (image ? roots.hold(root.sha256, id, member) : roots.has(root.sha256)) {
       response.writeHead(204).end();
       return;
     }
@@ -733,8 +733,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       }
       const nativeLimit = backend === "native-vm" ? nativeVmUnsupported(job) : undefined;
       if (nativeLimit) throw bad(job.root ? nativeLimit : `${nativeLimit}. Use the wasm backend`);
-      const digest = job.root?.sha256;
-      if (digest && !roots?.has(digest)) throw failure(409, "RootMissing", "The requested root is not prepared on this provider");
+      if (job.root && !roots?.has(job.root.sha256, isImageRoot(job.root))) throw failure(409, "RootMissing", "The requested root is not prepared on this provider");
       // The same rule that sets the reservation's CPU limit and native work disk decides the launch backend.
       const wasmLimit = mustUseWasm ? wasmUnsupported({ cpus: job.cpus, memoryMiB }) : undefined;
       if (wasmLimit) {
@@ -898,14 +897,14 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       signal.throwIfAborted();
       claim.signal.throwIfAborted();
       const admitted = admit(id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs, undefined, run.cpuLimit, !!roster);
-      const digest = job.isolation === "guest" ? job.root?.sha256 : undefined;
+      const wanted = job.isolation === "guest" ? job.root : undefined;
       let root: GuestRootImage | undefined;
       let workDisk: WorkDisk | undefined;
       let sender: ReturnType<typeof jobRecordSender>;
       let span: SpanStreams | undefined;
       try {
-        root = digest ? roots?.acquire(digest, id, member) : undefined;
-        if (digest && !root) throw failure(409, "RootMissing", "The requested root is no longer prepared on this provider");
+        root = wanted && roots?.acquire(wanted.sha256, id, member, isImageRoot(wanted));
+        if (wanted && !root) throw failure(409, "RootMissing", "The requested root is no longer prepared on this provider");
         const preparing = AbortSignal.any([signal, claim.signal, admitted.controller.signal, session.frames.signal]);
         if (run.native && workDisks) workDisk = await workDisks.allocate(preparing);
         preparing.throwIfAborted();

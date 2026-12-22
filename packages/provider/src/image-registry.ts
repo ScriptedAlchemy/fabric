@@ -3,6 +3,7 @@ import type { FileHandle } from "node:fs/promises";
 import { decodeJsonText, guestPlatform, parseSha256 } from "@fabric/contract";
 import type { GuestArchitecture, GuestImageRoot, Sha256 } from "@fabric/contract";
 import { isRecord } from "@fabric/contract/wire";
+import { publicFetch } from "./public-fetch.ts";
 
 /** The registry refused, or sent something other than the image the digest names. Its message holds no URL or credential. */
 export class ImageFetchError extends Error {
@@ -35,8 +36,19 @@ export interface DocumentCache {
   save(digest: Sha256, bytes: Buffer): Promise<void>;
 }
 
+/** How slow a registry may be before its download is given up, so that it cannot hold a place for long. */
+export interface Patience {
+  /** How long it may send nothing. */
+  readonly silenceMs: number;
+  /** After this long, a download must have averaged `bytesPerSecond`. */
+  readonly graceMs: number;
+  readonly bytesPerSecond: number;
+}
+const registryPatience: Patience = { silenceMs: 30_000, graceMs: 60_000, bytesPerSecond: 64 * 1024 };
+
 export interface RegistryOptions {
   readonly signal: AbortSignal;
+  readonly patience?: Patience;
   readonly documents?: DocumentCache;
   readonly fetch?: typeof globalThis.fetch;
 }
@@ -54,29 +66,65 @@ const layerTypes: Record<string, RegistryLayer["compression"]> = {
 };
 
 /**
- * Reads one public image from its registry over HTTPS. Everything it returns has matched a digest that leads back to
+ * Reads one public image from its registry, over HTTPS and from public addresses only. Everything it returns has matched a digest that leads back to
  * the one that names the image.
  */
-export function openRegistryImage({ image, sha256 }: GuestImageRoot, { signal, documents, fetch = globalThis.fetch }: RegistryOptions) {
+export function openRegistryImage({ image, sha256 }: GuestImageRoot, { signal, documents, fetch = publicFetch, patience = registryPatience }: RegistryOptions) {
   const slash = image.indexOf("/");
   const registry = image.slice(0, slash), repository = image.slice(slash + 1);
   const origin = `https://${registry === "docker.io" ? "registry-1.docker.io" : registry}`;
   const name = `${image}@sha256:${sha256}`;
   let token: Promise<string> | undefined;
+  const needsLogin = () => new ImageFetchError(`${registry} needs a login for ${name}. Fabric fetches public images only`);
+
+  /** One request, which ends when it takes too long. Whoever gets the reply reads it with `chunks` or drops it. */
+  async function send(url: URL, headers: Record<string, string>) {
+    const late = new AbortController(), started = performance.now();
+    let received = 0;
+    const timer = setTimeout(() => late.abort(new ImageFetchError(`${url.host} stopped answering while Fabric fetched ${name}`)), patience.silenceMs);
+    const lifetime = AbortSignal.any([signal, late.signal]);
+    const watch = {
+      signal: lifetime,
+      heard(bytes: number) {
+        timer.refresh();
+        received += bytes;
+        const elapsed = performance.now() - started;
+        if (elapsed > patience.graceMs && received / elapsed * 1000 < patience.bytesPerSecond) {
+          throw new ImageFetchError(`${url.host} sends ${name} too slowly`);
+        }
+      },
+      end() {
+        clearTimeout(timer);
+        late.abort();
+      },
+    };
+    const aborted = Promise.withResolvers<never>();
+    lifetime.addEventListener("abort", () => aborted.reject(lifetime.reason), { once: true });
+    // Settled or not, nobody waits for it once the reply is here.
+    aborted.promise.catch(() => {});
+    try {
+      return { response: await Promise.race([fetch(url, { headers, redirect: "manual", signal: lifetime }), aborted.promise]), watch };
+    } catch (error) {
+      watch.end();
+      signal.throwIfAborted();
+      if (error instanceof ImageFetchError) throw error;
+      const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+      throw new ImageFetchError(`Could not reach ${url.host} for ${name}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+  type Reply = Awaited<ReturnType<typeof send>>;
+  function drop({ response, watch }: Reply) {
+    watch.end();
+    void response.body?.cancel().catch(() => {});
+  }
 
   /** Follows redirects itself: only to HTTPS, and without the token once the host changes. */
-  async function request(url: URL, headers: Record<string, string>) {
+  async function request(url: URL, headers: Record<string, string>): Promise<Reply> {
     for (let hops = 0; hops < 5; hops++) {
-      let response;
-      try { response = await fetch(url, { headers, redirect: "manual", signal }); }
-      catch (error) {
-        signal.throwIfAborted();
-        const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
-        throw new ImageFetchError(`Could not reach ${url.host} for ${name}: ${cause instanceof Error ? cause.message : String(cause)}`);
-      }
-      const location = response.headers.get("location");
-      if (![301, 302, 303, 307, 308].includes(response.status) || !location) return response;
-      await response.body?.cancel();
+      const reply = await send(url, headers);
+      const location = reply.response.headers.get("location");
+      if (![301, 302, 303, 307, 308].includes(reply.response.status) || !location) return reply;
+      drop(reply);
       const next = new URL(location, url);
       if (next.protocol !== "https:") throw new ImageFetchError(`${url.host} redirected ${name} to an address without HTTPS`);
       if (next.origin !== url.origin) headers = Object.fromEntries(Object.entries(headers).filter(([key]) => key !== "authorization"));
@@ -85,60 +133,77 @@ export function openRegistryImage({ image, sha256 }: GuestImageRoot, { signal, d
     throw new ImageFetchError(`${registry} redirected ${name} too many times`);
   }
 
-  async function anonymousToken(challenge: string | null) {
-    const bearer = /^bearer\s+(.*)$/i.exec(challenge ?? "")?.[1];
-    const fields = Object.fromEntries([...(bearer ?? "").matchAll(/(\w+)="([^"]*)"/g)].map(match => [match[1]!, match[2]!]));
-    if (!fields.realm?.startsWith("https://")) throw new ImageFetchError(`${registry} needs a login for ${name}. Fabric fetches public images only`);
-    const url = new URL(fields.realm);
-    if (fields.service) url.searchParams.set("service", fields.service);
-    url.searchParams.set("scope", `repository:${repository}:pull`);
-    const response = await request(url, {});
-    const reply = response.ok ? decodeJsonText((await document(response)).toString("utf8")) : undefined;
-    if (!response.ok) await response.body?.cancel();
-    const issued = reply?.ok && isRecord(reply.value) ? reply.value.token ?? reply.value.access_token : undefined;
-    if (typeof issued !== "string") throw new ImageFetchError(`${registry} needs a login for ${name}. Fabric fetches public images only`);
-    return issued;
-  }
-
-  async function get(path: string, accept?: string): Promise<Response> {
-    const url = new URL(`/v2/${repository}/${path}`, origin);
-    const send = async (credential?: string) => request(url, { ...(accept && { accept }), ...(credential && { authorization: `Bearer ${credential}` }) });
-    const used = token;
-    let response = await send(await used);
-    if (response.status === 401) {
-      const challenge = response.headers.get("www-authenticate");
-      await response.body?.cancel();
-      // Downloads that find the token missing or expired together ask for one.
-      if (token === used) token = anonymousToken(challenge);
-      response = await send(await token);
-    }
-    if (response.ok && response.body) return response;
-    await response.body?.cancel();
-    throw new ImageFetchError(response.status === 401 || response.status === 403
-      ? `${registry} needs a login for ${name}. Fabric fetches public images only`
-      : response.status === 404 ? `${registry} has no ${name}`
-        : response.status === 429 ? `${registry} limits downloads from this network at the moment. Try again later`
-          : `${registry} answered HTTP ${response.status} for ${name}`);
-  }
-
-  async function* chunks(response: Response, limit: number): AsyncGenerator<Uint8Array> {
+  async function* chunks({ response, watch }: Reply, limit: number): AsyncGenerator<Uint8Array> {
+    const reader = response.body!.getReader();
+    // Cancelling the reader ends a read that is waiting.
+    watch.signal.addEventListener("abort", () => { void reader.cancel().catch(() => {}); }, { once: true });
     let bytes = 0;
     try {
-      for await (const chunk of response.body!) {
-        bytes += chunk.byteLength;
+      for (;;) {
+        const { done, value } = await reader.read();
+        watch.signal.throwIfAborted();
+        if (done) return;
+        watch.heard(value.byteLength);
+        bytes += value.byteLength;
         if (bytes > limit) throw new ImageFetchError(`${registry} sent more bytes than ${name} declares`);
-        yield chunk;
+        yield value;
       }
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof ImageFetchError) throw error;
       throw new ImageFetchError(`The download of ${name} from ${registry} was interrupted`, { cause: error });
+    } finally {
+      watch.end();
     }
   }
-  async function document(response: Response) {
+  async function document(reply: Reply) {
     const parts: Uint8Array[] = [];
-    for await (const chunk of chunks(response, documentLimit)) parts.push(chunk);
+    for await (const chunk of chunks(reply, documentLimit)) parts.push(chunk);
     return Buffer.concat(parts);
+  }
+
+  /** Two hosts of one domain, such as auth.docker.io and registry-1.docker.io. */
+  const domain = (host: string) => host.split(".").slice(-2).join(".");
+
+  /** A token for anonymous reads. It comes from the registry's own domain, without redirects, and goes to the registry alone. */
+  async function anonymousToken(challenge: string | null) {
+    const bearer = /^bearer\s+(.*)$/i.exec(challenge ?? "")?.[1];
+    const fields = Object.fromEntries([...(bearer ?? "").matchAll(/(\w+)=(?:"([^"]*)"|([^",\s]+))/g)].map(match => [match[1]!, match[2] ?? match[3]!]));
+    if (!fields.realm?.startsWith("https://") || !URL.canParse(fields.realm)) throw needsLogin();
+    const url = new URL(fields.realm);
+    if (domain(url.hostname) !== domain(new URL(origin).hostname)) throw new ImageFetchError(`${registry} sends its readers to ${url.host} for a token. Fabric asks only the registry's own domain`);
+    if (fields.service) url.searchParams.set("service", fields.service);
+    url.searchParams.set("scope", `repository:${repository}:pull`);
+    const reply = await send(url, {});
+    if (!reply.response.ok || !reply.response.body) {
+      drop(reply);
+      throw needsLogin();
+    }
+    const decoded = decodeJsonText((await document(reply)).toString("utf8"));
+    const issued = decoded.ok && isRecord(decoded.value) ? decoded.value.token ?? decoded.value.access_token : undefined;
+    if (typeof issued !== "string") throw needsLogin();
+    return issued;
+  }
+
+  async function get(path: string, accept?: string): Promise<Reply> {
+    const url = new URL(`/v2/${repository}/${path}`, origin);
+    const ask = async (credential?: string) => request(url, { ...(accept && { accept }), ...(credential && { authorization: `Bearer ${credential}` }) });
+    const used = token;
+    let reply = await ask(await used);
+    if (reply.response.status === 401) {
+      const challenge = reply.response.headers.get("www-authenticate");
+      drop(reply);
+      // Downloads that find the token missing or expired together ask for one.
+      if (token === used) token = anonymousToken(challenge);
+      reply = await ask(await token);
+    }
+    const { status, ok, body } = reply.response;
+    if (ok && body) return reply;
+    drop(reply);
+    if (status === 401 || status === 403) throw needsLogin();
+    throw new ImageFetchError(status === 404 ? `${registry} has no ${name}`
+      : status === 429 ? `${registry} limits downloads from this network at the moment. Try again later`
+        : `${registry} answered HTTP ${status} for ${name}`);
   }
 
   async function verified(path: string, digest: Sha256, accept?: string) {
@@ -218,17 +283,19 @@ export function openRegistryImage({ image, sha256 }: GuestImageRoot, { signal, d
     },
     /** Write one compressed layer to an empty file. Rejects unless its length and digest are the manifest's. */
     async download(layer: RegistryLayer, file: FileHandle) {
-      const response = await get(`blobs/sha256:${layer.sha256}`);
+      const reply = await get(`blobs/sha256:${layer.sha256}`);
       const hash = createHash("sha256");
       let bytes = 0;
       async function* checked() {
-        for await (const chunk of chunks(response, layer.bytes)) {
+        for await (const chunk of chunks(reply, layer.bytes)) {
           hash.update(chunk);
           bytes += chunk.byteLength;
           yield chunk;
         }
       }
-      await file.writeFile(checked(), { signal });
+      // A cancelled write never starts to read.
+      try { await file.writeFile(checked(), { signal }); }
+      finally { drop(reply); }
       if (bytes !== layer.bytes || hash.digest("hex") !== layer.sha256) {
         throw new ImageFetchError(`${registry} sent a layer that does not match sha256:${layer.sha256} in ${name}`);
       }

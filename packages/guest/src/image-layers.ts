@@ -36,6 +36,13 @@ interface Inode extends Omit<TarEntry, "path"> {
 /** `layer` is the last layer that named it. A whiteout hides only what lower layers left. */
 interface Name { inode: Inode; layer: number }
 
+/**
+ * What an image may hold. The provider keeps every entry in its own memory while it merges the layers, so a small layer
+ * must not be able to name more than fits. Linux allows no longer names or paths, and ext4 none that a guest could use.
+ */
+export const imageLimits = { entries: 1_500_000, nameBytes: 256 * 2 ** 20 };
+const longestName = 255, longestPath = 4095, deepestPath = 1024;
+
 const fileType = "0", hardLink = "1", symbolicLink = "2", directoryType = "5";
 const flushBytes = 1 << 20;
 const zeros = Buffer.alloc(block);
@@ -67,11 +74,13 @@ async function* readTar(source: AsyncIterable<Buffer>, label: string): AsyncGene
       if (!Number.isSafeInteger(value) || value < 0 && key !== "mtime") throw refuse(`gives ${JSON.stringify(path)} an invalid ${key}.`);
       return Math.max(0, value);
     };
+    const link = pax.get("linkpath") ?? longLink ?? text(header, 157, 100);
+    if (path.length > longestPath || link.length > longestPath) throw refuse(`holds a path of more than ${longestPath} bytes.`);
     const kind = type === "7" ? fileType : type;
     if (!"0123456".includes(kind)) throw refuse(`holds ${JSON.stringify(path)} of tar type ${JSON.stringify(type)}, which Fabric cannot unpack.`);
     return { path, type: kind === fileType && path.endsWith("/") ? directoryType : kind, mode: field("mode", 100, 8) & 0o7777,
       uid: field("uid", 108, 8), gid: field("gid", 116, 8), mtime: field("mtime", 136, 12),
-      size: kind === fileType ? field("size", 124, 12) : 0, link: pax.get("linkpath") ?? longLink ?? text(header, 157, 100),
+      size: kind === fileType ? field("size", 124, 12) : 0, link,
       major: kind === "3" || kind === "4" ? number(header, 329, 8) : 0, minor: kind === "3" || kind === "4" ? number(header, 337, 8) : 0 };
   }
 
@@ -134,6 +143,19 @@ const emptyDirectory = (): Inode => ({ type: directoryType, mode: 0o755, uid: 0,
 class LayeredTree {
   readonly root = emptyDirectory();
   #layer = 0;
+  #entries = 0;
+  #nameBytes = 0;
+  readonly #limits: typeof imageLimits;
+
+  constructor(limits: typeof imageLimits) { this.#limits = limits; }
+
+  /** Counts everything the layers name, replaced files included, because they pass through memory too. */
+  #count(name: string, link = "") {
+    this.#nameBytes += name.length + link.length;
+    if (name.length > longestName) throw new RootArchiveError(`The image has a file name of more than ${longestName} bytes.`);
+    if (++this.#entries > this.#limits.entries) throw new RootArchiveError(`The image has more than ${this.#limits.entries} files and directories.`);
+    if (this.#nameBytes > this.#limits.nameBytes) throw new RootArchiveError(`The names in the image take more than ${this.#limits.nameBytes} bytes.`);
+  }
 
   nextLayer() { this.#layer++; }
 
@@ -159,9 +181,11 @@ class LayeredTree {
       }
       if (!name?.inode.children) {
         if (!create) return undefined;
+        this.#count(part);
         children.set(part, name = { inode: emptyDirectory(), layer: this.#layer });
       } else if (create) name.layer = this.#layer;
       stack.push(name.inode);
+      if (stack.length > deepestPath) throw new RootArchiveError(`The image nests more than ${deepestPath} directories.`);
     }
     return stack.at(-1)!;
   }
@@ -179,6 +203,7 @@ class LayeredTree {
     const parts = path.split("/").filter(part => part !== "" && part !== ".");
     if (parts.includes("..") || path.includes("\0")) throw new RootArchiveError(`The image has an unsafe entry name ${JSON.stringify(path)}.`);
     const base = parts.pop();
+    this.#count(base?.replace(/^\.wh\./, "") ?? "", inode.link);
     if (base === undefined) return undefined;
     const { children } = this.directory(parts.join("/"), true)!;
     if (base === ".wh..wh..opq") {
@@ -249,6 +274,22 @@ function headers(path: string, inode: Omit<Inode, "children" | "at">, link = ino
   return Buffer.concat([...parts, header(path, inode, link)]);
 }
 
+/** The length of what `headers` returns. */
+function headerBytes(path: string, link: string) {
+  let bytes = block;
+  for (const value of [link, path]) if (value.length > 100) bytes += block + value.length + 1 + padding(value.length + 1);
+  return bytes;
+}
+
+/** Every path of a tree in byte order, a directory before what it holds. */
+function* names(children: Map<string, Name>, parent = ""): Generator<[string, Inode]> {
+  for (const name of [...children.keys()].sort()) {
+    const { inode } = children.get(name)!;
+    yield [parent + name, inode];
+    if (inode.children) yield* names(inode.children, `${parent}${name}/`);
+  }
+}
+
 /** An image's layers read and checked. `write` produces the one archive they add up to, whose size is known beforehand. */
 export interface FlatImage {
   readonly archiveBytes: number;
@@ -262,8 +303,8 @@ export interface FlatImage {
  * configuration. The same layers always give the same archive. Extended attributes, file capabilities among them, are not kept.
  */
 export async function flattenLayers(layers: readonly ImageLayerFile[],
-  { signal, workingDir, maxBytes }: { signal: AbortSignal; workingDir?: string | undefined; maxBytes: number }): Promise<FlatImage> {
-  const tree = new LayeredTree();
+  { signal, workingDir, maxBytes, limits = imageLimits }: { signal: AbortSignal; workingDir?: string | undefined; maxBytes: number; limits?: typeof imageLimits }): Promise<FlatImage> {
+  const tree = new LayeredTree(limits);
   const files: (Inode | undefined)[][] = [];
   let unpacked = 0;
   for (const [index, layer] of layers.entries()) {
@@ -292,32 +333,24 @@ export async function flattenLayers(layers: readonly ImageLayerFile[],
   // A container runtime creates the working directory when the image lacks it.
   if (workingDir) tree.directory(Buffer.from(workingDir).toString("latin1"), true);
 
-  // Directories come first, so every file finds its parent, and hard links last, after the file they name.
-  const directories: Buffer[] = [], others: Buffer[] = [], links: Buffer[] = [];
-  let entries = 0, dataBytes = 0;
-  const visit = (children: Map<string, Name>, parent: string) => {
-    for (const [name, { inode }] of [...children].sort(([a], [b]) => a < b ? -1 : 1)) {
-      const path = parent + name;
-      entries++;
-      if (inode.at !== undefined) {
-        links.push(headers(path, { ...inode, type: hardLink, size: 0 }, inode.at));
-        continue;
-      }
-      inode.at = path;
-      if (inode.children) {
-        directories.push(headers(path, inode));
-        visit(inode.children, `${path}/`);
-      } else if (inode.type === fileType) dataBytes += headers(path, inode).length + inode.size + padding(inode.size);
-      else others.push(headers(path, inode));
-    }
-  };
-  visit(tree.root.children!, "");
+  // Directories come first, so every file finds its parent, and hard links last, after the file they name. Only sizes
+  // are worked out here. The headers of a large image would not fit in memory together.
+  let entries = 0, archiveBytes = 2 * block, pathBytes = 0;
+  for (const [path, inode] of names(tree.root.children!)) {
+    const target = inode.at;
+    entries++;
+    pathBytes += path.length;
+    if (path.length > longestPath) throw new RootArchiveError(`The image holds a path of more than ${longestPath} bytes.`);
+    if (pathBytes > limits.nameBytes) throw new RootArchiveError(`The paths in the image take more than ${limits.nameBytes} bytes.`);
+    if (target === undefined) inode.at = path;
+    archiveBytes += headerBytes(path, target ?? (inode.type === symbolicLink ? inode.link : ""));
+    if (target === undefined && inode.type === fileType) archiveBytes += inode.size + padding(inode.size);
+  }
   if (!entries) throw new RootArchiveError("The image holds no files.");
-  const lead = Buffer.concat([...directories, ...others]), tail = Buffer.concat([...links, zeros, zeros]);
-  const archiveBytes = lead.length + dataBytes + tail.length;
 
   async function* archive(signal: AbortSignal): AsyncGenerator<Buffer> {
-    yield lead;
+    for (const [path, inode] of names(tree.root.children!)) if (inode.children) yield headers(path, inode);
+    for (const [path, inode] of names(tree.root.children!)) if (!inode.children && inode.type !== fileType && inode.at === path) yield headers(path, inode);
     for (const [index, layer] of layers.entries()) {
       let at = -1, kept: Inode | undefined, left = 0;
       for await (const item of readTar(decompress(layer, signal), `Image layer ${index + 1}`)) {
@@ -335,7 +368,9 @@ export async function flattenLayers(layers: readonly ImageLayerFile[],
         if (left === 0 && kept.size % block) yield zeros.subarray(0, padding(kept.size));
       }
     }
-    yield tail;
+    for (const [path, inode] of names(tree.root.children!)) if (inode.at !== path) yield headers(path, { ...inode, type: hardLink, size: 0 }, inode.at);
+    yield zeros;
+    yield zeros;
   }
 
   return {
