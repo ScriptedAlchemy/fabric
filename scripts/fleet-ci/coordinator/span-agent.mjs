@@ -45,7 +45,7 @@ function measure(member) {
 
 function start({ id, member, stdin }) {
   jobs.add(id);
-  const job = place(member, [`unset FABRIC_SPAN_TARGET; exec "$@"`, "runner", ...JSON.parse(runner), id], "pipe");
+  const job = place(member, [`export FABRIC_CI_MEMBER="$FABRIC_SPAN_TARGET"; unset FABRIC_SPAN_TARGET; exec "$@"`, "runner", ...JSON.parse(runner), id], "pipe");
   // GitHub has the job's log. Only the end of the runner's own output is kept, in memory, because a write to a slow
   // disk would hold up every job of this Span.
   let tail = "";

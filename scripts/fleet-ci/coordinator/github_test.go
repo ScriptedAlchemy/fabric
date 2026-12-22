@@ -74,7 +74,7 @@ func TestPublisherWritesOneRepositoryEnvironmentVariable(t *testing.T) {
 	}
 	for _, up := range []bool{true, false} {
 		signal := liveSignal{At: 317, Up: up}
-		if err := publish(t.Context(), "owner/repo", liveVariable, signal); err != nil {
+		if err := publish(t.Context(), "owner/repo", signal); err != nil {
 			t.Fatal(err)
 		}
 		data, err := os.ReadFile(filepath.Join(dir, "published"))
@@ -99,12 +99,12 @@ func TestFailedPublishReportsTheReasonFromGitHubCLI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\necho 'failed to set variable: HTTP 502' >&2\nexit 1\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := publish(t.Context(), "owner/repo", liveVariable, liveSignal{}); err == nil || err.Error() != "failed to set variable: HTTP 502" {
+	if err := publish(t.Context(), "owner/repo", liveSignal{}); err == nil || err.Error() != "failed to set variable: HTTP 502" {
 		t.Fatalf("publish reported %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := publish(ctx, "owner/repo", liveVariable, liveSignal{}); !errors.Is(err, context.Canceled) {
+	if err := publish(ctx, "owner/repo", liveSignal{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled publish reported %v", err)
 	}
 }

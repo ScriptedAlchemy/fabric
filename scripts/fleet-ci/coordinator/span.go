@@ -58,6 +58,8 @@ type spanConfig struct {
 // runnerCommand runs one single-use runner on a member. It reads a tar of the registration files on stdin, gets the
 // runner's name as a last argument for process listings, and exits when the runner has.
 var runnerCommand = []string{"/usr/local/bin/fabric-job", "--memory-mib", strconv.Itoa(runnerMemoryMiB),
+	// Test runners start one process per core. With all 32 cores in sight, one job used up its memory limit in 30 seconds.
+	"--cpus", "8",
 	// Parts of the suite refuse an overlay, so these are directly on the work disk.
 	"--disk", "/home/runner/_work", "--disk", "/home/runner/.cache", "--", "/opt/fabric-ci/listen.sh"}
 
