@@ -8,10 +8,10 @@ import { setImmediate as turn } from "node:timers/promises";
 import { connectionScheduler, connectionWatch, gateFrames, gateRequests } from "../src/connection-gate.ts";
 
 const syn = 0x02, ack = 0x10;
-const small = { perSecond: 30, burst: 50, pending: 64, guestPending: 64 };
+const small = { perSecond: 30, burst: 50, pending: 64, guestPending: 128 };
 
 /** An outgoing guest frame behind the 32-bit length QEMU's filter-redirector writes. */
-function packet({ to = "104.16.0.1", port = 40_000, flags = syn, protocol = 6, toPort = 443, body = "" }) {
+function packet({ from = "10.0.2.15", to = "104.16.0.1", port = 40_000, flags = syn, protocol = 6, toPort = 443, body = "" }) {
   const v6 = to.includes(":"), ip = Buffer.alloc(v6 ? 40 : 20);
   const transport = Buffer.alloc(protocol === 6 ? 20 : 8);
   transport.writeUInt16BE(port, 0);
@@ -26,6 +26,7 @@ function packet({ to = "104.16.0.1", port = 40_000, flags = syn, protocol = 6, t
   } else {
     ip[0] = 0x45;
     ip[9] = protocol;
+    ip.set(from.split(".").map(Number), 12);
     ip.set(to.split(".").map(Number), 16);
   }
   const ethernet = Buffer.alloc(14);
@@ -129,7 +130,7 @@ test("a guest's connection flood reaches the network at the limit, each connecti
 });
 
 test("guests share the host's limit and take turns", { timeout: 30_000 }, async t => {
-  const time = clock(t), guestConnections = connectionScheduler({ perSecond: 40, burst: 100, pending: 140, guestPending: 64 }, time.now);
+  const time = clock(t), guestConnections = connectionScheduler({ perSecond: 40, burst: 100, pending: 140, guestPending: 128 }, time.now);
   const started = [];
   const guests = ["a", "b", "c", "d"].map(name => {
     const guest = guestConnections();
@@ -232,7 +233,7 @@ test("a launcher that dials for its guest starts one connection for each turn", 
   const [launcher, channel] = duplexPair();
   let turns = "";
   launcher.on("data", data => { turns += data; });
-  gateRequests(channel, connectionScheduler({ perSecond: 1, burst: 2, pending: 9, guestPending: 3 }, time.now)());
+  gateRequests(channel, connectionScheduler({ perSecond: 1, burst: 2, pending: 9, guestPending: 5 }, time.now)());
   launcher.write("?????");
   await settle();
   assert.equal(turns, "!!");
@@ -294,7 +295,7 @@ test("connections the guest gave up stay counted while the host still tries them
     silent.guest.send(...Array.from({ length: 200 }, () => packet({ port: ++port })));
     await silent.time.advance(1000);
   }
-  assert.equal(silent.connecting.size, 256);
+  assert.equal(silent.connecting.size, 128, "one source takes half of its guest's places");
   await silent.time.advance(2000);
   // The host drops them. Their places come back without a word from the guest.
   silent.connecting.clear();
@@ -302,4 +303,86 @@ test("connections the guest gave up stay counted while the host still tries them
   silent.guest.send(...Array.from({ length: 50 }, () => packet({ port: ++port })));
   await silent.time.advance(100);
   assert.equal(silent.connecting.size, 50);
+});
+
+/** Jobs of one guest behind the real limits. A job in a storm opens a connection as soon as its last one is reset. */
+function jobs(t, { silent = false } = {}) {
+  const time = clock(t), started = new Map(), connecting = new Map();
+  const guest = gated(connectionScheduler(undefined, time.now)(), time.now, frame => {
+    if (frame[38 + 13] !== syn) return;
+    const from = [...frame.subarray(30, 34)].join("."), port = frame.readUInt16BE(38);
+    started.get(from).push(time.now());
+    if (from === "10.0.2.130") {
+      if (silent) connecting.set(port, true);
+      else setImmediate(storm);
+    } else setImmediate(() => guest.send(packet({ from, port, flags: ack })));
+  }, async () => new Map(connecting.size ? [["01001068:01BB", connecting.size]] : []));
+  let next = 1000;
+  function storm(count = 1) {
+    guest.send(...Array.from({ length: count }, () => packet({ from: "10.0.2.130", port: next = next === 60_000 ? 1000 : next + 1 })));
+  }
+  started.set("10.0.2.130", []);
+  return { time, guest, storm, stormed: started.get("10.0.2.130"),
+    /** Opens a normal job's connections, repeating those that wait as Linux does, and returns how long the last took. */
+    async open(from, count) {
+      const mine = [], at = time.now();
+      started.set(from, mine);
+      const all = Array.from({ length: count }, (_, i) => ({ from, port: 20_000 + i }));
+      while (mine.length < count) {
+        guest.send(...all.slice(mine.length).map(packet));
+        await time.advance(500);
+        assert.ok(time.now() - at < 60_000, `${mine.length} of ${count} connections opened in a minute`);
+      }
+      return mine.at(-1) - at;
+    } };
+}
+
+test("a job's connections open as fast beside a storming job as alone", { timeout: 60_000 }, async t => {
+  const alone = await jobs(t).open("10.0.2.131", 350);
+  t.mock.timers.reset();
+  const { time, storm, stormed, open } = jobs(t);
+  storm(200);
+  await time.advance(60_000);
+  const before = stormed.length;
+  assert.ok(before >= 20 * 50, `a storm alone keeps the rate, ${before} connections in a minute`);
+  assert.ok(before <= 100 + 20 * 60);
+  const beside = await open("10.0.2.131", 350);
+  assert.ok(beside <= alone * 1.1, `${beside} ms beside the storm, ${alone} ms alone`);
+  // The clients behind the storm keep opening while the burst refills.
+  for (let i = 0; i < 20; i++) {
+    storm(20);
+    await time.advance(500);
+  }
+  assert.ok(stormed.length >= before + 20 * 4, "the storm goes on in the time nobody else needs");
+});
+
+test("a job whose connections nobody answers leaves places for the others", { timeout: 60_000 }, async t => {
+  const { time, storm, open } = jobs(t, { silent: true });
+  for (let second = 0; second < 30; second++) {
+    storm(200);
+    await time.advance(1000);
+  }
+  assert.ok(await open("10.0.2.131", 100) <= 10_000);
+});
+
+test("two jobs using one port to one server are two connections", async t => {
+  const time = clock(t), one = { perSecond: 1, burst: 1, pending: 9, guestPending: 9 };
+  const guest = gated(connectionScheduler(one, time.now)(), time.now);
+  const both = ["10.0.2.130", "10.0.2.131"].map(from => packet({ from }));
+  guest.send(...both);
+  await settle();
+  assert.deepEqual(guest.frames, both.slice(0, 1), "the second takes a turn of its own");
+  await time.advance(1000);
+  assert.deepEqual(guest.frames, both);
+});
+
+test("a guest that invents source addresses gets one guest's turns and a bounded queue", async t => {
+  const time = clock(t), guestConnections = connectionScheduler({ perSecond: 10, burst: 1, pending: 512, guestPending: 256 }, time.now);
+  const started = [], forger = guestConnections(), honest = guestConnections();
+  let accepted = 0;
+  for (let i = 0; i < 100_000; i++) accepted += forger.request(settled => { started.push("forger"); settled(); }, undefined, String(i));
+  assert.ok(accepted <= 1024, `${accepted} connections wait`);
+  for (let i = 0; i < 20; i++) honest.request(settled => { started.push("honest"); settled(); });
+  await time.advance(4000);
+  assert.ok(started.filter(name => name === "honest").length >= 19, started.join());
 });

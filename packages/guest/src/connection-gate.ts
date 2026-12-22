@@ -9,7 +9,7 @@ export interface ConnectionLimits {
   /** Sustained new connections a second, and how many can start at once after a quiet spell. */
   perSecond: number;
   burst: number;
-  /** Connections started and not yet answered, for all guests and for each. */
+  /** Connections started and not yet answered, for all guests and for each. Sources in one guest share its places. */
   pending: number;
   guestPending: number;
 }
@@ -20,34 +20,58 @@ export const defaultConnectionRate = 20;
 // Hosts behind one gateway do not know of each other, so the default leaves room for several.
 const connectionLimits = (perSecond: number): ConnectionLimits => ({ perSecond, burst: perSecond * 5, pending: 512, guestPending: 256 });
 
-/** Connections one guest can have waiting. The guest repeats a packet dropped past this. */
+/** Connections one source can have waiting. The guest repeats a packet dropped past this. */
 const maxWaiting = 256;
+/** Sources told apart in one guest. A guest that invents more addresses has them share one. */
+const maxSources = 256;
+
+/**
+ * A source that used this many seconds' worth of the rate within about a minute is busy. It then only takes what
+ * would overflow the full burst, so a source that comes along finds the burst and the rate as if it were alone.
+ * An install of a few hundred connections stays below it at the default rate.
+ */
+const busySeconds = 20, forgetMs = 60_000;
 
 /** Starts a connection. The caller calls `settled` once the connection is answered, refused or given up. */
 type Start = (settled: () => void) => void;
 interface Waiting { start: Start; /** False once the guest has given up, which costs no turn. */ wanted: () => boolean }
+/** One address inside a guest. Each job of a shared guest has its own. */
+interface Source { pending: number; waiting: Waiting[]; /** Connections started, fading over a minute. */ used: number; usedAt: number }
 
 export interface GuestConnections {
-  /** Run `start` when both budgets allow it, in request order. False when too many already wait. */
-  request(start: Start, wanted?: () => boolean): boolean;
+  /** Run `start` when every budget allows it, in request order for each source. False when too many already wait. */
+  request(start: Start, wanted?: () => boolean, source?: string): boolean;
   /** Forget what waits and return what is pending. */
   close(): void;
 }
 
-/** Shares one budget among guests, taking turns between those that wait. */
+/** Shares one budget among guests, taking turns between those that wait. In a guest the source that used least goes first. */
 export function connectionScheduler({ perSecond, burst, pending, guestPending }: ConnectionLimits =
   connectionLimits(defaultConnectionRate), now = () => performance.now()) {
-  const guests = new Set<{ pending: number; waiting: Waiting[]; closed: boolean }>();
+  const guests = new Set<{ pending: number; sources: Map<string, Source>; closed: boolean }>();
   let tokens = burst, filledAt = now(), pendingHere = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  /** The next guest whose turn it is and that has a connection waiting. */
-  function next() {
+  const usedBy = (source: Source, at: number) => source.used * Math.exp((source.usedAt - at) / forgetMs);
+
+  /** The next guest whose turn it is, with its source that used least. Busy sources come after all others. */
+  function next(at: number) {
+    let busy;
     for (const guest of guests) {
-      while (guest.waiting.length && !guest.waiting[0]!.wanted()) guest.waiting.shift();
-      if (guest.waiting.length && guest.pending < guestPending) return guest;
+      let least;
+      for (const source of guest.sources.values()) {
+        const { waiting } = source;
+        while (waiting.length && !waiting[0]!.wanted()) waiting.shift();
+        // A source takes at most half of the places the others leave, so some always remain.
+        if (!waiting.length || source.pending >= guestPending - guest.pending) continue;
+        const used = usedBy(source, at);
+        if (!least || used < least.used) least = { guest, source, used, needs: 1 };
+      }
+      if (!least) continue;
+      if (least.used <= perSecond * busySeconds) return least;
+      busy ??= { ...least, needs: burst };
     }
-    return undefined;
+    return busy;
   }
 
   let pumping = false;
@@ -58,22 +82,26 @@ export function connectionScheduler({ perSecond, burst, pending, guestPending }:
     const at = now();
     tokens = Math.min(burst, tokens + (at - filledAt) * perSecond / 1000);
     filledAt = at;
-    for (let guest = next(); guest && pendingHere < pending; guest = next()) {
-      if (tokens < 1) {
-        timer = setTimeout(pump, Math.ceil((1 - tokens) * 1000 / perSecond));
+    for (let turn = next(at); turn && pendingHere < pending; turn = next(at)) {
+      if (tokens < turn.needs) {
+        timer = setTimeout(pump, Math.ceil((turn.needs - tokens) * 1000 / perSecond));
         timer.unref();
         break;
       }
-      const taken = guest, { start } = guest.waiting.shift()!;
+      const { guest, source, used } = turn, { start } = source.waiting.shift()!;
       // The next turn goes to another guest.
-      guests.delete(taken);
-      guests.add(taken);
+      guests.delete(guest);
+      guests.add(guest);
       tokens -= 1;
       pendingHere += 1;
-      taken.pending += 1;
+      guest.pending += 1;
+      source.pending += 1;
+      source.used = used + 1;
+      source.usedAt = at;
       start(() => {
         pendingHere -= 1;
-        taken.pending -= 1;
+        guest.pending -= 1;
+        source.pending -= 1;
         pump();
       });
     }
@@ -81,15 +109,30 @@ export function connectionScheduler({ perSecond, burst, pending, guestPending }:
   }
 
   return function guestConnections(): GuestConnections {
-    const entry = { pending: 0, waiting: [] as Waiting[], closed: false };
+    const entry = { pending: 0, sources: new Map<string, Source>(), closed: false };
     const open = new Set<() => void>();
     guests.add(entry);
+    function sourceOf(name: string): Source {
+      const known = entry.sources.get(name);
+      if (known) return known;
+      const at = now();
+      if (entry.sources.size >= maxSources) {
+        for (const [old, source] of entry.sources) {
+          if (!source.pending && !source.waiting.length && usedBy(source, at) < 1) entry.sources.delete(old);
+        }
+        if (entry.sources.size >= maxSources && name !== "") return sourceOf("");
+      }
+      const source = { pending: 0, waiting: [], used: 0, usedAt: at };
+      entry.sources.set(name, source);
+      return source;
+    }
     return {
-      request(start, wanted = () => true) {
+      request(start, wanted = () => true, name = "") {
         if (entry.closed) return false;
-        if (entry.waiting.length >= maxWaiting) entry.waiting = entry.waiting.filter(other => other.wanted());
-        if (entry.waiting.length >= maxWaiting) return false;
-        entry.waiting.push({ wanted, start(settled) {
+        const source = sourceOf(name);
+        if (source.waiting.length >= maxWaiting) source.waiting = source.waiting.filter(other => other.wanted());
+        if (source.waiting.length >= maxWaiting) return false;
+        source.waiting.push({ wanted, start(settled) {
           const done = () => { if (open.delete(done)) settled(); };
           open.add(done);
           start(done);
@@ -99,7 +142,7 @@ export function connectionScheduler({ perSecond, burst, pending, guestPending }:
       },
       close() {
         entry.closed = true;
-        entry.waiting.length = 0;
+        entry.sources.clear();
         guests.delete(entry);
         for (const done of [...open]) done();
       },
@@ -131,22 +174,26 @@ const ethernet = 14, tcp = 6, udp = 17;
 function internetFlow(frame: Buffer) {
   if (frame.length < ethernet + 28) return;
   const type = frame.readUInt16BE(12);
-  let protocol: number, transport: number, destination: number;
+  let protocol: number, transport: number, source: number, destination: number;
   if (type === 0x0800) {
     // Only a first fragment has the ports.
     if ((frame.readUInt16BE(ethernet + 6) & 0x1fff) !== 0) return;
     protocol = frame[ethernet + 9]!;
     transport = ethernet + (frame[ethernet]! & 0x0f) * 4;
+    source = ethernet + 12;
     destination = ethernet + 16;
   } else if (type === 0x86dd) {
     protocol = frame[ethernet + 6]!;
     transport = ethernet + 40;
+    source = ethernet + 8;
     destination = ethernet + 24;
   } else return;
   if ((protocol !== tcp && protocol !== udp) || frame.length < transport + (protocol === tcp ? 20 : 8) ||
       localAddress(frame, destination, type === 0x0800 ? 4 : 6)) return;
   const opens = protocol === tcp && (frame[transport + 13]! & 0x12) === 0x02;
-  return { protocol, opens, key: () => protocol + frame.toString("latin1", destination, transport + 4),
+  // Two jobs of one guest can use the same port to the same server, so the key starts at the source address.
+  return { protocol, opens, source: () => frame.toString("latin1", source, destination),
+    key: () => protocol + frame.toString("latin1", source, transport + 4),
     peer: () => procPeer(frame.subarray(destination, destination + (type === 0x0800 ? 4 : 16)), frame.readUInt16BE(transport + 2)) };
 }
 
@@ -231,7 +278,7 @@ export function gateFrames(source: Duplex, sink: Duplex, guest: GuestConnections
   const send = (packets: Buffer) => {
     if (packets.length && sink.writable && sink.writableLength < maxQueuedBytes) sink.write(packets);
   };
-  function hold(key: string, packet: Buffer, repeats: boolean, start: Start) {
+  function hold(key: string, from: string, packet: Buffer, repeats: boolean, start: Start) {
     const at = now(), known = waiting.get(key);
     if (known) {
       known.last = at;
@@ -249,7 +296,7 @@ export function gateFrames(source: Duplex, sink: Duplex, guest: GuestConnections
       const wanted = !repeats || now() <= seen.last + (seen.last - seen.first) + 1500;
       if (!wanted) waiting.delete(key);
       return wanted;
-    })) waiting.delete(key);
+    }, from)) waiting.delete(key);
   }
   /** Whether the packet can go on now. */
   function pass(packet: Buffer) {
@@ -263,7 +310,7 @@ export function gateFrames(source: Duplex, sink: Duplex, guest: GuestConnections
       }
       const key = flow.key();
       if (connecting.has(key)) return true;
-      hold(key, packet, true, settled => {
+      hold(key, flow.source(), packet, true, settled => {
         connecting.set(key, track(flow.peer(), () => { connecting.delete(key); settled(); }));
       });
       return false;
@@ -274,7 +321,7 @@ export function gateFrames(source: Duplex, sink: Duplex, guest: GuestConnections
       datagrams.set(key, at);
       return true;
     }
-    hold(key, packet, false, settled => {
+    hold(key, flow.source(), packet, false, settled => {
       const started = now();
       for (const [old, seen] of datagrams) {
         if (started - seen < udpIdleMs) break;

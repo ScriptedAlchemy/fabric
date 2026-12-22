@@ -21,9 +21,9 @@ const jobPath = "/usr/local/bin/fabric-job"
 
 const jobUsage = `usage: fabric-job [--memory-mib N] [--pids N] [--user USER] [--bind SRC:DST[:ro]]... [--cwd DIR] -- COMMAND [ARG ...]
 
-Runs COMMAND apart from the other jobs in this guest. It gets its own processes and IPC and a private writable copy of
-the whole guest image, on this machine's disk. All of it is removed when COMMAND ends, along with everything COMMAND
-started. The guest's other mounts are not there unless --bind names them.
+Runs COMMAND apart from the other jobs in this guest. It gets its own processes, IPC and network ports and a private
+writable copy of the whole guest image, on this machine's disk. All of it is removed when COMMAND ends, along
+with everything COMMAND started. The guest's other mounts are not there unless --bind names them.
 
   --memory-mib N       memory the job may use, page cache it can drop included; past it only this job is killed
   --pids N             processes and threads the job may have at once
@@ -198,12 +198,15 @@ func jobKeeper(spec jobSpec) int {
 	defer os.RemoveAll(dir)
 	spec.Dir = dir
 
+	runtime.LockOSThread() // The network, and Pdeathsig below, belong to the thread that starts the child.
+	if err := enterJobNetwork(); err != nil {
+		return jobFailed(fmt.Errorf("give the job a network: %w", err))
+	}
 	child := exec.Command("/proc/self/exe")
 	child.Args = jobStageArgs("init", spec)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	child.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL,
 		Cloneflags: syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWIPC}
-	runtime.LockOSThread() // Pdeathsig follows the thread that starts the child.
 	return superviseJob(child, func(signal os.Signal) { child.Process.Signal(signal) })
 }
 
