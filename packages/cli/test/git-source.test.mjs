@@ -146,8 +146,8 @@ test("an address or name that could carry a login, an option or another object i
     assert.throws(() => checkCommit({ git, commit: first }), error => error.name === "GitSourceError" && !error.message.includes("secret"));
   }
   for (const commit of ["main", first.slice(0, 12), "--all", `${first}^`]) assert.throws(() => checkCommit({ git: "https://host/a", commit }), /full object name/);
-  for (const history of [{ base: first }, {}, "main", null, 1]) {
-    assert.throws(() => checkCommit({ git: "https://host/a", commit: first, history }), /history is true or false/, JSON.stringify(history));
+  for (const history of [{ base: "main" }, { base: first.slice(0, 12) }, { base: "0".repeat(64) }, {}, "main", null, 1]) {
+    assert.throws(() => checkCommit({ git: "https://host/a", commit: first, history }), /full object name|history is/, JSON.stringify(history));
   }
   git(clone, ["tag", "-am", "tag", "v1"]);
   const tag = git(clone, ["rev-parse", "v1"]);
@@ -298,36 +298,38 @@ test("fabric clean removes a repository after a week, and a dead provider's chec
   assert.equal(await readFile(join(again.directory, "a.txt"), "utf8"), "one");
 });
 
-test("a job that asks for history can list the commits and what changed, without the old files", async t => {
+test("a job that asks for history can list the commits and compare with the base, without the old files", async t => {
   const { sources, address, remote, commit, first } = await fixture(t);
   git(remote, ["config", "uploadpack.allowFilter", "true"]);
   git(remote, ["checkout", "-qb", "change", first]);
   const head = await commit({ "change.txt": "change" });
   git(remote, ["checkout", "-q", "main"]);
   const main = await commit({ "a.txt": "two" });
-  git(remote, ["merge", "-q", "--no-ff", "-m", "test merge", head]);
-  const merge = git(remote, ["rev-parse", "HEAD"]);
-  const source = { git: address, commit: merge, history: true };
+  const source = { git: address, commit: head, history: { base: main } };
   const { checkout } = await prepare(sources, { ...source, repository: undefined });
   const { directory } = checkout;
-  assert.equal(git(directory, ["log", "--format=%H", `${main}..HEAD`]), [merge, head].join("\n"));
-  assert.equal(git(directory, ["merge-base", main, head]), first);
-  assert.equal(git(directory, ["diff", "--name-only", `${main}...${head}`]), "change.txt");
+  assert.equal(git(directory, ["log", "--format=%H", `${main}..HEAD`]), head);
+  assert.equal(git(directory, ["merge-base", main, "HEAD"]), first);
+  assert.equal(git(directory, ["diff", "--name-only", `${main}...HEAD`]), "change.txt");
+  assert.match(git(directory, ["diff", `${main}...HEAD`]), /\+change/);
+  assert.equal(git(directory, ["diff", "--stat", main, "HEAD"]).includes("a.txt"), true);
   git(directory, ["fsck"]);
   await checkout.close();
   // The next one fetches nothing, and a job without history still gets one commit.
   await rename(remote, `${remote}-gone`);
   const again = await sources.checkout(source, "someone else", [], signal);
-  assert.equal(git(again.directory, ["log", "--format=%H", `${main}..HEAD`]), [merge, head].join("\n"));
-  const plain = await sources.checkout({ git: address, commit: merge }, "me", [], signal);
+  assert.equal(git(again.directory, ["log", "--format=%H", `${main}..HEAD`]), head);
+  const plain = await sources.checkout({ git: address, commit: head }, "me", [], signal);
   assert.equal(git(plain.directory, ["rev-list", "--count", "HEAD"]), "1");
+  // A commit behind one that is here needs no remote either.
+  assert.ok("directory" in await sources.checkout({ git: address, commit: first, history: true }, "me", [], signal));
 });
 
 test("history of a private repository travels from the submitter and serves only that submitter", async t => {
   const { sources, clone, commit, first, home } = await fixture(t);
   const address = pathToFileURL(join(home, "private")).href;
   const second = await commit({ "a.txt": "two" }, clone), third = await commit({ "new.txt": "new" }, clone);
-  const source = { git: address, commit: third, repository: clone, history: true };
+  const source = { git: address, commit: third, repository: clone, history: { base: second } };
   const { checkout, sent } = await prepare(sources, source);
   assert.equal(git(checkout.directory, ["log", "--format=%H"]), [third, second, first].join("\n"));
   assert.equal(git(checkout.directory, ["diff", "--name-only", `${second}...HEAD`]), "new.txt");
