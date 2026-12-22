@@ -17,17 +17,18 @@ The [workflow](../../.github/workflows/unkernel.yml) sends every job to a Fabric
 | Fleet tests, including Span and Bazel | `fabric-live-arm64` |
 | ARM64 smoke | `fabric-live-arm64` |
 | Linux helpers | `fabric-live-arm64` |
-| Cache lookup (`route`), and restoring the kernel and images | `fabric-live-arm64` |
+| Wasm kernel, and the `arm64` and `arm64-64k` guest images | `fabric-live-arm64` |
+| `x86_64` guest image | `fabric-live-x64` |
+| Signed preview on `main` | `fabric-live-x64` |
 | macOS helper | `fabric-macos-arm64`, or `fabric-macos-arm64-main` for `main` |
 
-Two kinds of work still use GitHub's runners:
+A guest image without a cached result is built in its job. A job has no Docker, so [`buildah`](../../native/vm-image/container-build.sh) builds the same recipes there. `buildah` calls `newuidmap` first, which a job may not use, and logs that it falls back to a single mapping. That is expected.
 
-- **A kernel or image without a cached result.** The build needs Docker, which a runner in a Fabric guest does not have. The `route` job looks for each result first. Cold ARM64 and Wasm builds use hosted ARM64. If x86 is also cold, that job installs pinned binfmt support for the x86 build. A lone x86 miss uses hosted x64.
-- **The `preview` job on `main`.** It needs `jq` and `gh`, which the runner image does not have.
+The Wasm kernel cannot be built in a job yet. The `kernel` job uses the pair in `.github/kernel` while its sources match, or a cached pair. A pull request that changes the sources must also bring the new pair, built on a machine with Docker.
 
 A pull request from a fork starts no job, because its code must not run on these machines.
 
-Each [native image](../../.github/actions/pr-image/action.yml) has its own exact cache key, source and payload verification, and artifact. A cache eviction between lookup and restore fails the job with a rerun instruction. The kernel job computes the Wasm cache key from its own checkout. Each native image step runs even if an earlier build fails. Both smoke jobs run whenever the Wasm pair was uploaded successfully. A failed build still fails the gate.
+Each [native image](../../.github/actions/pr-image/action.yml) has its own exact cache key, source and payload verification, and artifact. The kernel job computes the Wasm cache key from its own checkout. Each image has a job of its own. Both smoke jobs run whenever the Wasm pair was uploaded successfully. A failed build still fails the gate.
 
 The [Wasm kernel key](../../scripts/fleet-ci/kernel-inputs.mjs) covers the vendored source, build scripts, and the locked `unkernel` package that supplies the guest files. Updating an unrelated npm dependency leaves that key unchanged. When the key matches the [checked-in kernels](../../.github/kernel/inputs), CI unpacks both files and verifies their checksums. Otherwise it looks for an exact cache hit before it builds them.
 
@@ -83,7 +84,7 @@ The dispatcher publishes whether it takes jobs to `FABRIC_LIVE_SPAN` in the `fab
 
 ## How the live Spans run
 
-- **No slots.** The dispatcher takes as many jobs as can start now and leaves the rest with GitHub. It writes down each job GitHub offers, so one that arrives while no Span is open is taken later. It starts a runner while a member has room for one: 8 idle CPUs, as many as one job may use, and 8 GiB available beyond a 4 GiB reserve. The member's own kernel and its machine's provider both measure this, and the lower reading counts, so other guests on the machine take room too. A CPU that waits for the disk is not idle, and a member whose CPUs spend more than an eighth of their time so takes no new runner. Neither does a machine that is paused or under pressure. A new runner counts in full for its first three minutes, because its tests start late. It runs on the member with the most room.
+- **No slots.** The dispatcher takes as many jobs as can start now and leaves the rest with GitHub. It writes down each job GitHub offers, so one that arrives while no Span is open is taken later. It starts a runner while a member has room for one: 8 idle CPUs, as many as one job may use, that no running job has a claim to, and 8 GiB available beyond a 4 GiB reserve. The member's own kernel and its machine's provider both measure this, and the lower reading counts, so other guests on the machine take room too. A CPU that waits for the disk is not idle, and a member whose CPUs spend more than an eighth of their time so takes no new runner. Neither does a machine that is paused or under pressure. A new runner counts in full for its first three minutes, because its tests start late. It runs on the member with the most room.
 - **Origin.** The origin is a guest with 2 vCPUs and 2 GiB that runs no jobs. It needs a provider of its own, so enroll a second one on a machine of that architecture.
 - **Losses.** When the origin is lost, the dispatcher opens another Span at once and then waits longer after each failure, up to 10 minutes. A lost runner's job is never run again. Until GitHub confirms that it let go of the runner, the job counts as running. Its registration is removed as soon as GitHub ends the job.
 - **Failed starts.** A member whose runner ends within 30 seconds without success gets no other for a minute, then one at a time after pauses that double up to 15 minutes. The same holds for every member while GitHub refuses registrations.

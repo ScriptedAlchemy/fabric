@@ -21,8 +21,8 @@ import (
 
 const (
 	liveTick = 5 * time.Second
-	// A member takes another runner while its kernel measures as much idle as one runner may use. A new runner counts
-	// in full until its tests have had time to start.
+	// A member takes another runner while its kernel measures as much idle as one runner may use, and while no running
+	// one has a claim to those cores. A new runner's memory counts in full until its tests have had time to start.
 	runnerCPUs       = 8
 	runnerMemoryMiB  = 8192
 	reserveMemoryMiB = 4096
@@ -425,13 +425,20 @@ func (d *dispatcher) room(s heldSpan, held []heldSpan) map[string]int {
 			memory = min(memory, *host.HostAvailableMiB-reserveMemoryMiB)
 		}
 		unproven := false
+		unclaimed := float64(load.CPUs)
 		for id, job := range s.status.Jobs {
-			if job.Member == name && !job.Done && d.now().Sub(job.Started) < settleTime {
+			if job.Member != name || job.Done {
+				continue
+			}
+			unclaimed -= runnerCPUs
+			if d.now().Sub(job.Started) < settleTime {
 				cpus -= runnerCPUs
 				memory -= runnerMemoryMiB
 				unproven = unproven || !d.proven[id]
 			}
 		}
+		// A job that waits for a download looks idle, and its tests want its cores back later.
+		cpus = min(cpus, unclaimed)
 		n := min(int(cpus/runnerCPUs), memory/runnerMemoryMiB)
 		if d.failing[name].count > 0 {
 			// One runner at a time shows whether the member works again.

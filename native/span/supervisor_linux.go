@@ -484,7 +484,7 @@ func (s *supervisor) watch(listener int, root string) {
 		var n seccompNotif
 		if e := ioctlPtr(listener, ioctlNotifRecv, unsafe.Pointer(&n)); e != 0 {
 			<-s.inspections
-			if e == syscall.EINTR || e == syscall.ENOENT {
+			if e == syscall.ENOENT {
 				continue
 			}
 			return

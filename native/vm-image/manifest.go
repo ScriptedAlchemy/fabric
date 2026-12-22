@@ -63,7 +63,7 @@ func checkKernelPart(part kernelPart, sources, directory, variant string) error 
 	if part.Variant != variant {
 		return fmt.Errorf("it is for %q, not %q", part.Variant, variant)
 	}
-	files := []string{"kernel.Dockerfile", "build-kernel.sh", "kernel.config", "kernel." + part.Architecture + ".config"}
+	files := []string{"kernel.Dockerfile", "build-kernel.sh", "container-build.sh", "kernel.config", "kernel." + part.Architecture + ".config"}
 	if variant == "arm64-64k" {
 		files = append(files, "kernel.arm64-64k.config")
 	}

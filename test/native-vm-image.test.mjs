@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync, globSync, readFileSync, statSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +35,7 @@ test("the image script compiles a kernel only without a kernel part that fits, a
   const output = join(scratch, "image"), part = join(scratch, "part"), log = join(scratch, "log");
   await writeFile(join(scratch, "docker"), `#!/bin/bash
 set -eu
+[ "$1" != version ] || exit 0
 [[ "$*" == "build --platform linux/arm64 --build-arg NATIVE_VM_VARIANT=arm64-64k "* ]]
 target="$(sed -E 's/.* --target ([^ ]+) .*/\\1/' <<< "$*")"
 destination="$(sed -E 's/.*,dest=([^ ]+) .*/\\1/' <<< "$*")"
@@ -66,6 +67,40 @@ touch "$destination/Image" "$destination/initramfs.cpio.gz"
   assert.match(rebuilt.stderr, /refused: a renamed patch/);
   assert.deepEqual((await build()).targets, ["kernel-check", "image"]);
   assert.equal(JSON.parse(await readFile(join(output, "manifest.json"), "utf8")).architecture, "arm64");
+});
+
+test("a host without Docker builds the same recipe with buildah and leaves no storage behind", async t => {
+  // Catches an image build that needs a Docker daemon, which a CI job on Fabric does not have.
+  const scratch = await mkdtemp(join(tmpdir(), "fabric-image-buildah-"));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const log = join(scratch, "log"), storage = join(scratch, "tmp");
+  await mkdir(storage);
+  await writeFile(join(scratch, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  await writeFile(join(scratch, "crun"), "", { mode: 0o700 });
+  await writeFile(join(scratch, "buildah"), `#!/bin/bash
+set -eu
+root="$2"
+while [[ "$1" == --* ]]; do shift 2; done
+if [ "$1" = unshare ]; then shift; exec "$@"; fi
+mkdir -p "$root/layer"
+printf '%s\n' "$@" > "${log}"
+exit "\${BUILD_STATUS:-0}"
+`, { mode: 0o700 });
+  const env = { ...process.env, PATH: `${scratch}:${process.env.PATH}`, TMPDIR: storage };
+  const recipe = ["--file", "a recipe", "--target", "kernel-part", "."];
+  await execute("native/vm-image/container-build.sh", recipe, { env });
+  const args = (await readFile(log, "utf8")).trim().split("\n");
+  assert.equal(args[0], "build");
+  assert.deepEqual(args.slice(-recipe.length), recipe);
+  assert.ok(args.join(" ").includes("--format docker"), "OCI images ignore the recipe's SHELL");
+  assert.deepEqual(await readdir(storage), []);
+  await assert.rejects(execute("native/vm-image/container-build.sh", recipe, { env: { ...env, BUILD_STATUS: "7" } }), { code: 7 });
+  assert.deepEqual(await readdir(storage), []);
+  const bare = join(scratch, "bare");
+  await mkdir(bare);
+  await symlink("/bin/bash", join(bare, "bash"));
+  await assert.rejects(execute("/bin/bash", ["native/vm-image/container-build.sh", ...recipe], { env: { ...env, PATH: bare } }),
+    { code: 1, stderr: /needs Docker, or buildah.*This machine has no buildah.*outdated runner image/s });
 });
 
 test("the Debian recipes read apt from the snapshot their base image was built from", async t => {
@@ -115,7 +150,7 @@ test("native image provenance rejects changed sources with the same agent protoc
   await mkdir(join(scratch, "agent"));
   await mkdir(join(scratch, "patches"));
   const patch = "patches/9p.patch";
-  const files = ["Dockerfile", "kernel.Dockerfile", "build-kernel.sh", "agent/main.go", "agent/go.mod", "archive.go", "manifest.go", "kernel.config", "kernel.arm64.config", "kernel.arm64-64k.config", patch];
+  const files = ["Dockerfile", "kernel.Dockerfile", "build-kernel.sh", "container-build.sh", "agent/main.go", "agent/go.mod", "archive.go", "manifest.go", "kernel.config", "kernel.arm64.config", "kernel.arm64-64k.config", patch];
   const sources = {};
   for (const file of files) {
     await writeFile(join(scratch, file), file);
@@ -186,7 +221,7 @@ test("an image joins only a kernel part that its own sources produced", async t 
   await mkdir(out);
   await writeFile(join(out, "initramfs.cpio.gz"), "initramfs");
   const recorded = { "kernel.final.config": hash("final") };
-  for (const file of ["kernel.Dockerfile", "build-kernel.sh", "kernel.config", "kernel.arm64.config", "kernel.arm64-64k.config", ...globSync("patches/*.patch", { cwd: sources })]) {
+  for (const file of ["kernel.Dockerfile", "build-kernel.sh", "container-build.sh", "kernel.config", "kernel.arm64.config", "kernel.arm64-64k.config", ...globSync("patches/*.patch", { cwd: sources })]) {
     recorded[file] = hash(readFileSync(join(sources, file)));
   }
   const save = async (change = {}) => {
