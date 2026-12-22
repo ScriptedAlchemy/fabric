@@ -286,7 +286,19 @@ jobs:
         with:
           path: ~/.cache/unkernel
           key: unkernel-guests-${{ hashFiles('node_modules/unkernel/package.json') }}
+      - name: Trial memory before tests
+        if: ${{ !cancelled() && runner.environment == 'self-hosted' }}
+        run: |
+          nproc; uptime; grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|Active.file|Inactive.file|Shmem|SReclaimable|AnonPages)' /proc/meminfo
+          cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events || true
+          grep -E '^(anon|file|active_file|inactive_file) ' /sys/fs/cgroup/memory.stat || true
       - run: npm test
+      - name: Trial memory after tests
+        if: ${{ !cancelled() && runner.environment == 'self-hosted' }}
+        run: |
+          nproc; uptime; grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|Active.file|Inactive.file|Shmem|SReclaimable|AnonPages)' /proc/meminfo
+          cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events || true
+          grep -E '^(anon|file|active_file|inactive_file) ' /sys/fs/cgroup/memory.stat || true
       - if: matrix.arch == 'x64'
         env:
           FABRIC_HOME: ${{ runner.temp }}/fabric-home
