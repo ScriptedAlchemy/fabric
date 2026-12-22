@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
-import { advertiser, buildTemplate, prepareJob, serveSlots, startService, tools, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
+import { advertiser, buildTemplate, parseSlots, prepareJob, retireReason, serveSlots, slotHosts, startService, tools, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
 import { downloadGoModules } from "../scripts/go-download.mjs";
 import { lockedPackages, lockOf } from "../scripts/fleet-ci/npm-cache.mjs";
 import { chooseRunners } from "../scripts/fleet-ci/routing.mjs";
@@ -700,4 +700,19 @@ test("the PR image check accepts each production variant and rejects damaged or 
     writeFileSync(join(directory, initramfs), "x".repeat(initramfs.length));
     assert.equal(check({}).status, 1);
   }
+});
+
+test("install's counts name the Mac that serves each slot", () => {
+  assert.deepEqual(slotHosts(parseSlots(["1", "other-mac=2"])), [undefined, "other-mac", "other-mac"]);
+  assert.deepEqual(slotHosts(parseSlots(["0", "a=1", "b.local=1"])), ["a", "b.local"]);
+  for (const counts of [["x"], ["10"], ["1", "other-mac"], ["1", "-oProxyCommand=1"], ["1", "a b=1"]]) assert.throws(() => parseSlots(counts), /Expected a number|not an SSH host name/);
+});
+
+test("a runner on another Mac retires when idle without its service or on battery, and never during a job", () => {
+  const ac = "Now drawing from 'AC Power'", battery = "Now drawing from 'Battery Power'";
+  assert.equal(retireReason({ busy: false, silentMs: 15_000, power: ac }), undefined);
+  assert.match(retireReason({ busy: false, silentMs: Infinity, power: ac }), /out of reach/);
+  assert.match(retireReason({ busy: false, silentMs: 0, power: battery }), /battery/);
+  assert.match(retireReason({ busy: false, silentMs: 0, power: "" }), /battery/);
+  assert.equal(retireReason({ busy: true, silentMs: Infinity, power: battery }), undefined);
 });
