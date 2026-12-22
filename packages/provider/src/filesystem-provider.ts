@@ -18,7 +18,7 @@ import { fileAttributesVersion } from "@fabric/peer";
 import { fileDescriptorLimitMessage } from "@fabric/peer/native";
 import { createExportFileTables } from "./file-locks.ts";
 import type { ExportFileTables, OpenFileLocks } from "./file-locks.ts";
-import type { FileOwner, FileOwners } from "./file-owners.ts";
+import type { FileId, FileOwner, FileOwners } from "./file-owners.ts";
 
 export interface FilesystemAccess {
   readonly scope: string;
@@ -238,6 +238,21 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
     // Atime changes on reads, so including it would invalidate useful pages.
     return { ...shown, ...(owner && { uid: owner.uid, gid: owner.gid }), version: fileAttributesVersion(attr) };
   };
+  /** The attributes a guest sees, with the owner of a file whose creation has ended. */
+  const shownAttributes = async (attr: FsAttr & { birthtimeNs?: bigint }) => {
+    await owners?.settled(attr);
+    return cacheAttributes(attr);
+  };
+  async function chownFile(file: FileId, owner: FileCreator) {
+    await owners?.settled(file);
+    owners?.set(file, owner);
+  }
+  /** Create a file with `make`, which records the owner. Lookups that find the file wait until then. */
+  async function creating<T>(creator: FileCreator, make: () => Promise<T>) {
+    const end = owners?.begin(creator);
+    try { return await make(); }
+    finally { end?.(); }
+  }
   /** Mark the record of a file that loses its last name. */
   const unnamed = async (path: string) => {
     const attr = owners && await fs.getattr(path);
@@ -300,7 +315,7 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
       try {
         const opened = await file.getattr();
         if (created) owners?.set(opened, created);
-        const attr = cacheAttributes(opened);
+        const attr = created ? cacheAttributes(opened) : await shownAttributes(opened);
         const handle = id === undefined ? randomUUID() : String(id);
         const locks = attr.dev !== undefined && attr.ino !== undefined
           ? openLocks(attr.dev, attr.ino, permission?.scope ?? handle, handle, !!file.write) : undefined;
@@ -337,7 +352,7 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
 
   async function getattr(path: unknown) {
     const checkedPath = await checkPath(path);
-    return cacheAttributes(await fs.getattr(checkedPath));
+    return shownAttributes(await fs.getattr(checkedPath));
   }
 
   const pathOps: Record<string, PathOp> = {
@@ -374,8 +389,10 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
     async mkdir(path, permissions, creator = {}) {
       const checkedPath = await checkPath(path, { child: true });
       const owner = ownership(creator);
-      await fs.mkdir(checkedPath, mode(permissions));
-      if (owners) owners.set(await fs.getattr(checkedPath), owner);
+      await creating(owner, async () => {
+        await fs.mkdir(checkedPath, mode(permissions));
+        if (owners) owners.set(await fs.getattr(checkedPath), owner);
+      });
     },
     async symlink(path, target, creator = {}) {
       const checkedPath = await checkPath(path, { child: true });
@@ -383,8 +400,10 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
         throw new RequestError("EINVAL", "Invalid symbolic link target");
       }
       const owner = ownership(creator);
-      await fs.symlink(checkedPath, target);
-      if (owners) owners.set(await fs.getattr(checkedPath), owner);
+      await creating(owner, async () => {
+        await fs.symlink(checkedPath, target);
+        if (owners) owners.set(await fs.getattr(checkedPath), owner);
+      });
     },
     async readlink(path) {
       const checkedPath = await checkPath(path, { child: true });
@@ -416,7 +435,7 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
       if (chown) {
         const file = await fs.getattr(checkedPath);
         if (checkedPath === "/") return owners.setRoot(file, owner);
-        owners.set(file, owner);
+        await chownFile(file, owner);
       }
       await fs.setattr(checkedPath, changes);
     },
@@ -466,10 +485,10 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
       if (result.status === peerLockStatus.success) entry.holdsMapClaim = true;
       return result;
     },
-    async fileGetattr({ file }) { return cacheAttributes(await file.getattr()); },
+    async fileGetattr({ file }) { return shownAttributes(await file.getattr()); },
     async fileSetattr({ file }, attr) {
       const owner = ownership(attr);
-      if (owners && Object.keys(owner).length) owners.set(await file.getattr(), owner);
+      if (Object.keys(owner).length) await chownFile(await file.getattr(), owner);
       await file.setattr(attributes(attr));
     },
     fsync({ file }) { return file.fsync(); },
@@ -526,25 +545,28 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
         if (permission?.native) {
           if (op !== "create") throw new RequestError("EINVAL", "Open requires the native path operation");
           const { O_RDWR, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_APPEND } = constants;
-          if (!descriptors.reserveFileDescriptor()) throw descriptorLimit();
-          let registered = false;
-          try {
-            const descriptor = await open(resolve(directory, `.${path}`), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | (append ? O_APPEND : 0), mode(args[1]));
+          const { native } = permission;
+          return creating(creator, async () => {
+            if (!descriptors.reserveFileDescriptor()) throw descriptorLimit();
+            let registered = false;
             try {
-              await checkAccess(permission, op);
-              if (owners) owners.set(await descriptor.stat({ bigint: true }), creator);
-              const handle = permission.native.register(descriptor.fd, true);
-              registered = true;
-              return { handle: String(handle), writable: true };
-            } finally { await descriptor.close(); }
-          } catch (error) {
-            if (field(error, "code") === "EMFILE" || field(error, "errno") === 24) throw descriptorLimit();
-            throw error;
-          } finally {
-            if (!registered) descriptors.releaseFileDescriptor();
-          }
+              const descriptor = await open(resolve(directory, `.${path}`), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | (append ? O_APPEND : 0), mode(args[1]));
+              try {
+                await checkAccess(permission, op);
+                if (owners) owners.set(await descriptor.stat({ bigint: true }), creator);
+                const handle = native.register(descriptor.fd, true);
+                registered = true;
+                return { handle: String(handle), writable: true };
+              } finally { await descriptor.close(); }
+            } catch (error) {
+              if (field(error, "code") === "EMFILE" || field(error, "errno") === 24) throw descriptorLimit();
+              throw error;
+            } finally {
+              if (!registered) descriptors.releaseFileDescriptor();
+            }
+          });
         }
-        if (op === "create") return openHandle(() => fs.create(path, mode(args[1]), { append }), permission, creator);
+        if (op === "create") return creating(creator, () => openHandle(() => fs.create(path, mode(args[1]), { append }), permission, creator));
         const flags = openFlags(args[1]);
         if (permission?.mode === "ro" && (flags.write || flags.truncate || flags.append)) {
           throw new RequestError("EROFS", "Mount grant is read-only", 403);
@@ -568,7 +590,7 @@ export async function createFilesystemOperations(root: string, tables: ExportFil
       const file = nativeFile(permission.native, Number(handle));
       if (op === "fileSetattr" && rest.length === 1) {
         const owner = ownership(rest[0]);
-        if (owners && Object.keys(owner).length) owners.set(await permission.native.use(Number(handle), descriptorStat), owner);
+        if (owners && Object.keys(owner).length) await chownFile(await permission.native.use(Number(handle), descriptorStat), owner);
         return file.setattr(attributes(rest[0]));
       }
       if (op === "fsync" && rest.length === 0) return file.fsync();

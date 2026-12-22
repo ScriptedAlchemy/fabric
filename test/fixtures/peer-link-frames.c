@@ -65,6 +65,18 @@ static void check_headers(const char *path)
     fclose(input);
 }
 
+struct late_creation { uint64_t table, creation; dev_t device; ino_t inode; uint64_t birth; bool recorded; };
+
+/* End a creation once the lookup has had time to answer without waiting. */
+static void *end_creation(void *opaque)
+{
+    const struct late_creation *late = opaque;
+    usleep(50000);
+    if (late->recorded) assert(peer_owners_set(late->table, late->device, late->inode, late->birth, (struct file_owner){ 7, 8 }));
+    peer_owners_end(late->table, late->creation);
+    return NULL;
+}
+
 static void check_owners(void)
 {
     char root[] = "owners-XXXXXX", body[peer_path_page], file[64];
@@ -106,7 +118,28 @@ static void check_owners(void)
         assert(!peer_owners_find(other, info.st_dev, info.st_ino, 0, &owner));
         assert(!peer_owners_find(0, info.st_dev, info.st_ino, 0, &owner));
     }
+    /* Every lookup waits for a creation that could have made the file, and shows its creator only if it did. */
+    const uint64_t birth = dated ? (uint64_t)created.stx_btime.tv_sec * 1000000000 + created.stx_btime.tv_nsec : 0;
+    for (unsigned i = 0; i < 2 * sizeof(commands) / sizeof(commands[0]); i++) {
+        peer_owners_remove(table, info.st_dev, info.st_ino);
+        /* Only without a birth time could this later one matter. */
+        const uint64_t later = dated ? peer_owners_begin(table, birth + 1) : 0;
+        struct late_creation late = { table, peer_owners_begin(table, birth), info.st_dev, info.st_ino, birth, i % 2 };
+        pthread_t thread;
+        assert(late.creation && !pthread_create(&thread, NULL, end_creation, &late));
+        struct path_result result = { .opened = -1, .owners = table };
+        assert(!path_execute(&commands[i / 2], directory, fd, 1, 1, true, true, root, parent.st_dev, parent.st_ino, body, &result));
+        if (result.opened >= 0) {
+            path_opened(body, 2, &result);
+            close(result.opened);
+        }
+        assert(strstr(body, late.recorded ? "\"uid\":7,\"gid\":8," : "\"uid\":1000,\"gid\":1001,"));
+        pthread_join(thread, NULL);
+        peer_owners_end(table, later);
+    }
+    assert(peer_owners_begin(table, 0) && peer_owners_begin(table, 0));
     assert(peer_owners_set(table, info.st_dev, info.st_ino, 0, (struct file_owner){ 0, 0 }));
+    peer_owners_settle(table, info.st_dev, info.st_ino, birth);
     peer_owners_release(table);
     struct file_owner owner;
     assert(!peer_owners_find(table, info.st_dev, info.st_ino, 0, &owner));

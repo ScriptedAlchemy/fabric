@@ -3,6 +3,7 @@
 #include <pthread.h>
 #include <search.h>
 #include <stdlib.h>
+#include <time.h>
 
 struct record {
     dev_t device;
@@ -11,17 +12,25 @@ struct record {
     struct file_owner owner;
 };
 
+struct creation {
+    struct creation *next;
+    uint64_t id, since;
+};
+
 struct table {
     struct table *next;
     uint64_t id;
     void *records;
+    struct creation *creations;
     struct file_owner fallback;
     bool has_fallback;
 };
 
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static struct table *tables;
-static uint64_t next_table;
+static uint64_t next_table, next_creation;
+/* A creation ended, or its table went. */
+static pthread_cond_t ended = PTHREAD_COND_INITIALIZER;
 
 static int by_file(const void *left, const void *right)
 {
@@ -35,6 +44,19 @@ static struct table *find_table(uint64_t id)
     struct table *table = tables;
     while (table && table->id != id) table = table->next;
     return table;
+}
+
+static bool applies(const struct record *record, uint64_t birth)
+{
+    return !(birth && record->birth && birth > record->birth);
+}
+
+/* Call with the mutex held. The record of this file, or NULL. */
+static const struct record *recorded(const struct table *table, dev_t device, ino_t inode, uint64_t birth)
+{
+    const struct record key = { .device = device, .inode = inode };
+    struct record *const *entry = tfind(&key, &table->records, by_file);
+    return entry && applies(*entry, birth) ? *entry : NULL;
 }
 
 uint64_t peer_owners_new(void)
@@ -56,11 +78,9 @@ bool peer_owners_find(uint64_t id, dev_t device, ino_t inode, uint64_t birth, st
     pthread_mutex_lock(&mutex);
     const struct table *table = find_table(id);
     if (table) {
-        const struct record key = { .device = device, .inode = inode };
-        struct record *const *entry = tfind(&key, &table->records, by_file);
-        const bool applies = entry && !(birth && (*entry)->birth && birth > (*entry)->birth);
-        found = applies || table->has_fallback;
-        if (found) *owner = applies ? (*entry)->owner : table->fallback;
+        const struct record *record = recorded(table, device, inode, birth);
+        found = record || table->has_fallback;
+        if (found) *owner = record ? record->owner : table->fallback;
     }
     pthread_mutex_unlock(&mutex);
     return found;
@@ -116,6 +136,54 @@ void peer_owners_remove(uint64_t id, dev_t device, ino_t inode)
     free(removed);
 }
 
+uint64_t peer_owners_begin(uint64_t id, uint64_t since)
+{
+    struct creation *creation = malloc(sizeof(*creation));
+    if (!creation) return 0;
+    pthread_mutex_lock(&mutex);
+    struct table *table = find_table(id);
+    const uint64_t begun = ++next_creation;
+    *creation = (struct creation){ .id = begun, .since = since, .next = table ? table->creations : NULL };
+    if (table) table->creations = creation;
+    pthread_mutex_unlock(&mutex);
+    if (!table) free(creation);
+    return begun;
+}
+
+void peer_owners_end(uint64_t id, uint64_t creation)
+{
+    pthread_mutex_lock(&mutex);
+    struct table *table = find_table(id);
+    struct creation *done = NULL;
+    if (table) {
+        struct creation **slot = &table->creations;
+        while (*slot && (*slot)->id != creation) slot = &(*slot)->next;
+        if ((done = *slot)) *slot = done->next;
+    }
+    pthread_cond_broadcast(&ended);
+    pthread_mutex_unlock(&mutex);
+    free(done);
+}
+
+void peer_owners_settle(uint64_t id, dev_t device, ino_t inode, uint64_t birth)
+{
+    if (!id) return;
+    struct timespec limit;
+    clock_gettime(CLOCK_REALTIME, &limit);
+    limit.tv_sec++;
+    pthread_mutex_lock(&mutex);
+    /* Later creations cannot have made this file. */
+    const uint64_t last = next_creation;
+    for (int error = 0; !error;) {
+        const struct table *table = find_table(id);
+        const struct creation *creation = table ? table->creations : NULL;
+        while (creation && (creation->id > last || (birth && birth < creation->since))) creation = creation->next;
+        if (!creation || recorded(table, device, inode, birth)) break;
+        error = pthread_cond_timedwait(&ended, &mutex, &limit);
+    }
+    pthread_mutex_unlock(&mutex);
+}
+
 void peer_owners_release(uint64_t id)
 {
     pthread_mutex_lock(&mutex);
@@ -123,8 +191,14 @@ void peer_owners_release(uint64_t id)
     while (*slot && (*slot)->id != id) slot = &(*slot)->next;
     struct table *table = *slot;
     if (table) *slot = table->next;
+    pthread_cond_broadcast(&ended);
     pthread_mutex_unlock(&mutex);
     if (!table) return;
+    while (table->creations) {
+        struct creation *next = table->creations->next;
+        free(table->creations);
+        table->creations = next;
+    }
     tdestroy(table->records, free);
     free(table);
 }
