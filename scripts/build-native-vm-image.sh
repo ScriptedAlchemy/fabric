@@ -13,6 +13,8 @@
 # the agent, which takes seconds.
 # NATIVE_VM_KERNEL_DIR=<directory> keeps the kernel part there and reuses the one
 # it finds. A part from other sources or for another variant is built again.
+# NATIVE_VM_GO_MODULES=<directory> is a Go module cache's cache/download. The
+# agent's modules come from there, and from the network if it lacks one.
 set -euo pipefail
 variant="${1:-arm64}"
 case "$variant" in
@@ -30,8 +32,10 @@ trap 'rm -rf "$staging"' EXIT
 started=$SECONDS
 recipe="$root/native/vm-image"
 part="${NATIVE_VM_KERNEL_DIR:-$staging/kernel}"
+modules="${NATIVE_VM_GO_MODULES:-$staging/modules}"
+mkdir -p "$modules"
 join() {
-  "$recipe/container-build.sh" --platform "$platform" --build-arg "NATIVE_VM_VARIANT=$variant" --build-context "kernel=$part" \
+  "$recipe/container-build.sh" --platform "$platform" --build-arg "NATIVE_VM_VARIANT=$variant" --build-context "kernel=$part" --build-context "modules=$modules" \
     --target "$1" --output "type=local,dest=$staging" "$recipe"
 }
 if [ -f "$part/kernel.json" ]; then
