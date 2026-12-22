@@ -609,8 +609,9 @@ export function startSpan(options: SpanOptions): Span {
         target = named[0]!;
       } else {
         // The member with the most free vCPUs takes the process, counting the load it last reported and what the hub has sent
-        // it since. A burst may take a member past its vCPUs; its kernel shares them.
-        const free = (peer: Member) => peer.hello!.cpus - peer.running - peer.unreported.size;
+        // it since. A placed process that sleeps is not in that load, but it can wake up, so each one alive counts too.
+        // A burst may take a member past its vCPUs; its kernel shares them.
+        const free = (peer: Member) => peer.hello!.cpus - Math.max(peer.running + peer.unreported.size, peer.outstanding);
         for (const peer of peers()) if (!target || free(peer) > free(target)) target = peer;
       }
       if (!target) {
