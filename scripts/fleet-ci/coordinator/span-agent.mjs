@@ -8,8 +8,8 @@ const jobs = new Set();
 let draining = false;
 
 const tell = report => process.stdout.write(JSON.stringify(report) + "\n");
-// Span balances by running processes, and a runner that is still starting looks idle. The dispatcher has measured which
-// member has the memory for it, so the runner has to run there.
+// The dispatcher has measured which member has the memory for a runner. Span does not weigh memory, so the runner has to
+// run there.
 const place = (member, argv, stdin) => spawn("/bin/sh", ["-c", ...argv],
   { stdio: [stdin, "pipe", "pipe"], env: { ...process.env, FABRIC_SPAN_TARGET: member } });
 
