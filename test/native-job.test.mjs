@@ -664,6 +664,61 @@ export { qemuArguments, qemuNetworkArguments } from ${JSON.stringify(import.meta
   await assert.rejects(stat(workDir), { code: "ENOENT" });
 });
 
+test("what a direct QEMU guest sends passes Fabric's connection limit", { skip: process.platform !== "linux" && "needs Linux" }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "native-job-gate-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const architecture = process.arch === "x64" ? "amd64" : process.arch;
+  const image = await fakeNativeImage(t, architecture);
+  const bin = join(directory, "bin"), mock = join(directory, "linux-image.mjs"), counted = join(directory, "counted"), launcher = join(directory, "qemu.mjs");
+  await mkdir(bin);
+  await commandScript(join(bin, "setpriv"), 'if [ "$1" = "--version" ]; then echo "setpriv 2.39"; exit 0; fi\nexec "$@"\n');
+  await commandScript(join(bin, architecture === "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64"),
+    `case " $* " in *",id=gate-out,fd="*) exec "${process.execPath}" "${launcher}" "$@" ;; esac\ncat >/dev/null\n`);
+  // Opens 150 connections to the internet and then sends one local packet. It counts those let through before that one.
+  await writeFile(launcher, `import { writeFileSync } from "node:fs";
+import { Socket } from "node:net";
+const channel = id => new Socket({ fd: Number(process.argv.map(arg => new RegExp("id=" + id + ",fd=(\\\\d+)").exec(arg)?.[1]).find(Boolean)) });
+const packet = (to, port) => {
+  const bytes = Buffer.alloc(4 + 14 + 40);
+  bytes.writeUInt32BE(54);
+  bytes.writeUInt16BE(0x0800, 16);
+  bytes.set([0x45], 18);
+  bytes[27] = 6;
+  bytes.set(to, 34);
+  bytes.writeUInt16BE(port, 38);
+  bytes[51] = 2;
+  return bytes;
+};
+let received = Buffer.alloc(0);
+channel("gate-in").on("data", data => {
+  received = Buffer.concat([received, data]);
+  if (received.length % 58 || received.at(34 - 58) !== 10) return;
+  writeFileSync(${JSON.stringify(counted)}, String(received.length / 58 - 1));
+  process.exit(1);
+});
+channel("gate-out").write(Buffer.concat([...Array.from({ length: 150 }, (_, i) => packet([203, 0, 113, 9], 1000 + i)), packet([10, 0, 2, 1], 1)]));
+`);
+  await writeFile(mock, `export const kvmUnavailable = async () => undefined;
+export const parentBound = (_name, executable, args) => [executable, ...args];
+export { qemuArguments, qemuNetworkArguments } from ${JSON.stringify(import.meta.resolve("@fabric/guest/linux-image"))};
+`);
+  runNodeChild(`
+    import { registerHooks } from "node:module";
+    import { pathToFileURL } from "node:url";
+    registerHooks({ resolve(specifier, context, next) {
+      return specifier === "./linux-image.ts" && context.parentURL?.endsWith("/packages/guest/src/native-job.ts")
+        ? { url: pathToFileURL(process.env.FABRIC_TEST_LINUX_IMAGE).href, shortCircuit: true } : next(specifier, context);
+    } });
+    const { runNativeJob } = await import("@fabric/guest/native-job");
+    const error = await runNativeJob("true", [], { imageDir: process.env.FABRIC_TEST_IMAGE, network: "direct",
+      workDiskDir: process.env.FABRIC_TEST_WORK, workDiskMiB: 16, checkoutHints: false }).catch(error => error);
+    console.log(JSON.stringify({ error: String(error) }));
+  `, { FABRIC_TEST_LINUX_IMAGE: mock, FABRIC_TEST_IMAGE: image.directory, FABRIC_TEST_WORK: join(directory, "disks"),
+    PATH: `${bin}:${process.env.PATH}` });
+  const passed = Number(await readFile(counted, "utf8"));
+  assert.ok(passed >= 100 && passed < 150, `${passed} of 150 connections passed at once`);
+});
+
 test("the VZ probe accepts old helpers for isolated jobs, supports direct jobs on new helpers, and refuses direct jobs before a work disk", async t => {
   const directory = await mkdtemp(join(tmpdir(), "native-job-vz-probe-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

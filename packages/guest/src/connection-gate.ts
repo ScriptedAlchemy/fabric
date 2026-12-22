@@ -9,7 +9,7 @@ export interface ConnectionLimits {
   /** Sustained new connections a second, and how many can start at once after a quiet spell. */
   perSecond: number;
   burst: number;
-  /** Connections started and not yet answered, for all guests and for each. */
+  /** Connections started and not yet answered: recent ones for all guests, and all of them for each. */
   pending: number;
   guestPending: number;
 }
@@ -22,6 +22,12 @@ const connectionLimits = (perSecond: number): ConnectionLimits => ({ perSecond, 
 
 /** Connections one guest can have waiting. The guest repeats a packet dropped past this. */
 const maxWaiting = 256;
+
+/**
+ * An unanswered connection counts for the host this long, and after that only for its guest. The rate bounds how many
+ * start in that time, so guests that nobody answers cannot take every place from the others.
+ */
+const recentMs = 5000;
 
 /** Starts a connection. The caller calls `settled` once the connection is answered, refused or given up. */
 type Start = (settled: () => void) => void;
@@ -71,8 +77,16 @@ export function connectionScheduler({ perSecond, burst, pending, guestPending }:
       tokens -= 1;
       pendingHere += 1;
       taken.pending += 1;
+      let recent = true;
+      const age = () => {
+        clearTimeout(aging);
+        if (recent) pendingHere -= 1;
+        recent = false;
+      };
+      const aging = setTimeout(() => { age(); pump(); }, recentMs);
+      aging.unref();
       start(() => {
-        pendingHere -= 1;
+        age();
         taken.pending -= 1;
         pump();
       });
@@ -118,14 +132,24 @@ export function limitGuestConnections(perSecond: number) {
 }
 
 /** Local networks, tailnets, loopback and multicast. Peers there do not cross the internet gateway. */
-function localAddress(frame: Buffer, at: number, version: 4 | 6) {
+function localAddress(frame: Buffer, at: number, version: 4 | 6): boolean {
   const first = frame[at]!, second = frame[at + 1]!;
-  if (version === 6) return first === 0xff || (first & 0xfe) === 0xfc || (first === 0xfe && second >= 0x80) || first === 0;
+  if (version === 6) {
+    // ::ffff:a.b.c.d is an IPv4 address, and QEMU connects to it as one.
+    if (frame.subarray(at, at + 12).equals(mappedPrefix)) return localAddress(frame, at + 12, 4);
+    return first === 0xff || (first & 0xfe) === 0xfc || (first === 0xfe && second >= 0x80) ||
+      frame.subarray(at, at + 15).every(byte => byte === 0);
+  }
   return first === 0 || first === 10 || first === 127 || first >= 224 || (first === 172 && (second & 0xf0) === 16) ||
     (first === 192 && second === 168) || (first === 169 && second === 254) || (first === 100 && (second & 0xc0) === 64);
 }
+const mappedPrefix = Buffer.from("00000000000000000000ffff", "hex");
 
 const ethernet = 14, tcp = 6, udp = 17;
+
+/** Part of a TCP packet for the internet. Linux never splits one, and the parts would hide that it opens a connection. */
+const tcpFragment = (frame: Buffer) => frame.length >= ethernet + 20 && frame.readUInt16BE(12) === 0x0800 &&
+  frame[ethernet + 9] === tcp && (frame.readUInt16BE(ethernet + 6) & 0x3fff) !== 0 && !localAddress(frame, ethernet + 16, 4);
 
 /** The transport header of a TCP or UDP frame bound for the internet. */
 function internetFlow(frame: Buffer) {
@@ -253,7 +277,9 @@ export function gateFrames(source: Duplex, sink: Duplex, guest: GuestConnections
   }
   /** Whether the packet can go on now. */
   function pass(packet: Buffer) {
-    const flow = internetFlow(packet.subarray(4));
+    const frame = packet.subarray(4);
+    if (tcpFragment(frame)) return false;
+    const flow = internetFlow(frame);
     if (!flow) return true;
     if (flow.protocol === tcp) {
       if (!flow.opens) {
