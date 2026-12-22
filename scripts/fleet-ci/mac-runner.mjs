@@ -101,10 +101,10 @@ const unpack = (bytes, directory, ...options) => {
 };
 
 /** Give a runner the tools and Go modules its jobs need. Each job then gets a copy, and no job can write the original. */
-export async function fillDownloads(runner, fetchTool = ({ url, sha256 }) => fetchPinned(url, sha256)) {
+async function fillDownloads(runner, fetchArchive) {
   const cached = ({ name, version }) => join(runner, "_work/_tool", name, version, "arm64");
   for (const tool of tools) {
-    unpack(await fetchTool(tool), cached(tool), "--strip-components=1");
+    unpack(await fetchArchive(tool.url, tool.sha256), cached(tool), "--strip-components=1");
     writeFileSync(`${cached(tool)}.complete`, "");
   }
   const scratch = mkdtempSync(join(tmpdir(), "fabric-ci-go-"));
@@ -113,19 +113,23 @@ export async function fillDownloads(runner, fetchTool = ({ url, sha256 }) => fet
     const { downloadGoModules } = await import("../go-download.mjs");
     await downloadGoModules(["native/vz/network", "native/vm-image/agent", "native/bazel"].map(path => join(import.meta.dirname, "../..", path)),
       { go: join(cached(tools.find(({ name }) => name === "go")), "bin/go"), env: { GOMODCACHE: scratch, GOTOOLCHAIN: "local" } });
-    // Only the archives: Go checks them against go.sum when a job unpacks them.
-    cpSync(join(scratch, "cache/download"), join(runner, "home/go/pkg/mod/cache/download"), { recursive: true });
+    // Only the archives. Without its .ziphash file, Go hashes an archive again and checks it against go.sum in the job.
+    cpSync(join(scratch, "cache/download"), join(runner, "home/go/pkg/mod/cache/download"), { recursive: true, filter: path => !path.endsWith(".ziphash") });
   } finally { await removeJob(scratch); }
 }
 
+/** Unpack the pinned Actions runner, with the downloads its jobs need, into `directory`. */
+export async function buildTemplate(directory, fetchArchive = fetchPinned) {
+  unpack(await fetchArchive(`https://github.com/actions/runner/releases/download/v${runnerVersion}/actions-runner-osx-arm64-${runnerVersion}.tar.gz`, runnerDigest), directory);
+  await fillDownloads(directory, fetchArchive);
+}
+
 async function install() {
-  const bytes = await fetchPinned(`https://github.com/actions/runner/releases/download/v${runnerVersion}/actions-runner-osx-arm64-${runnerVersion}.tar.gz`, runnerDigest);
   // Try the new files first. Until they work, the installed service keeps serving with its own.
   const next = join(home, "next");
   await rm(next, { recursive: true, force: true });
   mkdirSync(next, { recursive: true, mode: 0o700 });
-  unpack(bytes, next);
-  await fillDownloads(next);
+  await buildTemplate(next);
   await check(next);
   const domain = `gui/${process.getuid()}`;
   try { execFileSync("launchctl", ["bootout", `${domain}/${service}`], { stdio: "ignore" }); } catch { /* Not installed yet. */ }
@@ -178,20 +182,24 @@ async function serveJob(advertise, stop) {
   finally { await removeJob(root); }
 }
 
-/** Register a single-use runner for `runnerLabel` and start it in the sandbox. The files come from beside this one. */
-async function startRunner(name, root, { source = template, runnerLabel = label, output = "inherit" } = {}) {
-  const file = name => join(import.meta.dirname, name);
-  mkdirSync(jobs, { recursive: true, mode: 0o700 });
-  // Clones on APFS. In a child process, because the other slots share this one.
-  await run("cp", ["-Rc", source, root]);
+/** Add what a job needs to its copy of the template, which already holds part of the job's home. */
+export function prepareJob(root) {
   for (const directory of ["home", "tmp", "tools"]) mkdirSync(join(root, directory), { recursive: true });
   // Actions cache keys depend on the compressor, and the hosted runners that fill the cache have zstd.
   symlinkSync("/opt/homebrew/bin/zstd", join(root, "tools/zstd"));
-  for (const name of ["mac-job-started.sh", "hook.mjs"]) copyFileSync(file(name), join(root, name));
+  for (const name of ["mac-job-started.sh", "hook.mjs"]) copyFileSync(join(import.meta.dirname, name), join(root, name));
   writeFileSync(join(root, "policy"), "fabric-mac\n");
+}
+
+/** Register a single-use runner for `runnerLabel` and start it in the sandbox. The files come from beside this one. */
+async function startRunner(name, root, { source = template, runnerLabel = label, output = "inherit" } = {}) {
+  mkdirSync(jobs, { recursive: true, mode: 0o700 });
+  // Clones on APFS. In a child process, because the other slots share this one.
+  await run("cp", ["-Rc", source, root]);
+  prepareJob(root);
   const { runner, encoded_jit_config: jitConfig } = await github("actions/runners/generate-jitconfig", "-X", "POST",
     "-f", `name=${name}`, "-F", "runner_group_id=1", "-f", `labels[]=${runnerLabel}`, "-f", "work_folder=_work");
-  const child = spawn("sandbox-exec", ["-D", `HOME=${homedir()}`, "-D", `JOBS=${jobs}`, "-D", `ROOT=${root}`, "-f", file("mac-runner.sb"), "./run.sh"],
+  const child = spawn("sandbox-exec", ["-D", `HOME=${homedir()}`, "-D", `JOBS=${jobs}`, "-D", `ROOT=${root}`, "-f", join(import.meta.dirname, "mac-runner.sb"), "./run.sh"],
     { cwd: root, env: jobEnvironment(root, jitConfig), stdio: ["ignore", output, output], detached: true });
   return { runner, child };
 }

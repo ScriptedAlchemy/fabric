@@ -37,7 +37,7 @@ The coordinator publishes the two free counts and the time of the oldest positiv
 
    The image holds the Alpine guest that the locked `unkernel` package would download, in `UNKERNEL_CACHE_DIR`. The build fails if `package-lock.json` locks another version. After such an update, change `UNKERNEL_VERSION` and both digests in the recipe, then rebuild and repin both images. Hosted runners keep the same files in an Actions cache.
 
-   The image also holds what jobs would otherwise download each time: the exact Go that `go.mod` names, the archives of the Go modules, the locked npm packages and, on x64, headless Chromium. A job whose lockfiles moved on downloads the difference, so an older image still works. Rebuild it when those downloads grow. Always build from `main`, because every job trusts what the image holds. A pull request's lockfile must not decide it.
+   The image also holds what jobs would otherwise download each time: the exact Go that `go.mod` names, the archives of the Go modules, the locked npm packages and, on x64, headless Chromium. A job whose lockfiles moved on downloads the difference, so an older image still works. Rebuild it when those downloads grow. The build pins the digest of Chromium's files, so it fails after a Playwright update until you check the new browser and replace `CHROMIUM_FILES_SHA256` with the digest from the error. Always build from `main`, because every job trusts what the image holds. A pull request's lockfile must not decide it.
 
    ```sh
    docker build --build-context repository=. -t fabric-ci:arm64 scripts/fleet-ci

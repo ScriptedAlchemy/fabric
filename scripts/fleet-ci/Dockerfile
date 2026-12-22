@@ -1,5 +1,5 @@
 FROM ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f AS actions
-FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS node
+FROM node:26.15.1-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS node
 # Exactly the version go.mod names. Any other makes Go download a toolchain in every job.
 FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS go
 # The guest images the unkernel package downloads on first use, so a test needs no network for them.
@@ -18,14 +18,19 @@ COPY --from=repository scripts/go-download.mjs scripts/fleet-ci/npm-cache.mjs sc
 COPY --from=repository native/bazel/go.mod native/bazel/go.sum native/bazel/
 COPY --from=repository native/vz/network/go.mod native/vz/network/go.sum native/vz/network/
 COPY --from=repository scripts/fleet-ci/coordinator/go.mod scripts/fleet-ci/coordinator/go.sum scripts/fleet-ci/coordinator/
-# Only the module archives: Go checks them against go.sum when a job unpacks them.
+# Only the module archives. Without its .ziphash file, Go hashes an archive again and checks it against go.sum in the job.
 RUN GOMODCACHE=/tmp/modules GOTOOLCHAIN=local node scripts/go-download.mjs native/bazel native/vz/network scripts/fleet-ci/coordinator \
-    && mkdir -p /downloads/go/cache /downloads/playwright && mv /tmp/modules/cache/download /downloads/go/cache/
+    && mkdir -p /downloads/go/cache /downloads/playwright && mv /tmp/modules/cache/download /downloads/go/cache/ \
+    && find /downloads/go -name '*.ziphash' -delete
 RUN npm_config_cache=/downloads/npm node scripts/npm-cache.mjs package-lock.json
+# Playwright comes from the lockfile, by its digest. It names the browser build but no digest, so this pins the files.
+# When a Playwright update fails here, check the new build and take the digest from the error.
+ARG CHROMIUM_FILES_SHA256=afc16a873405a3bbc65e37fb94a551b84bd4ef042d5d753d0f32ea20f21d21b7
 RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then \
-      version=$(node -p 'require("./package-lock.json").packages["node_modules/playwright"].version') \
-      && npm install --prefix /tmp/playwright --no-audit --no-fund "playwright@$version" \
-      && PLAYWRIGHT_BROWSERS_PATH=/downloads/playwright /tmp/playwright/node_modules/.bin/playwright install --only-shell chromium; \
+      node scripts/npm-cache.mjs package-lock.json /tmp/playwright playwright && cd /tmp/playwright && npm ci --no-audit --no-fund \
+      && PLAYWRIGHT_BROWSERS_PATH=/downloads/playwright node_modules/.bin/playwright install --only-shell chromium \
+      && cd /downloads/playwright && actual=$(find chromium* ffmpeg* -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1) \
+      && { [ "$actual" = "$CHROMIUM_FILES_SHA256" ] || { echo "Chromium's files have digest $actual, not $CHROMIUM_FILES_SHA256." >&2; exit 1; }; }; \
     fi
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
