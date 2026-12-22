@@ -10,6 +10,8 @@ import { remoteBase } from "./assets.ts";
 import { FabricUnavailableError } from "./errors.ts";
 import type { Fs } from "./filesystem.ts";
 import { guestObservation } from "./kernel-info.ts";
+import { pausableClock } from "./pausable-clock.ts";
+import type { PausableClock } from "./pausable-clock.ts";
 import { gateFrames, gateRequests, guestConnections } from "./connection-gate.ts";
 import { kvmUnavailable, parentBound, qemuArguments, qemuNetworkArguments } from "./linux-image.ts";
 import { nativeImageDirectory, nativeJobProtocol } from "./native-image.ts";
@@ -638,7 +640,15 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
     else gateFrames(out!, back!, guestConnections());
   }
   const shortOfDisk = new AbortController();
-  const unwatch = space?.watch(file.fd, child.stdio[guardFd] as Duplex, reason => shortOfDisk.abort(reason));
+  const clock = pausableClock();
+  const unwatch = space?.watch(file.fd, child.stdio[guardFd] as Duplex, {
+    paused(paused) {
+      if (paused) clock.pause();
+      else clock.resume();
+      emitter(options.onEvent)(paused ? "paused" : "resumed");
+    },
+    end: reason => shortOfDisk.abort(reason),
+  });
   if (!vz && child.pid) {
     // When the host runs out of memory the kernel ends a guest before the provider or anything else on the host.
     try { writeFileSync(`/proc/${child.pid}/oom_score_adj`, "1000"); }
@@ -656,7 +666,7 @@ async function launchNativeJob(command: JobBytes, args: readonly JobBytes[], opt
     });
   }
   try {
-    return await driveNativeJob(child as NativeVmProcess, { command, args, payload, hypervisor, imageDigest, exports, start }, { ...options,
+    return await driveNativeJob(child as NativeVmProcess, { command, args, payload, hypervisor, imageDigest, exports, start, clock }, { ...options,
       signal: AbortSignal.any([shortOfDisk.signal, ...(signal ? [signal] : [])]),
       onEvent(event) {
         if (!vz && event.type === "booted") void releaseWorkDisk(work);
@@ -691,13 +701,15 @@ export interface NativeVmJob {
   exports: readonly { fs: Fs; path: string; readOnly: boolean }[];
   /** performance.now() when the VM was launched. */
   start: number;
+  /** Stands still while the host has the guest paused. */
+  clock?: PausableClock;
 }
 
 /** Drive a launched VM's agent through one job. runNativeJob launches the VM; tests pass a simulated one. */
 export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, options: NativeJobOptions = {}): Promise<NativeJobOutcome> {
   const { cpus, memoryMiB, timeoutMs, bootTimeoutMs, maxOutputBytes } = jobLimits(options);
   const { signal, input, onStdin, onStdout, onStderr, onConsole } = options;
-  const { command, args, payload, hypervisor, imageDigest, exports, start } = job;
+  const { command, args, payload, hypervisor, imageDigest, exports, start, clock = pausableClock() } = job;
   const vz = hypervisor === "vz";
   const emit = emitter(options.onEvent);
   const exportFd = vz ? 5 : 4;
@@ -711,7 +723,7 @@ export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, o
   let tail = Buffer.alloc(0), launcherTail = Buffer.alloc(0), sending = false;
   let bootMs: number | undefined, hello: AgentHello | undefined, report: AgentResult | undefined;
   let started: ReturnType<typeof startedFrame> | undefined;
-  let failure: unknown, runTimer: ReturnType<typeof setTimeout> | undefined;
+  let failure: unknown, clearRunTimer: (() => void) | undefined;
   const stopping = new AbortController();
   // A kill the host refuses arrives as an error event on the child, not as a throw, and a VM that cannot be killed
   // never closes. Record the refusal, stop waiting for a close that cannot come, and let teardown finish.
@@ -725,7 +737,7 @@ export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, o
     child.kill("SIGKILL");
   };
   const abort = () => stop(signal?.reason);
-  const bootTimer = setTimeout(() => {
+  const clearBootTimer = clock.timeout(() => {
     const error = new Error(`Native VM timed out waiting for readiness. Last host step: ${bootStage}`);
     bootProgress("readiness timed out");
     stop(error);
@@ -777,8 +789,8 @@ export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, o
         hello = { kernel: readiness.kernel, arch: readiness.arch };
         bootMs = performance.now() - start;
         bootProgress("readiness frame accepted");
-        clearTimeout(bootTimer);
-        runTimer = setTimeout(() => stop(Object.assign(new Error("Native VM command timed out"), { name: "TimeoutError" })), timeoutMs);
+        clearBootTimer();
+        clearRunTimer = clock.timeout(() => stop(Object.assign(new Error("Native VM command timed out"), { name: "TimeoutError" })), timeoutMs);
         emit("booted", { bootMs });
         emit("exec", { command, args });
         sending = true;
@@ -825,8 +837,8 @@ export async function driveNativeJob(child: NativeVmProcess, job: NativeVmJob, o
   } catch (error) {
     failure ??= error;
   } finally {
-    clearTimeout(bootTimer);
-    clearTimeout(runTimer);
+    clearBootTimer();
+    clearRunTimer?.();
     stopStarted = performance.now();
     stdin?.close();
     emit("stop");

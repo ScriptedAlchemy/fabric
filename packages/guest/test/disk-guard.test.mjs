@@ -17,32 +17,38 @@ async function growingHost(t) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   t.mock.timers.enable({ apis: ["setInterval"] });
   t.mock.method(performance, "now", () => clock);
-  const host = { free: 100 * GiB, readable: true };
+  const host = { free: 100 * GiB, readable: true, reclaim: async () => {} };
   const space = growingSpace(10 * GiB, () => {
     if (!host.readable) throw new Error("no reading");
     return host.free;
-  });
+  }, () => host.reclaim());
   return Object.assign(host, {
-    async guest(name) {
+    async guest(name, { answers = true } = {}) {
       const file = await open(join(directory, name), "w");
       const [channel, vm] = duplexPair();
       let ready = false;
       const guest = { running: true, ended: 0,
         turn(running) {
-          if (guest.running === running) return;
+          if (guest.running === running || vm.writableEnded || vm.destroyed) return;
           guest.running = running;
           vm.write(`{"event":"${running ? "RESUME" : "STOP"}"}\n`);
+        },
+        /** QEMU goes away: its last message is cut short, or commands it never read reset the channel. */
+        dies(how) {
+          if (how === "mid-message") vm.end('{"event":"ST');
+          else channel.destroy(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
         },
         async writes(mib) { await file.write(Buffer.alloc(mib * 2 ** 20, 1)); await file.sync(); },
       };
       createInterface({ input: vm }).on("line", line => {
         const { execute } = JSON.parse(line);
+        if (!answers) return;
         if (execute === "qmp_capabilities") ready = true;
         else if (ready && execute === "stop") guest.turn(false);
         else if (ready && execute === "cont") guest.turn(true);
         vm.write(ready ? '{"return":{}}\n' : '{"error":{"class":"CommandNotFound"}}\n');
       });
-      const unwatch = space.watch(file.fd, channel, () => { guest.ended++; unwatch(); });
+      const unwatch = space.watch(file.fd, channel, { paused() {}, end() { guest.ended++; unwatch(); } });
       vm.write('{"QMP":{}}\n');
       t.after(async () => { unwatch(); await file.close(); });
       return guest;
@@ -129,4 +135,46 @@ test("a failed reading of the free space changes nothing, and the next good one 
   host.readable = true;
   await host.wait(1_000);
   assert.equal(guest.running, false);
+});
+
+for (const how of ["mid-message", "with a command unread"]) {
+  test(`a QEMU that dies ${how} leaves the provider and the other guests alone`, async t => {
+    const host = await growingHost(t);
+    const dying = await host.guest("dying"), other = await host.guest("other");
+    host.free = 4 * GiB;
+    await host.wait(500);
+    dying.dies(how);
+    await host.wait(1_000);
+    assert.equal(other.running, false);
+    host.free = 20 * GiB;
+    await host.wait(1_000);
+    assert.equal(other.running, true);
+  });
+}
+
+test("a guest whose QEMU never answers still ends after five minutes without room", async t => {
+  const host = await growingHost(t);
+  const guest = await host.guest("silent", { answers: false });
+  host.free = 1 * GiB;
+  await host.wait(299_000);
+  assert.equal(guest.ended, 0);
+  await host.wait(5_000);
+  assert.equal(guest.ended, 1);
+});
+
+test("the host gives up what it can fetch again before it pauses a guest", async t => {
+  const host = await growingHost(t);
+  const guest = await host.guest("one");
+  let paused = false;
+  host.reclaim = async () => { host.free = 20 * GiB; };
+  host.free = 8 * GiB;
+  for (let i = 0; i < 4; i++) {
+    await host.wait(500);
+    paused ||= !guest.running;
+  }
+  assert.deepEqual([host.free, paused], [20 * GiB, false]);
+  host.reclaim = async () => { throw new Error("nothing left"); };
+  host.free = 4 * GiB;
+  await host.wait(1_000);
+  assert.equal(guest.running, false, "without more to give up it pauses");
 });

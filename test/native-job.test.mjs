@@ -978,6 +978,28 @@ test("a growing work disk follows what its guest keeps, and the guest waits whil
   await Promise.all([steps, assert.rejects(job, /shrunk/)]);
 });
 
+test("a pause for disk space does not count against the job's time limit", {
+  skip: probe.hypervisor === "kvm" ? false : `hypervisor is ${probe.hypervisor ?? "unavailable"}`,
+  timeout: 180_000,
+}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "native-job-pause-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let short = false;
+  const disks = await openWorkDisks(directory, { freeBytes: () => short ? 4096 : 100 * 2 ** 30 });
+  const events = [];
+  const result = await runNativeJob("sh", ["-c", "echo READY; sleep 5; echo FINISHED"], {
+    cpus: 1, memoryMiB: 512, timeoutMs: 15_000, workDisk: await disks.allocate(1024, t.signal, { grows: true }),
+    onStdout: chunk => { if (chunk.toString().includes("READY")) short = true; },
+    onEvent: ({ type }) => {
+      events.push(type);
+      if (type === "paused") setTimeout(() => { short = false; }, 16_000);
+    },
+  });
+  assert.equal(result.exitCode, 0);
+  assert.match(result.stdout.toString(), /FINISHED/);
+  assert.deepEqual(events.filter(type => type === "paused" || type === "resumed"), ["paused", "resumed"]);
+});
+
 test("a KVM probe tells a missing device from a missing permission", { skip: process.getuid?.() === 0 && "root opens any file" }, async () => {
   const directory = await mkdtemp(join(tmpdir(), "native-job-kvm-"));
   try {

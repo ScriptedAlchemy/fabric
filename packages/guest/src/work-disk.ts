@@ -326,7 +326,8 @@ export async function openWorkDisks(location: string, { floorBytes = diskFloorBy
   }
 
   /** Free space through a growing disk's own file, which stays readable when the directory is gone. */
-  const space = growingSpace(floorBytes, fd => free(`/proc/self/fd/${fd}`) - pendingBytes(device));
+  const space = growingSpace(floorBytes, fd => free(`/proc/self/fd/${fd}`) - pendingBytes(device),
+    async () => { await reclaim?.(0, new AbortController().signal, device); });
   const free = freeBytes ?? ((backing: string) => {
     const { bavail, bsize } = statfsSync(backing);
     return bavail * bsize;

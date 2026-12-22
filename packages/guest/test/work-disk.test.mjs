@@ -175,7 +175,7 @@ async function watched(t, disk) {
   const paused = Promise.withResolvers();
   const guest = { paused: paused.promise, ended: false };
   createInterface({ input: vm }).on("line", line => { if (JSON.parse(line).execute === "stop") paused.resolve(); });
-  const unwatch = space.watch(file.fd, channel, () => { guest.ended = true; });
+  const unwatch = space.watch(file.fd, channel, { paused() {}, end() { guest.ended = true; } });
   t.after(async () => { unwatch(); await file.close(); });
   return guest;
 }
@@ -190,6 +190,18 @@ test("space promised to a root upload is not a growing guest's to take", { skip,
   pending = 26 * GiB;
   await guest.paused;
   assert.notEqual(disks.growthRefusal(), undefined);
+});
+
+test("a growing guest's host removes idle files below its disk floor", { skip, timeout: 20_000 }, async t => {
+  const { directory } = await store(t);
+  const GiB = 2 ** 30;
+  let free = 30 * GiB;
+  const reclaimed = Promise.withResolvers();
+  const disks = await openWorkDisks(directory, { freeBytes: () => free, reclaim: async () => { free = 30 * GiB; reclaimed.resolve(); } });
+  const guest = await watched(t, await disks.allocate(1024, t.signal, { grows: true }));
+  free = 8 * GiB;
+  await reclaimed.promise;
+  assert.equal(await Promise.race([guest.paused.then(() => "paused"), sleep(1_500, "running")]), "running");
 });
 
 test("a work disk directory removed under a growing guest ends neither the guest nor its provider", { skip, timeout: 20_000 }, async t => {
