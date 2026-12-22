@@ -1,6 +1,6 @@
 import { archiveDigestStore } from "./record-store.ts";
 import { buildStore } from "./build-store.ts";
-import { checkoutStore, repositoryStore } from "./machine-store.ts";
+import { cacheStore, checkoutStore, repositoryStore } from "./machine-store.ts";
 import { setupStore, stagingStore } from "./staging-store.ts";
 
 /** One thing a store keeps on this machine that nothing uses any more. */
@@ -27,7 +27,7 @@ export type HostStore = (home: string, unreadable: Set<string>) => Promise<Store
  */
 const hostStores: Readonly<Record<string, HostStore>> = {
   staging: stagingStore, "root-digests": archiveDigestStore,
-  builds: buildStore, setup: setupStore, "machine/git": repositoryStore, "machine/checkouts": checkoutStore,
+  builds: buildStore, setup: setupStore, "machine/git": repositoryStore, "machine/checkouts": checkoutStore, "machine/caches": cacheStore,
 };
 
 export type StoreAction = Pick<StoredItem, "path" | "bytes" | "used" | "reason"> & {
