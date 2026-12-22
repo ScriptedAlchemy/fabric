@@ -799,7 +799,7 @@ test("QEMU attaches each job disk as a virtio-blk device with its serial", async
     { driver: "raw", "node-name": "disk2", "read-only": false, cache: { "no-flush": true },
       file: { driver: "file", filename: "/data/work.img", "read-only": false, cache: { "no-flush": true } } },
   ]);
-  assert.ok(args.includes("virtio-blk-pci,drive=disk2,serial=fabric-work,discard=off,write-zeroes=off"));
+  assert.ok(args.includes("virtio-blk-pci,drive=disk2,serial=fabric-work,discard=off,write-zeroes=off,request-merging=off"));
   assert.ok(args.includes("virtio-blk-pci,drive=disk0,serial=fabric-root"));
   assert.ok(args.includes("virtio-blk-pci,drive=disk1,serial=scratch"));
   const directory = await mkdtemp(join(tmpdir(), "native-job-disks-"));
@@ -1395,12 +1395,12 @@ vm("a guest that discards and trims its whole work disk returns no block to the 
 head -c 33554432 /dev/urandom > /tmp/data; rm /tmp/data; sync
 # Writing into the middle of a small preallocated file makes ext4 zero the rest of it on the device.
 i=0; while [ $i -lt 64 ]; do fallocate -l 16384 /tmp/hole$i; echo x | dd of=/tmp/hole$i bs=4096 seek=1 conv=notrunc 2>/dev/null; i=$((i + 1)); done; sync
-cat "/sys/block/\${dev##*/}/queue/discard_max_bytes" "/sys/block/\${dev##*/}/queue/write_zeroes_max_bytes"
+cd "/sys/block/\${dev##*/}/queue"; cat discard_max_bytes write_zeroes_max_bytes max_sectors_kb; cd /
 fstrim / 2>/dev/null; fstrim /tmp 2>/dev/null
 blkdiscard "$dev" 2>/dev/null; echo "discard $?"`], { workDisk: disk });
   const output = result.stdout.toString();
-  if (probe.hypervisor === "kvm") assert.equal(output, "0\n0\ndiscard 1\n", result.stderr.toString());
-  else assert.match(output, /^\d+\n\d+\ndiscard 1\n$/, result.stderr.toString());
+  if (probe.hypervisor === "kvm") assert.equal(output, "0\n0\n1024\ndiscard 1\n", result.stderr.toString());
+  else assert.match(output, /^\d+\n\d+\n1024\ndiscard 1\n$/, result.stderr.toString());
   const after = await held.stat();
   assert.ok(after.blocks * 512 >= disk.bytes, `${after.blocks * 512} of ${disk.bytes} bytes remain allocated`);
 });
