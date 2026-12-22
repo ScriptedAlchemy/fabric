@@ -16,8 +16,9 @@ function fleetJobRefusal(env, event, policy) {
   if (!repository || !env.GITHUB_WORKFLOW_REF?.startsWith(`${repository}/.github/workflows/unkernel.yml@`)) {
     return `workflow ${env.GITHUB_WORKFLOW_REF ?? "unknown"} is not this repository's unkernel.yml`;
   }
-  if (mac && (!["route", "mac-helper"].includes(env.GITHUB_JOB) || env.GITHUB_EVENT_NAME !== "pull_request")) {
-    return "the Mac runner accepts only the route and mac-helper jobs of a pull request";
+  // Branches from before route moved to the live Span still send it here.
+  if (mac && !["route", "mac-helper"].includes(env.GITHUB_JOB)) {
+    return "the Mac runner accepts only the route and mac-helper jobs";
   }
   switch (env.GITHUB_EVENT_NAME) {
     case "push":

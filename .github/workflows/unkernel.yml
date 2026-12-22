@@ -21,34 +21,26 @@ concurrency:
   # Merges arrive faster than a run on main finishes, so a new one waits for it instead of cancelling it.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Jobs run on Fabric's machines, so a fork's pull request starts none. Builds that need Docker and the preview still use
+# GitHub's.
 jobs:
-  # A same-repository PR reaches Fabric's runners without first waiting for a hosted one.
   route:
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FABRIC_MAC_RUNNER || 'ubuntu-26.04' }}
-    environment:
-      name: fabric-ci-routing
-      deployment: false
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}
+    runs-on: fabric-live-arm64
     outputs:
       kernel: ${{ steps.route.outputs.kernel }}
-      checks: ${{ steps.route.outputs.checks }}
-      helpers: ${{ steps.route.outputs.helpers }}
-      fleet: ${{ steps.route.outputs.fleet }}
-      smokeArm: ${{ steps.route.outputs.smokeArm }}
-      smokeX64: ${{ steps.route.outputs.smokeX64 }}
+      arm64: ${{ steps.arm.outputs.hit }}
+      arm64-64k: ${{ steps.large.outputs.hit }}
+      x86_64: ${{ steps.x64.outputs.hit }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - id: node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '26'
-          package-manager-cache: false
       - id: sources
         run: node scripts/fleet-ci/kernel-inputs.mjs
       - id: wasm
-        if: github.event_name == 'pull_request' && steps.sources.outputs.seed != 'true'
+        if: steps.sources.outputs.seed != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           lookup-only: true
@@ -57,43 +49,35 @@ jobs:
             build/unkernel.wasm
             build/unkernel-memory64.wasm
       - id: arm
-        if: github.event_name == 'pull_request'
         uses: ./.github/actions/pr-image
         with:
           lookup: 'true'
           variant: arm64
       - id: large
-        if: github.event_name == 'pull_request'
         uses: ./.github/actions/pr-image
         with:
           lookup: 'true'
           variant: arm64-64k
       - id: x64
-        if: github.event_name == 'pull_request'
         uses: ./.github/actions/pr-image
         with:
           lookup: 'true'
           variant: x86_64
       - id: route
-        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
         env:
           WASM_READY: ${{ steps.sources.outputs.seed == 'true' || steps.wasm.outputs.cache-hit == 'true' }}
           ARM_READY: ${{ steps.arm.outputs.hit }}
           LARGE_PAGES_READY: ${{ steps.large.outputs.hit }}
           X64_READY: ${{ steps.x64.outputs.hit }}
-          FABRIC_LIVE_SPAN: ${{ vars.FABRIC_LIVE_SPAN }}
-          INTERNAL_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
-          MAIN_FLEET: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
+          BUILDS_IMAGES: ${{ github.event_name == 'pull_request' }}
         run: node scripts/fleet-ci/routing.mjs
 
   checks:
-    needs: route
-    if: ${{ !cancelled() }}
-    runs-on: ${{ needs.route.outputs.checks || 'ubuntu-26.04' }}
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}
+    runs-on: fabric-live-x64
     timeout-minutes: 35
     steps:
-      - name: Verify the self-hosted Linux checks runner
-        if: runner.environment == 'self-hosted'
+      - name: Verify the disposable Linux checks runner
         run: |
           uname -m
           test "$(id -u)" != 0
@@ -103,26 +87,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        if: runner.environment == 'github-hosted'
-        with:
-          node-version: '26'
-          package-manager-cache: false
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        if: runner.environment == 'github-hosted'
-        with:
-          go-version-file: native/vz/network/go.mod
-          cache: false
       - run: node scripts/go-download.mjs native/bazel native/vm-image/agent native/vz/network scripts/fleet-ci/coordinator
         env:
           GOTOOLCHAIN: go1.27.5
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: runner.environment == 'github-hosted'
-        with:
-          path: ~/.cache/unkernel
-          key: unkernel-guests-${{ hashFiles('node_modules/unkernel/package.json') }}
       - run: npm test
       - name: Test VZ networking with the race detector
         working-directory: native/vz/network
@@ -135,16 +104,11 @@ jobs:
         run: go test -mod=readonly -race ./...
 
   fleet:
-    needs: route
-    if: >-
-      ${{ !cancelled() && (
-        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-        ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')) }}
-    runs-on: ${{ needs.route.outputs.fleet || 'ubuntu-24.04-arm' }}
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}
+    runs-on: fabric-live-arm64
     timeout-minutes: 35
     steps:
       - name: Verify the disposable Linux runner
-        if: runner.environment == 'self-hosted'
         run: |
           test -x /opt/fabric-ci/listen.sh
           test "$(id -u)" != 0
@@ -158,23 +122,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - if: runner.environment == 'github-hosted'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '26'
-          package-manager-cache: false
-      - if: runner.environment == 'github-hosted'
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: native/vz/network/go.mod
-          cache: false
       - run: npm ci --no-audit --no-fund
       - run: node scripts/go-download.mjs native/bazel native/vm-image/agent
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: runner.environment == 'github-hosted'
-        with:
-          path: ~/.cache/unkernel
-          key: unkernel-guests-${{ hashFiles('node_modules/unkernel/package.json') }}
       - run: npm test
       - name: Check the Linux Span and Bazel agents
         run: |
@@ -183,8 +132,7 @@ jobs:
 
   kernel:
     needs: route
-    if: ${{ !cancelled() }}
-    runs-on: ${{ needs.route.outputs.kernel || 'ubuntu-26.04-arm' }}
+    runs-on: ${{ needs.route.outputs.kernel }}
     timeout-minutes: ${{ startsWith(needs.route.outputs.kernel, 'fabric-live-') && 35 || 360 }}
     outputs:
       wasm: ${{ steps.upload.outcome }}
@@ -254,39 +202,27 @@ jobs:
           variant: x86_64
 
   smoke:
-    needs: [route, kernel]
+    needs: kernel
     if: ${{ !cancelled() && needs.kernel.outputs.wasm == 'success' }}
     strategy:
       fail-fast: false
       matrix:
         arch: [x64, arm]
-    runs-on: ${{ matrix.arch == 'x64' && (needs.route.outputs.smokeX64 || 'ubuntu-24.04') || needs.route.outputs.smokeArm || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ matrix.arch == 'x64' && 'fabric-live-x64' || 'fabric-live-arm64' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        if: runner.environment == 'github-hosted'
-        with:
-          node-version: '26'
-          package-manager-cache: false
       - run: npm ci --no-audit --no-fund
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: subtree-kernel
           path: build
       - if: matrix.arch == 'x64'
-        run: |
-          if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then npm exec -- playwright install-deps chromium; fi
-          npm exec -- playwright install --only-shell chromium
+        run: npm exec -- playwright install --only-shell chromium
       - run: node scripts/go-download.mjs native/bazel native/vm-image/agent
       - run: npm run build
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        if: runner.environment == 'github-hosted'
-        with:
-          path: ~/.cache/unkernel
-          key: unkernel-guests-${{ hashFiles('node_modules/unkernel/package.json') }}
       - run: npm test
       - if: matrix.arch == 'x64'
         env:
@@ -294,7 +230,8 @@ jobs:
         run: npm run test:demos
 
   mac-helper:
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FABRIC_MAC_RUNNER || 'macos-26' }}
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}
+    runs-on: fabric-macos-arm64
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -317,21 +254,13 @@ jobs:
           retention-days: 1
 
   linux-helpers:
-    needs: route
-    if: ${{ !cancelled() }}
-    runs-on: ${{ needs.route.outputs.helpers || 'ubuntu-26.04-arm' }}
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}
+    runs-on: fabric-live-arm64
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        if: runner.environment == 'github-hosted'
-        with:
-          node-version: '26'
-          package-manager-cache: false
-      - if: runner.environment == 'github-hosted'
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libibverbs-dev librdmacm-dev
       - run: node scripts/build-native.mjs --helpers-only native-assets/linux-arm64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -341,6 +270,7 @@ jobs:
           retention-days: 1
 
   image:
+    needs: route
     if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
@@ -352,8 +282,8 @@ jobs:
             runner: ubuntu-26.04-arm
           - variant: x86_64
             runner: ubuntu-26.04
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    runs-on: ${{ needs.route.outputs[matrix.variant] == 'true' && 'fabric-live-arm64' || matrix.runner }}
+    timeout-minutes: ${{ needs.route.outputs[matrix.variant] == 'true' && 35 || 60 }}
     env:
       VARIANT: ${{ matrix.variant }}
     steps:

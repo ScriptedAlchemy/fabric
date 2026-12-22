@@ -8,28 +8,32 @@ Keep the usual checkout and test steps. GitHub still owns logs, artifacts and ca
 
 ## Fabric pull requests
 
-The [workflow](../../.github/workflows/unkernel.yml) has a short job named `route` that reads one signal and picks the runner of every Linux job in the run. It runs on the [trusted Mac](#build-the-macos-helper-on-a-trusted-mac) when one is online, so a full hosted queue does not hold up jobs that Fabric can take.
+The [workflow](../../.github/workflows/unkernel.yml) sends every job to a Fabric runner by its label, for pull requests and for `main` alike. When no machine has room, a job waits. It never moves to one of GitHub's runners.
 
-| Same-repository PR work | While the live Spans take jobs | Otherwise |
-| --- | --- | --- |
-| Checks, including TypeScript and Go race tests | `fabric-live-x64` | x64 |
-| Linux helpers | `fabric-live-arm64` | ARM64 |
-| Fleet tests, including Span and Bazel | `fabric-live-arm64` | ARM64 |
-| Restore warm kernel and image caches | `fabric-live-arm64` | ARM64 |
-| ARM64 smoke | `fabric-live-arm64` | ARM64 |
-| x64 smoke, Chromium and demos | `fabric-live-x64` | x64 |
-| Runner selection | `fabric-macos-arm64` | x64 |
-| macOS helper | `fabric-macos-arm64` | `macos-26` |
+| Work | Runner |
+| --- | --- |
+| Checks, including TypeScript and Go race tests | `fabric-live-x64` |
+| x64 smoke, Chromium and demos | `fabric-live-x64` |
+| Fleet tests, including Span and Bazel | `fabric-live-arm64` |
+| ARM64 smoke | `fabric-live-arm64` |
+| Linux helpers | `fabric-live-arm64` |
+| Cache lookup (`route`), and restoring the kernel and images | `fabric-live-arm64` |
+| macOS helper | `fabric-macos-arm64` |
 
-Cold ARM64 and Wasm builds use hosted ARM64. If x86 is also cold, that job installs pinned binfmt support for the x86 build. A lone x86 miss uses hosted x64. Each [native image](../../.github/actions/pr-image/action.yml) has its own exact cache key, source and payload verification, and artifact. A cache eviction between lookup and restore fails the job with a rerun instruction.
+Two kinds of work still use GitHub's runners:
 
-The Linux jobs run whether or not the macOS helper builds. Missing routing outputs select the hosted defaults. The kernel job computes the Wasm cache key from its own checkout. Each native image step runs even if an earlier build fails. Both smoke jobs run whenever the Wasm pair was uploaded successfully. A failed build still fails the gate.
+- **A kernel or image without a cached result.** The build needs Docker, which a runner in a Fabric guest does not have. The `route` job looks for each result first. Cold ARM64 and Wasm builds use hosted ARM64. If x86 is also cold, that job installs pinned binfmt support for the x86 build. A lone x86 miss uses hosted x64.
+- **The `preview` job on `main`.** It needs `jq` and `gh`, which the runner image does not have.
+
+A pull request from a fork starts no job, because its code must not run on these machines.
+
+Each [native image](../../.github/actions/pr-image/action.yml) has its own exact cache key, source and payload verification, and artifact. A cache eviction between lookup and restore fails the job with a rerun instruction. The kernel job computes the Wasm cache key from its own checkout. Each native image step runs even if an earlier build fails. Both smoke jobs run whenever the Wasm pair was uploaded successfully. A failed build still fails the gate.
 
 The [Wasm kernel key](../../scripts/fleet-ci/kernel-inputs.mjs) covers the vendored source, build scripts, and the locked `unkernel` package that supplies the guest files. Updating an unrelated npm dependency leaves that key unchanged. When the key matches the [checked-in kernels](../../.github/kernel/inputs), CI unpacks both files and verifies their checksums. Otherwise it looks for an exact cache hit before it builds them.
 
-Main pushes and dispatches run checks, fleet and smoke tests on the live Spans too. Everything a signed preview ships, which is the kernel, the helpers and the images, is built on hosted runners. Test KVM, RDMA and two-machine paths on capable hardware separately.
+Test KVM, RDMA and two-machine paths on capable hardware separately.
 
-The dispatcher publishes the signal to `FABRIC_LIVE_SPAN` in the `fabric-ci-routing` environment every minute and on each change: `{"at": MILLISECONDS, "up": true}`. A run uses hosted runners for all its Linux jobs when the signal is down, missing, malformed or three minutes old. GitHub cannot move a job to another runner once it is queued. [Routing code](../../scripts/fleet-ci/routing.mjs)
+The dispatcher publishes whether it takes jobs to `FABRIC_LIVE_SPAN` in the `fabric-ci-routing` environment every minute and on each change: `{"at": MILLISECONDS, "up": true}`. The workflow does not read it. Use it to see whether the Spans work.
 
 ## Prepare the submitter
 
@@ -93,11 +97,11 @@ The dispatcher publishes the signal to `FABRIC_LIVE_SPAN` in the `fabric-ci-rout
 
 The signal is up while every configured Span can start jobs. It goes down when a Span is gone, when no member has had room for 5 minutes, or when queued jobs have seen no start for 5 minutes. A start brings it back. A GitHub failure shorter than 2 minutes does not change it.
 
-A job cannot change its label once it is queued. Jobs that were queued before the signal went down start when their Span works again. If a pool has been unable to start jobs for 45 minutes, the dispatcher cancels the runs with a job queued for it that long, so they fail in sight. Start those runs again to use GitHub's runners. If the dispatcher itself is stopped, cancel them yourself. GitHub ends queued jobs after a day.
+Jobs that wait start when their Span works again. If a pool has been unable to start jobs for 45 minutes, the dispatcher cancels the runs with a job queued for it that long, so they fail in sight. Start those runs again once the Span works. If the dispatcher itself is stopped, cancel them yourself. GitHub ends queued jobs after a day.
 
 ## Build the macOS helper on a trusted Mac
 
-Fabric guests run Linux, and the Apple Virtualization helper needs Apple's compiler and `codesign`. A same-repository pull request therefore builds it directly on a trusted Apple silicon Mac, outside a Fabric guest. The same runner takes the `route` job. Main pushes, dispatches and forks use hosted macOS, so signed previews never contain a binary from this Mac.
+Fabric guests run Linux, and the Apple Virtualization helper needs Apple's compiler and `codesign`. CI therefore builds it directly on a trusted Apple silicon Mac, outside a Fabric guest. Signed previews contain that build.
 
 Install Xcode, and Node.js 26, the GitHub CLI and `zstd` with Homebrew. Sign in to `gh` as a repository administrator. From a trusted checkout, run:
 
@@ -105,16 +109,16 @@ Install Xcode, and Node.js 26, the GitHub CLI and `zstd` with Homebrew. Sign in 
 node scripts/fleet-ci/mac-runner.mjs install
 ```
 
-This verifies the pinned Actions runner, Node.js and Go, adds the archives of the Go modules, copies it with the service files to `~/.local/share/fabric-ci-mac`, and starts the `com.fabric.ci-mac` LaunchAgent. Before it touches a running service, the install starts one trial runner with the new files under a label no workflow uses. If that runner does not reach "Listening for Jobs" within a minute, the install fails and the old service keeps running. Run it again to update the service, when no job is running, because it restarts all three runners. `mac-runner.mjs check` runs only the trial. The agent keeps three single-use runners registered, so three jobs can run at once. Each has its own directory under `/Users/Shared/fabric-ci-mac`, which the agent deletes after the job. While GitHub reports any of them online, the repository variable `FABRIC_MAC_RUNNER` holds its label. The agent deletes the variable when it stops or loses them all, and new runs then use hosted runners. If the Mac loses power or its network, delete the variable yourself. Further jobs queue for the next free runner.
+This verifies the pinned Actions runner, Node.js and Go, adds the archives of the Go modules, copies it with the service files to `~/.local/share/fabric-ci-mac`, and starts the `com.fabric.ci-mac` LaunchAgent. Before it touches a running service, the install starts one trial runner with the new files under a label no workflow uses. If that runner does not reach "Listening for Jobs" within a minute, the install fails and the old service keeps running. Run it again to update the service, when no job is running, because it restarts all three runners. `mac-runner.mjs check` runs only the trial. The agent keeps three single-use runners registered, so three jobs can run at once. Each has its own directory under `/Users/Shared/fabric-ci-mac`, which the agent deletes after the job. While GitHub reports any of them online, the repository variable `FABRIC_MAC_RUNNER` holds its label. Jobs wait while no runner is free or the Mac is offline.
 
-The [job hook](../../scripts/fleet-ci/hook.mjs) accepts only the `route` and `mac-helper` jobs of a same-repository pull request. A [sandbox profile](../../scripts/fleet-ci/mac-runner.sb) limits writes to the job directory. It blocks the owner's home directory, other volumes, the keychain, local services and other processes, including the other jobs: a job cannot read their files, arguments or environment, or signal them. The job runs as the same macOS user and can reach the local network, so this boundary is weaker than a guest's. Give branch write access only to people you would let run code on that Mac.
+The [job hook](../../scripts/fleet-ci/hook.mjs) accepts only the `mac-helper` job, and `route` from older branches, of `main` and same-repository pull requests. A [sandbox profile](../../scripts/fleet-ci/mac-runner.sb) limits writes to the job directory. It blocks the owner's home directory, other volumes, the keychain, local services and other processes, including the other jobs: a job cannot read their files, arguments or environment, or signal them. The job runs as the same macOS user and can reach the local network, so this boundary is weaker than a guest's. Give branch write access only to people you would let run code on that Mac.
 
 ```sh
 tail -f ~/Library/Logs/fabric-ci-mac.log
 launchctl bootout gui/$(id -u)/com.fabric.ci-mac
 ```
 
-The second command stops the service and returns new runs to hosted runners. Cancel and restart a run that is already waiting for the Mac.
+The second command stops the service. Runs then wait for the Mac until it starts again.
 
 ## Check a rollout and recover jobs
 
@@ -124,7 +128,7 @@ The dispatcher logs each runner's GitHub name with the member and Span it was se
 journalctl --user -u fabric-ci-live.service --since '1 hour ago'
 ```
 
-To send new runs to hosted runners, stop `fabric-ci-live.service` and confirm that `FABRIC_LIVE_SPAN` reads `"up":false`, or remove the variable if the last publish failed. Jobs already queued for a live label do not move, so cancel those runs and start them again.
+To stop taking work, stop `fabric-ci-live.service`. Runners that have started keep running, and new jobs wait at GitHub until the service is back. GitHub ends queued jobs after a day.
 
 Keep `~/.local/share/fabric-ci/live-state` private and preserve it across restarts. A restarted dispatcher finds its Spans and runners there. A runner whose job may have started is never replaced. The dispatcher removes a leftover registration only when its name, scale set and known ID still match, and only once GitHub has ended its job.
 

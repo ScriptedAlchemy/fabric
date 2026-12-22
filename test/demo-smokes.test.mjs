@@ -42,8 +42,9 @@ test("the smoke workflow checks stacked and retargeted pull requests without ski
   for (const name of ["checks", "kernel", "smoke", "linux-helpers"]) {
     const job = workflow.match(new RegExp(`^  ${name}:\\n((?:    .*\\n|\\n)*)`, "m"))?.[1];
     assert.ok(job, `the ${name} job exists`);
-    const guard = name === "smoke" ? "!cancelled() && needs.kernel.outputs.wasm == 'success'" : "!cancelled()";
-    assert.equal(job.match(/^    if: (.+)$/m)?.[1], "${{ " + guard + " }}", `the ${name} job is not filtered by PR activity`);
+    const guard = { smoke: "${{ !cancelled() && needs.kernel.outputs.wasm == 'success' }}", kernel: undefined }; // kernel needs route
+    const trusted = "${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}";
+    assert.equal(job.match(/^    if: (.+)$/m)?.[1], name in guard ? guard[name] : trusted, `the ${name} job is not filtered by PR activity`);
   }
 });
 
@@ -55,15 +56,14 @@ test("a new commit cancels a pull request's run and lets a run on main finish", 
 test("Linux checks run the VZ network tests with the race detector", () => {
   const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
   const checks = workflow.match(/^  checks:\n((?:    .*\n|\n)*)/m)?.[1];
-  assert.match(checks, /needs\.route\.outputs\.checks/);
   assert.match(checks, /working-directory: native\/vz\/network\n        run: go test -race \.\/\.\.\.$/m);
 });
 
 test("the canary builds, boots and verifies the same packages it publishes", () => {
   const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
   const preview = workflow.split("\n  preview:\n")[1];
-  assert.match(workflow, /mac-helper:\n[\s\S]*?macos-[\s\S]*build-mac-helper\.mjs native-assets\n[\s\S]*?name: native-darwin-arm64\n/);
-  assert.match(workflow, /linux-helpers:\n[\s\S]*?needs\.route\.outputs\.helpers[\s\S]*libibverbs-dev librdmacm-dev\n[\s\S]*build-native\.mjs --helpers-only native-assets\/linux-arm64\n[\s\S]*?name: native-linux-arm64\n/);
+  assert.match(workflow, /mac-helper:\n[\s\S]*?fabric-macos-[\s\S]*build-mac-helper\.mjs native-assets\n[\s\S]*?name: native-darwin-arm64\n/);
+  assert.match(workflow, /linux-helpers:\n[\s\S]*?fabric-live-arm64[\s\S]*build-native\.mjs --helpers-only native-assets\/linux-arm64\n[\s\S]*?name: native-linux-arm64\n/);
   const image = workflow.match(/^  image:\n((?:    .*\n|\n)*)/m)?.[1];
   assert.deepEqual([...image.matchAll(/- variant: (\S+)\n\s+runner: (\S+)/g)].map(([, variant, runner]) => [variant, /-arm$/.test(runner)]),
     [["arm64", true], ["arm64-64k", true], ["x86_64", false]]);
