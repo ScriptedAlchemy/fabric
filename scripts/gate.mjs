@@ -31,6 +31,7 @@ const allowedSkips = new Set([
   "needs Apple Virtualization",
   "needs Node and RDMA development headers",
   "needs three available cores",
+  "needs a systemd user session",
   "arm64-64k image has not been built",
   "root opens any file",
 ]);
