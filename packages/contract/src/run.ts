@@ -1,4 +1,4 @@
-import type { GuestArchitecture, GuestNetwork } from "./types.ts";
+import type { GuestNetwork } from "./types.ts";
 
 /** What a caller asks of one job and hears back: a command, in an environment, on a machine that has room. */
 
@@ -60,7 +60,7 @@ export interface JobOptions {
   readonly keepCaches?: boolean;
   /** A project directory to copy, a commit, or no files at all. The current project when absent. */
   readonly source?: string | GitSource | false;
-  readonly platform?: `linux/${GuestArchitecture}`;
+  readonly platform?: "linux/arm64" | "linux/amd64";
   /** Ceilings. What a job does not use stays with the others. */
   readonly cpus?: number;
   readonly memoryMiB?: number;
