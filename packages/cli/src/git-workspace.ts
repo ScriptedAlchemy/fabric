@@ -14,12 +14,18 @@ interface GitOptions {
   alternates?: string;
 }
 
-const fixed = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.logAllRefUpdates=false"];
+export const fixed = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.logAllRefUpdates=false"];
 const CE_INTENT_TO_ADD = 1 << 29;
 
-function git(cwd: string, args: readonly string[], signal: AbortSignal, options: GitOptions = {}) {
+/** This process's environment without the variables that point Git at another repository. */
+export function gitEnvironment() {
   const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" };
   for (const [name, value] of Object.entries(process.env)) if (!name.startsWith("GIT_")) env[name] = value;
+  return env;
+}
+
+export function git(cwd: string, args: readonly string[], signal: AbortSignal, options: GitOptions = {}) {
+  const env = gitEnvironment();
   if (!options.userConfig) Object.assign(env, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
   if (options.alternates) env.GIT_ALTERNATE_OBJECT_DIRECTORIES = JSON.stringify(options.alternates);
   return new Promise<string>((resolve, reject) => {
@@ -105,9 +111,7 @@ export async function projectGitFiles(directory: string, signal: AbortSignal): P
 export async function* gitBlobs(directory: string, oids: readonly string[], signal: AbortSignal): AsyncGenerator<Buffer> {
   // An empty line asks cat-file for an object with no name.
   if (!oids.length) return;
-  const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" };
-  for (const [name, value] of Object.entries(process.env)) if (!name.startsWith("GIT_")) env[name] = value;
-  const child = spawn("git", [...fixed, "cat-file", "--batch"], { cwd: directory, env, signal, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn("git", [...fixed, "cat-file", "--batch"], { cwd: directory, env: gitEnvironment(), signal, stdio: ["pipe", "pipe", "pipe"] });
   const exited = new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
   exited.catch(() => {});
   let stderr = "";
