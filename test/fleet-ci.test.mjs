@@ -1,17 +1,19 @@
 import "./private-home.mjs";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { nativeJobProtocol } from "@fabric/guest/native-job";
 import { checkGlibcVersions, isNativeSetupInput } from "../scripts/native-image-check.mjs";
 import slotLimits from "../scripts/fleet-ci/coordinator/slots.json" with { type: "json" };
+import { advertiser, serveSlots, untilListening } from "../scripts/fleet-ci/mac-runner.mjs";
 import { chooseRunners, kernelRunner, placesTaken } from "../scripts/fleet-ci/routing.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/unkernel.yml", import.meta.url), "utf8");
@@ -23,6 +25,35 @@ const pullRequest = head => ({ pull_request: { head: { repo: { full_name: head }
 test("both runner architectures use the same pinned Ubuntu 26.04 base", () => {
   const dockerfile = readFileSync(new URL("../scripts/fleet-ci/Dockerfile", import.meta.url), "utf8");
   assert.match(dockerfile.match(/^FROM .+$/gm).at(-1), /^FROM ubuntu:26\.04@sha256:[a-f0-9]{64}$/);
+});
+
+test("runner images hold the guest images the locked unkernel package asks for", t => {
+  const { version } = JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8")).packages["node_modules/unkernel"];
+  const dockerfile = readFileSync(new URL("../scripts/fleet-ci/Dockerfile", import.meta.url), "utf8");
+  assert.equal(dockerfile.match(/^ARG UNKERNEL_VERSION=(.+)$/m)[1], version);
+  assert.match(dockerfile, /^RUN node .*unkernel-cache\.mjs /m);
+
+  const directory = mkdtempSync(join(tmpdir(), "fabric-unkernel-cache-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const bytes = Buffer.from("guest image"), lock = join(directory, "package-lock.json");
+  const check = (locked, image = bytes) => {
+    const cache = mkdtempSync(join(directory, "cache-"));
+    mkdirSync(join(cache, "v1.0.0"));
+    writeFileSync(join(cache, "v1.0.0/distros.json"), JSON.stringify({ distros: [{ name: "alpine", file: "alpine.erofs", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }] }));
+    writeFileSync(join(cache, "v1.0.0/alpine.erofs"), image);
+    writeFileSync(lock, JSON.stringify({ packages: { "node_modules/unkernel": { version: locked } } }));
+    return spawnSync(process.execPath, [fileURLToPath(new URL("../scripts/fleet-ci/unkernel-cache.mjs", import.meta.url)), lock, cache], { encoding: "utf8" });
+  };
+  assert.equal(check("1.0.0").status, 0);
+  assert.match(check("1.0.1").stderr, /bakes the guest images of unkernel v1\.0\.0, but package-lock\.json locks v1\.0\.1/);
+  assert.match(check("1.0.0", Buffer.from("other image")).stderr, /alpine\.erofs does not match/);
+});
+
+test("hosted runners restore those guest images before every full test run", () => {
+  const steps = workflow.split(/^      - /m);
+  const runs = steps.flatMap((step, index) => step === "run: npm test\n" ? [index] : []);
+  assert.equal(runs.length, 3);
+  for (const index of runs) assert.match(steps[index - 1], /^uses: actions\/cache@.*\n +if: runner\.environment == 'github-hosted'\n +with:\n +path: ~\/\.cache\/unkernel\n/);
 });
 
 test("the Linux release checks the glibc requirements of each helper", () => {
@@ -113,24 +144,99 @@ test("only a same-repository pull request asks for the Mac runner", () => {
   assert.equal(workflow.match(/FABRIC_MAC_RUNNER/g).length, 2);
 });
 
-test("a Mac CI job cannot read its owner's files, signal other processes or write outside its directory", {
+test("Mac CI jobs that run at once cannot read, signal or inspect each other or their owner, or write outside their directories", {
   skip: process.platform !== "darwin" && "needs macOS",
-}, t => {
-  const root = mkdtempSync("/Users/Shared/fabric-mac-job-");
+}, async t => {
+  const jobs = mkdtempSync("/Users/Shared/fabric-mac-jobs-");
   const home = realpathSync(mkdtempSync(join(tmpdir(), "fabric-mac-home-")));
-  t.after(() => { for (const path of [root, home]) rmSync(path, { recursive: true, force: true }); });
-  writeFileSync(join(home, "secret"), "private");
+  t.after(() => { for (const path of [jobs, home]) rmSync(path, { recursive: true, force: true }); });
+  const [mine, other] = ["mine", "other"].map(name => join(jobs, name));
+  for (const directory of [mine, other]) mkdirSync(directory);
+  for (const directory of [home, other]) writeFileSync(join(directory, "secret"), "private");
+  const probe = join(mine, "environment");
+  execFileSync("cc", ["-o", probe, fileURLToPath(new URL("./fixtures/process-environment.c", import.meta.url))]);
   const profile = fileURLToPath(new URL("../scripts/fleet-ci/mac-runner.sb", import.meta.url));
-  const run = script => spawnSync("sandbox-exec", ["-D", `HOME=${home}`, "-D", `ROOT=${root}`, "-f", profile, "/bin/sh", "-c", script],
-    { cwd: root, encoding: "utf8" });
-  const allowed = run("echo built > result && cat result");
-  assert.equal(allowed.stdout, "built\n", allowed.stderr);
+  const sandbox = root => ["-D", `HOME=${home}`, "-D", `JOBS=${jobs}`, "-D", `ROOT=${root}`, "-f", profile];
+  const run = script => spawnSync("sandbox-exec", [...sandbox(mine), "/bin/sh", "-c", script], { cwd: mine, encoding: "utf8" });
+  // A second job under the same profile, and a process of the owner's.
+  const marker = `waiting-${randomUUID()}`, registration = `private-${randomUUID()}`;
+  const wait = [process.execPath, "-e", "console.log('up'); setInterval(() => {}, 1000)", marker];
+  // As in a real job, nothing of the caller's environment passes through. NODE_OPTIONS can name a preload the sandbox closes.
+  const env = { PATH: "/usr/bin:/bin", REGISTRATION: registration };
+  const running = [spawn("sandbox-exec", [...sandbox(other), ...wait], { cwd: other, env }), spawn(wait[0], wait.slice(1), { env })];
+  t.after(() => { for (const child of running) child.kill("SIGKILL"); });
+  for (const child of running) {
+    await Promise.race([once(child.stdout, "data"), once(child, "exit").then(([code]) => assert.fail(`the waiting process exited with ${code}`))]);
+  }
+  // The probe itself works on a process the caller may inspect.
+  for (const child of running) {
+    assert.equal(execFileSync(probe, [String(child.pid), registration], { encoding: "utf8" }), "KERN_PROCARGS environment\nKERN_PROCARGS2 environment\nKERN_PROC\n");
+  }
+  assert.equal(spawnSync("pgrep", ["-f", marker]).status, 0);
+
+  const allowed = run("echo built > result && cat result && sleep 5 & kill -0 $! && wait $!; ls");
+  assert.match(allowed.stdout, /^built$/m, allowed.stderr);
   for (const script of [`cat '${home}/secret'`, `ls '${home}'`, `echo x > '${home}/new'`, "ls /private/tmp", "ls /Volumes",
-    `kill -0 ${process.pid}`]) {
+    `cat '${other}/secret'`, `ls '${other}'`, `echo x > '${other}/new'`, `ln '${other}/secret' linked && cat linked`,
+    `cp -c '${other}/secret' cloned && cat cloned`, `mv '${other}/secret' moved`,
+    ...[process.pid, ...running.map(child => child.pid)].flatMap(pid => [`kill -0 ${pid}`, `./environment ${pid} ${registration}`]),
+    `pgrep -f ${marker.slice(0, 20)}'${marker.slice(20)}'`]) {
     const refused = run(script);
     assert.notEqual(refused.status, 0, script);
     assert.equal(refused.stdout, "", script);
   }
+});
+
+test("the Mac runner stays advertised while any slot is online, and updates apply in order", async () => {
+  const calls = [];
+  const gates = [];
+  const advertise = advertiser(online => { calls.push(online); const gate = Promise.withResolvers(); gates.push(gate); return gate.promise; });
+  const first = advertise(0, true);
+  const second = advertise(1, true);
+  const third = advertise(0, false);
+  await setImmediate();
+  assert.deepEqual(calls, [true]);
+  gates[0].resolve();
+  await Promise.all([first, second, third]);
+  assert.deepEqual(calls, [true]);
+  const last = advertise(1, false);
+  await setImmediate();
+  gates[1].reject(new Error("GitHub is down"));
+  await assert.rejects(last, /GitHub is down/);
+  const retried = advertise(2, false);
+  await setImmediate();
+  gates[2].resolve();
+  await retried;
+  assert.deepEqual(calls, [true, false, false]);
+});
+
+test("a Mac runner counts as working only once it listens for jobs", async t => {
+  const start = script => {
+    const child = spawn("sh", ["-c", script]);
+    t.after(() => child.kill("SIGKILL"));
+    return child;
+  };
+  await untilListening(start("echo Connected; echo 'now: Listening for Jobs'; exec sleep 60"), 60_000);
+  await assert.rejects(untilListening(start("echo 'Runner connect error: no domain'; exec sleep 60"), 1000), /waited 1 s before it listened.*\nRunner connect error: no domain/s);
+  await assert.rejects(untilListening(start("echo refused >&2; exit 3"), 60_000), /exited before it listened.*\nrefused/s);
+});
+
+test("a stuck Mac job and a failing one leave the other slots serving", async t => {
+  t.mock.method(console, "error", () => {});
+  const stop = new AbortController();
+  const stuck = Promise.withResolvers();
+  const updates = [];
+  let started = 0, served = 0;
+  await serveSlots(3, async advertise => {
+    const job = started++;
+    if (job === 0) return stuck.promise;
+    if (job === 1) throw new Error("registration failed");
+    await advertise(true);
+    if (++served === 5) { stop.abort(); stuck.resolve(); }
+  }, async (slot, up) => { updates.push([slot, up]); }, stop.signal, 1);
+  assert.ok(served >= 5);
+  assert.deepEqual(updates.find(([, up]) => !up), [1, false]);
+  assert.deepEqual(updates.slice(-3).sort(), [[0, false], [1, false], [2, false]]);
 });
 
 test("the fleet job applies the same admission before GitHub assigns it a runner", () => {

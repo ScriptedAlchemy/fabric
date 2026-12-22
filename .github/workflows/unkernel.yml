@@ -113,6 +113,11 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: npm run typecheck
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: runner.environment == 'github-hosted'
+        with:
+          path: ~/.cache/unkernel
+          key: unkernel-guests-${{ hashFiles('node_modules/unkernel/package.json') }}
       - run: npm test
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         if: runner.environment == 'github-hosted'
@@ -164,6 +169,11 @@ jobs:
           go-version-file: native/vz/network/go.mod
           cache: false
       - run: npm ci --no-audit --no-fund
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: runner.environment == 'github-hosted'
+        with:
+          path: ~/.cache/unkernel
+          key: unkernel-guests-${{ hashFiles('node_modules/unkernel/package.json') }}
       - run: npm test
       - name: Check the Linux Span and Bazel agents
         run: |
@@ -288,6 +298,11 @@ jobs:
           if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then npm exec -- playwright install-deps chromium; fi
           npm exec -- playwright install chromium
       - run: npm run build
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: runner.environment == 'github-hosted'
+        with:
+          path: ~/.cache/unkernel
+          key: unkernel-guests-${{ hashFiles('node_modules/unkernel/package.json') }}
       - run: npm test
       - if: matrix.arch == 'x64'
         env:
