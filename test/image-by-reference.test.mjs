@@ -5,10 +5,12 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { Agent } from "node:https";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { createServer as createTlsServer } from "node:tls";
 import { setTimeout as delay } from "node:timers/promises";
 import { gunzipSync } from "node:zlib";
 import { stageGuestImage } from "@fabric/client/guest-root-upload";
@@ -17,7 +19,8 @@ import { runNativeJob } from "@fabric/guest/native-job";
 import { tryRootBuildLock } from "@fabric/guest/root-build-lock";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
 import { ImageFetchError, openRegistryImage } from "@fabric/provider/image-registry";
-import { isPublicAddress, publicFetch, publicLookup } from "@fabric/provider/public-fetch";
+import { providerIdentity } from "@fabric/provider/provider-identity";
+import { fetchThrough, isPublicAddress, publicFetch, publicLookup } from "@fabric/provider/public-fetch";
 import { nativeOptions } from "../packages/cli/src/build-dir.ts";
 import { checkNative } from "../packages/cli/src/local.ts";
 import { events, providerFixture, wasmBackend } from "./provider-fixture.mjs";
@@ -167,7 +170,7 @@ test("a running job keeps its image when the name goes, and a dead provider's ho
   await writeFile(join(shared, image.sha256), Buffer.alloc(4096, 1));
   const child = spawn(process.execPath, ["-e", ""]);
   await once(child, "exit");
-  await link(join(shared, image.sha256), join(shared, `${image.sha256}.${child.pid}.${randomUUID()}.pin`));
+  await link(join(shared, image.sha256), join(shared, `${image.sha256}.${child.pid}.unknown.${randomUUID()}.pin`));
   await writeFile(join(shared, "notes.txt"), "someone else's");
   const roots = await open("one");
   assert.deepEqual(roots.offer().cached, [image.sha256]);
@@ -178,6 +181,55 @@ test("a running job keeps its image when the name goes, and a dead provider's ho
   assert.deepEqual(await readFile(lease.image), Buffer.alloc(4096, 1));
   await lease[Symbol.asyncDispose]();
   assert.deepEqual(await stored("shared"), ["notes.txt"]);
+});
+
+test("a dead provider's hold ends when another process has its number", async t => {
+  const { open, stored, shared } = await machine(t);
+  await mkdir(shared, { mode: 0o700 });
+  await writeFile(join(shared, image.sha256), Buffer.alloc(4096, 1));
+  const one = await open("one"), lease = one.acquire(image.sha256, randomUUID(), member, true);
+  const [pin] = (await stored("shared")).filter(name => name.endsWith(".pin"));
+  const [digest, pid, start, id] = pin.split(".");
+  assert.equal(Number(pid), process.pid);
+  // This process and its parent run, but neither started when the pins say.
+  const other = start.replace(/^./, first => first === "0" ? "1" : "0");
+  for (const reused of [process.pid, process.ppid]) await link(join(shared, image.sha256), join(shared, `${digest}.${reused}.${other}.${id}.pin`));
+  const two = await open("two");
+  assert.deepEqual((await stored("shared")).filter(name => name.endsWith(".pin")), [pin], "the running provider's own hold stays");
+  assert.equal(two.reclaimableBytes(two.filesystem), 0);
+  await lease[Symbol.asyncDispose]();
+  assert.ok(two.reclaimableBytes(two.filesystem) >= 4096);
+});
+
+test("one provider's holds on an image are one link, however many jobs ask, and the last job ends it", async t => {
+  const { open, stored, shared } = await machine(t);
+  await mkdir(shared, { mode: 0o700 });
+  await writeFile(join(shared, image.sha256), Buffer.alloc(4096, 1));
+  const one = await open("one"), two = await open("two"), jobs = Array.from({ length: 50 }, () => randomUUID());
+  for (const job of jobs) assert.equal(one.hold(image.sha256, job, member), true);
+  assert.equal((await stat(join(shared, image.sha256))).nlink, 2);
+  const leases = jobs.map(job => one.acquire(image.sha256, job, member, true));
+  const last = leases.pop();
+  // Letting go twice counts once.
+  for (const lease of [...leases, ...leases]) await lease[Symbol.asyncDispose]();
+  await two.reclaimDisk(2 ** 60, t.signal);
+  assert.deepEqual(await readFile(last.image), Buffer.alloc(4096, 1));
+  await last[Symbol.asyncDispose]();
+  await two.reclaimDisk(2 ** 60, t.signal);
+  assert.deepEqual(await stored("shared"), []);
+
+  // Someone empties the directory by hand while a job runs. The next job gets a fresh image and its own hold.
+  const refill = () => writeFile(join(shared, image.sha256), Buffer.alloc(4096, 2));
+  await refill();
+  const running = one.acquire(image.sha256, randomUUID(), member, true);
+  for (const name of await stored("shared")) await rm(join(shared, name));
+  assert.equal(one.has(image.sha256, true), false);
+  await refill();
+  const next = one.acquire(image.sha256, randomUUID(), member, true);
+  await running[Symbol.asyncDispose]();
+  assert.deepEqual(await readFile(next.image), Buffer.alloc(4096, 2));
+  await next[Symbol.asyncDispose]();
+  assert.deepEqual(await stored("shared"), [image.sha256]);
 });
 
 test("an image that is ready is held from the answer to the job, not only while it runs", async t => {
@@ -193,12 +245,13 @@ test("an image that is ready is held from the answer to the job, not only while 
   const id = randomUUID();
   assert.deepEqual(await stageGuestImage(provider.address, provider.token, id, image, t.signal), { status: "ready" });
   await two.reclaimDisk(4096, t.signal);
+  // Another provider listed the image as idle just before the hold and removes its name just after.
+  await rm(join(shared, image.sha256));
   const outcome = (await events(await provider.submit({ root: image }, { id }))).at(-1);
   assert.equal(outcome.stdout, "4096", JSON.stringify(outcome));
   // The outcome arrives before the provider lets go.
-  while (!two.reclaimableBytes(two.filesystem)) await delay(5, undefined, { signal: t.signal });
-  await two.reclaimDisk(4096, t.signal);
-  assert.equal(one.has(image.sha256, true), false, "once the job is over it can go");
+  while (one.has(image.sha256, true)) await delay(5, undefined, { signal: t.signal });
+  assert.deepEqual((await readdir(shared)).filter(name => name.endsWith(".pin")), [], "once the job is over it can go");
 });
 
 test("a root that a member uploads never answers for an image named by the same digest", async t => {
@@ -249,6 +302,27 @@ test("a provider contacts public addresses only, checked on every connection", a
   await assert.rejects(publicFetch("http://registry.test/"), /Only HTTPS/);
   assert.equal(connections, 0);
   server.close();
+});
+
+test("no answer of a registry's server ends the provider", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-registry-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { key, cert } = await providerIdentity(directory);
+  // Plain TLS, because Node's HTTP server refuses to send some of these.
+  const server = createTlsServer({ key, cert }, socket => {
+    socket.on("error", () => {}).once("data", request => {
+      const status = /^GET \/(\d+) /.exec(request)[1];
+      socket.end(`HTTP/1.1 ${status} X\r\n${status === "101" ? "connection: upgrade\r\nupgrade: x\r\n" : ""}content-length: 0\r\nconnection: close\r\n\r\n`);
+    });
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const local = (_host, { all }, done) => all ? done(null, [{ address: "127.0.0.1", family: 4 }]) : done(null, "127.0.0.1", 4);
+  const fetch = fetchThrough(new Agent({ rejectUnauthorized: false }), local);
+  const status = async code => (await fetch(`https://registry.test:${server.address().port}/${code}`, { signal: t.signal })).status;
+  // An error outside the promise would fail this test as an uncaught exception.
+  for (const code of [200, 204, 205, 304, 404, 599]) assert.equal(await status(code), code);
+  for (const code of [101, 600, 999]) await assert.rejects(status(code), new RegExp(`registry\\.test answered with the invalid status ${code}`));
 });
 
 test("a registry's token comes from its own domain, and a slow registry is given up", async t => {

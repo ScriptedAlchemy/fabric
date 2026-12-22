@@ -113,6 +113,39 @@ test("a damaged, unsafe or oversized layer is refused", async t => {
   await refused([file], { maxBytes: 1024 }, /unpacks to more than the 1024 bytes/);
 });
 
+test("a small layer cannot make short entries long walks", async t => {
+  const refused = (layers, limits, message) => assert.rejects(flatten(t, layers, { limits }), error => error instanceof RootArchiveError && message.test(error.message));
+  // Each link leads to the next one through 2,000 needless parts.
+  const link = (index, last) => ({ path: `s${index}`, type: "symlink", pax: { linkpath: "./".repeat(2000) + (index === last ? "d" : `s${index + 1}`) } });
+  const chain = last => [...Array.from({ length: last + 1 }, (_, index) => link(index, last)), { path: "d", type: "dir" }, { path: "s0/file" }];
+  await refused([chain(1)], undefined, /reaches "s0" through symbolic links of more than 4095 bytes/);
+  assert.ok((await flatten(t, [chain(0)])).entries.has("d/file"));
+  const usual = [{ path: "usr/lib", type: "dir" }, { path: "lib", type: "symlink", target: "usr/lib" }, ...Array.from({ length: 10 }, (_, index) => ({ path: `lib/${index}` }))];
+  await refused([usual], { entries: 100, nameBytes: 2 ** 20, linkBytes: 69 }, /through symbolic links of more than 69 bytes/);
+  assert.equal((await flatten(t, [usual], { limits: { entries: 100, nameBytes: 2 ** 20, linkBytes: 70 } })).entries.size, 13);
+});
+
+test("whiteouts of one directory cost one pass over it, and still hide only lower layers", async t => {
+  const { entries } = await flatten(t, [[{ path: "d/old/lower" }], [{ path: "d/.wh..wh..opq" }, { path: "d/old/upper" }, { path: "d/.wh..wh..opq" }]]);
+  assert.deepEqual([...entries.keys()].filter(path => path.startsWith("d/old/")), ["d/old/upper"]);
+
+  const count = 20_000, opaque = { path: "d/.wh..wh..opq" };
+  const upper = Array.from({ length: count }, (_, index) => ({ path: `d/${index}` }));
+  const directory = await mkdtemp(join(tmpdir(), "fabric-layers-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const cpu = async entries => {
+    const bytes = tar(entries), path = join(directory, "layer");
+    await writeFile(path, bytes);
+    const before = process.cpuUsage();
+    await flattenLayers([{ path, compression: "none", diffId: sha256(bytes) }], { signal: t.signal, maxBytes: 2 ** 30 });
+    const { user, system } = process.cpuUsage(before);
+    return user + system;
+  };
+  // As many entries of the other kind take about as long. A pass for each whiteout takes far longer.
+  const plain = await cpu([...upper, ...upper]), hiding = await cpu([...upper, ...Array.from({ length: count }, () => opaque)]);
+  assert.ok(hiding < 4 * plain, `${hiding / 1000} ms of CPU time against ${plain / 1000} ms`);
+});
+
 test("an image that names more than the provider can hold is refused while it is read", async t => {
   const refused = (layers, limits, message) => assert.rejects(flatten(t, layers, { limits }), error => error instanceof RootArchiveError && message.test(error.message));
   const directories = Array.from({ length: 20 }, (_, index) => ({ path: `d${index}`, type: "dir" }));

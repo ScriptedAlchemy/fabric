@@ -61,7 +61,7 @@ A fleet run or span whose image is named by digest, such as `--image alpine@sha2
 - The guest finds the digest in `FABRIC_IMAGE`, and the receipt in `root.image.identity`.
 - Providers of one user on one machine keep one copy of the built image in `~/.cache/fabric/images`, or `~/Library/Caches/fabric/images` on a Mac. Set `FABRIC_MACHINE_IMAGES` in the provider's environment to use another directory. It must be on the filesystem of `FABRIC_HOME`, otherwise the provider keeps its own copy and says so in its log.
 - An image goes when a provider needs its space and no job on the machine uses it. Those unused for longest go first.
-- A provider downloads at most three layers at a time, over HTTPS and from public addresses only. A registry on a private network, a tailnet or the machine itself is refused. An image may name at most 1,500,000 files. For a private image, name a tag: Docker on the submitting machine then exports it with your login.
+- A provider downloads at most three layers at a time, over HTTPS and from public addresses only. A registry on a private network, a tailnet or the machine itself is refused. So is one whose login tokens come from another domain, such as `lscr.io`, which uses `ghcr.io`. Name the image at that domain instead if it is there. An image may name at most 1,500,000 files. For a private image, name a tag: Docker on the submitting machine then exports it with your login.
 - An image whose user names a group needs `--user` with a numeric group. File capabilities and other extended attributes are not kept.
 - Local runs and `fabric groups` still use Docker.
 
