@@ -187,3 +187,39 @@ test("a fleet admission turn judges a refusing provider unfit for native work on
   for (const fields of Object.values(native)) assert.deepEqual(await judge(fields), { [id(blocked)]: false, [id(peer)]: true });
   for (const fields of Object.values(wasm)) assert.deepEqual(await judge(fields), { [id(blocked)]: true, [id(peer)]: true });
 });
+
+test("only the provider decides whether a Span member's cores fit", () => {
+  const busy = healthy();
+  busy.offer.freeCores = 1;
+  const wide = pinned(busy, { cpus: 4 });
+  assert.equal(placeFleetJob(wide, [busy]), undefined);
+  assert.equal(placeFleetJob({ ...wide, spanMember: true }, [busy])?.cpus, 4);
+  assert.equal(placeFleetJob({ ...wide, spanMember: true, memoryMiB: busy.offer.freeMemoryMiB + 1 }, [busy]), undefined);
+});
+
+test("the pool submits a Span member to a provider that offers fewer free cores", async () => {
+  const busy = healthy();
+  busy.offer.freeCores = 1;
+  const { pool, dispatched, stop } = standInPool([busy]);
+  const member = pinned(busy, { cpus: 4 });
+  const span = { jobs: [{ provider: id(busy), job: "00000000-0000-4000-8000-000000000001" }], agentBytes: 1 };
+  await assert.rejects(pool.schedule([member], { signal: stop.signal, span, onStdin() {} }), stopped);
+  assert.deepEqual(dispatched, [[id(busy), "guest-jobs"]]);
+});
+
+test("a small second enrollment takes no job that the main provider of its machine could run", () => {
+  const sized = (label, host, maxGuestMemoryMiB, capabilities) => provider(label, { host, ...capabilities, limits: { ...providerCapabilities.limits, maxGuestMemoryMiB } });
+  const [machine, other] = ["d", "e"].map(digit => digit.repeat(64));
+  const small = sized("a", machine, 2048), large = sized("b", machine, 8192), elsewhere = sized("c", other, 1024);
+  const full = view => ({ ...view, offer: { ...view.offer, freeSlots: 0, freeCores: 0 } });
+  const busier = view => ({ ...view, offer: { ...view.offer, freeSlots: 1 } });
+  const place = (views, fields) => placeFleetJob(job(fields), views)?.view.capabilities.id;
+  assert.equal(place([small, busier(large)]), id(large), "the small one looks idler");
+  assert.equal(place([small, full(large)]), undefined, "the job waits for the main provider");
+  assert.equal(place([small, full(large), elsewhere]), id(elsewhere));
+  assert.equal(placeFleetJob(pinned(small), [small, large])?.view.capabilities.id, id(small), "a pin still reaches it");
+  assert.equal(place([small]), id(small), "nothing stands in for it");
+  // The main provider can never run this job, so it does not stand in.
+  const blocked = sized("b", machine, 8192, { nativeAdmissionRefusal: refusal });
+  assert.equal(place([small, blocked], { backend: "native-vm" }), id(small));
+});

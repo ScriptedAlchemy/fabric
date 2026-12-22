@@ -316,7 +316,7 @@ function details(job) {
   if (job.mode === "fleet" && receipt?.job) fact("Provider job", receipt.job)
   if (job.state === "cancelling") fact("Progress", "Cancellation requested. Waiting for the job to stop.")
   const mode = modeLabel(job)
-  if (mode) fact("Mode", mode === "Span" ? "Span · "+(job.vitest ? "test shards" : "distributed execution") : mode)
+  if (mode) fact("Mode", mode === "Span" ? "Span · distributed execution" : mode)
   if (!target || job.placement !== job.mode) fact(target ? "Target" : "Placement", [placement(job),receipt?.backend?.kind].filter(Boolean).join(" · "))
   const work = participation(job)
   if (work) fact("Participation", work)
@@ -437,6 +437,16 @@ function showStorage(data) {
     items.append(row)
   }
   content.push(overview, text("p", data.home, "id muted"), items)
+
+  if (data.homes?.length) {
+    const homes = text("div", "")
+    for (const home of data.homes) {
+      const row = text("div", "", "disk-row")
+      row.append(text("span", home.path, "id"), text("small", (home.running ? "running" : "stopped")+" · last used "+new Date(home.used).toLocaleDateString()), text("b", bytes(home.bytes)))
+      homes.append(row)
+    }
+    content.push(text("p", "Other Fabric homes on this machine"), homes)
+  }
 
   const cleanup = text("div", "", "group")
   if (reclaimable != null) cleanup.append(text("span", bytes(reclaimable)+" reclaimable under the cache policy"))

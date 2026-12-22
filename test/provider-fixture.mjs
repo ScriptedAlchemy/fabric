@@ -25,7 +25,7 @@ export function guestResult(job, result = {}) {
 
 /** Exercise the provider's TLS routes and peer job calls with an in-process guest adapter. */
 export async function providerFixture(t, { cleanup = () => {}, startGuest = () => ({}), guestBackends = [wasmBackend],
-  owner, connectSpanPeer, observePeer, workspaces, roots, workDisks, admissionRefusal, idleCores, heldElsewhere, protectedMemoryMiB, admissionLog, directory: suppliedDirectory, host = {}, limits = {},
+  owner, verify, connectSpanPeer, observePeer, workspaces, roots, workDisks, admissionRefusal, idleCores, heldElsewhere, protectedMemoryMiB, admissionLog, directory: suppliedDirectory, host = {}, limits = {},
   allowGuestNetwork = false, nativeDirectNetwork, nativeDirectNetworkReason,
   readAvailableMemoryMiB = () => 65_536 } = {}) {
   const directory = suppliedDirectory ?? await mkdtemp(join(tmpdir(), "fabric-provider-test-"));
@@ -36,6 +36,7 @@ export async function providerFixture(t, { cleanup = () => {}, startGuest = () =
   const budget = config.memoryBudgetMiB ?? config.maxMemoryMiB * config.concurrency;
   const membership = computeMembership({ id: key.id, address: () => address, authority: undefined, admissionRefusal,
     verify(credential) {
+      if (verify) return verify(credential);
       if (credential !== token) throw new MembershipError(401, "A current member grant is required");
       return owner ?? key.id;
     },

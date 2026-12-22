@@ -124,9 +124,11 @@ func runSocketStdin(args []string) int {
 		n, _ := io.Copy(io.Discard, fdReader(pair[0]))
 		received <- n
 	}()
+	const total = 8 << 20
 	sent := 0
-	for buf := make([]byte, 64<<10); sent < 8<<20; {
-		n, err := syscall.Write(pair[0], buf)
+	for buf := make([]byte, 64<<10); sent < total; {
+		// A signal can cut a write short, so the last one may be smaller.
+		n, err := syscall.Write(pair[0], buf[:min(len(buf), total-sent)])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "parent write:", err)
 			break

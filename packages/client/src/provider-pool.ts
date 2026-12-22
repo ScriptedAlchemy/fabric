@@ -1,4 +1,5 @@
 import type { Readable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
@@ -8,8 +9,8 @@ import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
-import { guestPlatform, guestRootBuilder, parseJob, parseJobId } from "@fabric/contract";
-import type { DataTransfer, ExportName, GuestJob, GuestRoot, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
+import { guestPlatform, guestRootBuilder, isImageRoot, parseJob, parseJobId } from "@fabric/contract";
+import type { DataTransfer, ExportName, GuestImageFetch, GuestJob, GuestRoot, JobEvent, JobId, JobOutcome, Mount, MountGrant, Offer, ProviderId, ProviderView, ReadyProviderView } from "@fabric/contract";
 import { membershipBodyLimit, membershipWire, nativeVmMinimumMiB, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { ProviderAddress } from "@fabric/contract/membership";
 import { declaredLinks, transportCandidates } from "@fabric/contract/transports";
@@ -18,14 +19,14 @@ import type { IdentityKey } from "@fabric/contract/membership-tls";
 import type { membershipClient } from "./discovery-enrollment.ts";
 import { providerIdentity, requestTimedOut } from "./discovery-registry.ts";
 import type { ProviderRegistry } from "./discovery-registry.ts";
-import { stageGuestRoot } from "./guest-root-upload.ts";
+import { stageGuestImage, stageGuestRoot } from "./guest-root-upload.ts";
 import type { RdmaRootSource } from "./guest-root-upload.ts";
 import type { RootRdmaOffer } from "@fabric/contract";
 import { spanWirePath } from "@fabric/contract/span";
 import { PeerJobClient } from "./peer-jobs.ts";
 import { encodePeerJobStart, peerBulkBytes } from "@fabric/contract/peer";
 import type { PeerJobWriter } from "@fabric/contract/peer";
-import { errorMessage } from "@fabric/contract/wire";
+import { errorMessage, field } from "@fabric/contract/wire";
 import { listFileExports, requestFileGrant } from "./file-grants.ts";
 
 interface Reservation {
@@ -66,6 +67,8 @@ interface ScheduleOptions {
   rootRdma?: (offer: RootRdmaOffer, root: GuestRoot, target: ProviderAddress, signal: AbortSignal) => Promise<readonly RdmaRootSource[]>;
   rootBuilder?: RootRdmaOffer["builder"];
   onRootTransfer?: (transfer: DataTransfer & { provider: string; bytes: number; transferMs: number; buildMs: number; kind: "archive" | "image" }) => void;
+  /** A provider fetched an image that a job names by digest, or found it on its machine. */
+  onImageFetch?: (fetched: GuestImageFetch & { provider: string }) => void;
   /** A provider starts staging a job's root before it admits the job. */
   onRootStaging?: (provider: string) => void;
   onEvent?: (index: number, event: JobEvent) => unknown;
@@ -83,6 +86,12 @@ interface Exporter {
   /** Providers that may receive grants, or "enrolled" for every member. Undefined when the exporter does not say. */
   readonly allow: "enrolled" | readonly ProviderId[] | undefined;
 }
+
+/** Once every export has a publisher, how long after the question a second publisher can still answer. */
+const secondPublisherMs = 1_000;
+
+const connectionReset = (error: unknown) => [error, error instanceof Error ? error.cause : undefined]
+  .some(cause => cause instanceof Error && "code" in cause && cause.code === "ECONNRESET");
 
 const ready = (view: ProviderView): view is ReadyProviderView => view.state === "ready";
 
@@ -105,6 +114,9 @@ async function settle<A>(effect: Effect.Effect<A, Unavailable>, signal: AbortSig
 
 export type FleetFit = {
   [Key in "cpus" | "memoryMiB" | "architecture" | "backend" | "network" | "root"]?: GuestJob[Key] | undefined;
+} & {
+  /** The provider admits a Span member past its idle cores. Only its own answer tells whether the member fits. */
+  spanMember?: boolean;
 };
 
 type Placement = NonNullable<ReturnType<typeof placeFleetJob>>;
@@ -187,7 +199,8 @@ function fit(job: GuestFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
   const waiting = (why: string) => ({ verdict: "waiting" as const, backend, why });
   if (job.root && roots && !holdsRoot(job, offer)) {
     const reuseImage = roots.rdma && imageOnly?.(roots.rdma, capabilities.id);
-    const bytes = job.root.imageBytes + (reuseImage ? 0 : job.root.archiveBytes);
+    // Only the provider that fetches an image learns its size.
+    const bytes = isImageRoot(job.root) ? 1 : job.root.imageBytes + (reuseImage ? 0 : job.root.archiveBytes);
     if (bytes > roots.stagingBytes) {
       return waiting(`Root staging needs ${bytes} bytes of disk space, with ${roots.stagingBytes} available for staging`);
     }
@@ -201,7 +214,7 @@ function fit(job: GuestFit, view: ReadyProviderView, offer: Offer, imageOnly?: (
   }
   const short = [
     offer.freeSlots < 1 && "0 free slots",
-    cpus > offer.freeCores && `${Math.max(0, offer.freeCores)} free cores for ${cpus}`,
+    !job.spanMember && cpus > offer.freeCores && `${Math.max(0, offer.freeCores)} free cores for ${cpus}`,
     memoryMiB > offer.freeMemoryMiB &&
       `${Math.max(0, offer.freeMemoryMiB)} MiB of live headroom above its memory floor for about ${memoryMiB} MiB`,
   ].filter(reason => typeof reason === "string");
@@ -230,13 +243,24 @@ export function evaluateGuest(job: GuestFit, view: ReadyProviderView, countJobs:
   };
 }
 
+/**
+ * Providers that a larger one on the same machine stands in for. A small second enrollment holds a machine's room for
+ * a special purpose. It looks idle beside the busy main one, but a job there takes that room and uses the same hardware.
+ */
+function smallerOnTheirMachine(job: FleetFit, providers: readonly ReadyProviderView[]) {
+  const takes = providers.filter(view => fit(job, view, view.offer).verdict !== "incompatible");
+  return new Set(takes.filter(({ capabilities: small }) => small.host !== undefined && takes.some(({ capabilities: large }) =>
+    large.host === small.host && large.limits.maxGuestMemoryMiB > small.limits.maxGuestMemoryMiB)).map(view => view.capabilities.id));
+}
+
 /** Planning needs only the placement fields. Execution can pass the complete job. */
 export function placeFleetJob(job: GuestJob | (FleetFit & Pick<GuestJob, "where">), providers: readonly ReadyProviderView[],
   reserved: readonly Pick<Reservation, "provider" | "cpus" | "memoryMiB" | "preparingRoot">[] = [], excluded: ReadonlySet<ProviderId> = new Set(),
   imageOnly?: (offer: RootRdmaOffer, id: ProviderId) => boolean) {
+  const smaller = job.where.kind === "provider" ? undefined : smallerOnTheirMachine(job, providers);
   const ranked = providers.flatMap(view => {
     const { id } = view.capabilities;
-    if (excluded.has(id) || (job.where.kind === "provider" && job.where.id !== id) || job.where.kind === "here") return [];
+    if (excluded.has(id) || smaller?.has(id) || (job.where.kind === "provider" && job.where.id !== id) || job.where.kind === "here") return [];
     const reservations = reserved.filter(reservation => reservation.provider === id);
     if (job.root && !holdsRoot(job, view.offer) && reservations.some(reservation => reservation.preparingRoot)) return [];
     const offer = reservations.reduce((offer, job) => {
@@ -298,33 +322,59 @@ export class EnrolledProviderPool {
     return membershipReply(response, membershipWire.hostSample, membershipBodyLimit);
   }
 
-  /** Asks every ready provider at once which exports it publishes, and who may receive their grants. A string says why an export has no single publisher. */
-  #exports(names: readonly ExportName[]) {
-    return Effect.suspend(() => {
-      const key = this.#key;
-      const targets = !names.length ? [] : this.registry.list().filter(ready).flatMap(view => this.registry.target(view.capabilities.id) ?? []);
-      return Effect.forEach(targets, target => request(stop => listFileExports(target, key, stop)).pipe(
-        Effect.catch(error => errorMessage(error.cause).includes("HTTP 404") ? Effect.succeed([]) : Effect.fail(error)),
-        Effect.map(listed => listed.filter(item => names.includes(item.name)).map(item => ({ name: item.name, target, allow: item.allow, snapshot: item.snapshot }))),
-      ), { concurrency: "unbounded" }).pipe(Effect.map(published => {
-        const found = Map.groupBy(published.flat(), exporter => exporter.name);
-        return { key, exports: new Map(names.map((name): [ExportName, Exporter | string] => {
-          const exporters = found.get(name) ?? [];
-          return [name, exporters.length === 1 ? exporters[0]! :
-            exporters.length === 0 ? `unknown export ${name}` : `Export ${name} is published by more than one provider`];
-        })) };
-      }));
+  /**
+   * Asks every ready provider at once which exports it publishes, and who may receive their grants. An error says why
+   * an export has no single publisher. A provider that does not answer holds up nothing that another one publishes. It
+   * could be a second publisher, and counts as one only if it answers within `secondPublisherMs`, as an unreachable
+   * provider never does.
+   */
+  async #findExports(names: readonly ExportName[], stop: AbortSignal) {
+    const found = new Map(names.map((name): [ExportName, Exporter[]] => [name, []]));
+    const silent: { name: string; error: unknown }[] = [];
+    const answered = Promise.withResolvers<void>();
+    const done = new AbortController();
+    const signal = AbortSignal.any([stop, done.signal]);
+    const asked = !names.length ? [] : this.registry.list().filter(ready).map(async ({ capabilities: { id, name } }) => {
+      const target = this.registry.target(id);
+      if (!target) return;
+      try {
+        for (const item of await listFileExports(target, this.#key, signal)) {
+          found.get(item.name)?.push({ target, allow: item.allow, snapshot: item.snapshot });
+        }
+        if ([...found.values()].every(exporters => exporters.length)) answered.resolve();
+      } catch (error) {
+        if (!errorMessage(error).includes("HTTP 404")) silent.push({ name: `${name} at ${target.url}`, error });
+      }
     });
+    await Promise.race([Promise.all(asked), Promise.all([answered.promise, delay(secondPublisherMs, undefined, { signal }).catch(() => {})])]);
+    const cause = (silent.find(({ error }) => requestTimedOut(error) || connectionReset(error)) ?? silent[0])?.error;
+    const unanswered = silent.map(({ name, error }) => `${name} (${errorMessage(error)})`).join(", ");
+    done.abort();
+    stop.throwIfAborted();
+    return new Map([...found].map(([name, exporters]): [ExportName, Exporter | Error] => {
+      const [first, second] = exporters;
+      if (second) return [name, new Error(`Export ${name} is published by more than one provider`)];
+      return [name, first ?? (unanswered
+        ? new Error(`unknown export ${name}. These providers did not say what they publish: ${unanswered}`, { cause: cause instanceof PinnedRequestDispatched ? cause.cause : cause })
+        : new Error(`unknown export ${name}`))];
+    }));
+  }
+
+  #exports(names: readonly ExportName[]) {
+    return request(stop => this.#findExports(names, stop));
   }
 
   #mountGrants(mounts: readonly Mount[], audience: ProviderId, job: JobId, local?: ReadonlySet<ExportName>) {
     const names = mounts.map(mount => mount.export).filter(name => !local?.has(name));
-    return Effect.flatMap(this.#exports(names), ({ key, exports }) => Effect.forEach(mounts, mount => {
+    return Effect.flatMap(this.#exports(names), exports => Effect.forEach(mounts, mount => {
       const exporter = exports.get(mount.export);
-      const target = local?.has(mount.export) ? this.self : typeof exporter === "object" ? exporter.target : undefined;
-      if (!target) return Effect.fail(unavailable(new Error(typeof exporter === "string" ? exporter : `unknown export ${mount.export}`)));
-      return request(stop => requestFileGrant(target, key, { export: mount.export, audience, job, mode: mount.mode,
-        ...(mount.snapshot && { snapshot: mount.snapshot }) }, stop));
+      if (exporter instanceof Error) return Effect.fail(unavailable(exporter));
+      const target = local?.has(mount.export) ? this.self : exporter?.target;
+      if (!target) return Effect.fail(unavailable(new Error(`unknown export ${mount.export}`)));
+      return request(stop => requestFileGrant(target, this.#key, { export: mount.export, audience, job, mode: mount.mode,
+        ...(mount.snapshot && { snapshot: mount.snapshot }) }, stop).catch((error: Error) => {
+        throw Object.assign(error, { exporter: target.url });
+      }));
     }));
   }
 
@@ -340,7 +390,7 @@ export class EnrolledProviderPool {
     const names = [...new Set(jobs.flatMap(job => job.mounts?.map(mount => mount.export) ?? []))];
     const published = request(() => this.registry.refresh({ waitForUnreachable: false })).pipe(
       Effect.andThen(this.#exports(names)),
-      Effect.match({ onSuccess: found => found.exports, onFailure: error => errorMessage(error.cause) }),
+      Effect.match({ onSuccess: found => found, onFailure: error => errorMessage(error.cause) }),
     );
     return Effect.map(published, exports => {
       const known = new Map(this.registry.list().map(view => {
@@ -351,8 +401,8 @@ export class EnrolledProviderPool {
       return jobs.map(job => {
         const limits: { export: ExportName; ids: readonly ProviderId[] }[] = [];
         for (const mount of job.mounts ?? []) {
-          const exporter = typeof exports === "string" ? exports : exports.get(mount.export);
-          if (typeof exporter !== "object") return { refusal: { export: mount.export, why: exporter ?? `unknown export ${mount.export}` } };
+          const exporter = typeof exports === "string" ? new Error(exports) : exports.get(mount.export) ?? new Error(`unknown export ${mount.export}`);
+          if (exporter instanceof Error) return { refusal: { export: mount.export, why: exporter.message } };
           if (exporter.snapshot !== mount.snapshot) return { refusal: { export: mount.export, why: `Snapshot ID does not match export ${mount.export}` } };
           if (Array.isArray(exporter.allow)) limits.push({ export: mount.export, ids: exporter.allow });
         }
@@ -373,7 +423,7 @@ export class EnrolledProviderPool {
     });
   }
 
-  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, span, maxSpanResources, onEvent, onStdin, onSettled, rootArchive, rootRdma, rootBuilder, onRootTransfer, onRootStaging, admission, localExports }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
+  async schedule(jobs: readonly GuestJob[], { deadlineMs = 60_000, signal, providers, span, maxSpanResources, onEvent, onStdin, onSettled, rootArchive, rootRdma, rootBuilder, onRootTransfer, onImageFetch, onRootStaging, admission, localExports }: ScheduleOptions = {}): Promise<ScheduledJob[]> {
     if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 2_147_483_647) throw new RangeError("Invalid fleet queue deadline");
     if (admission && (jobs.length !== 1 || span)) throw new TypeError("A fleet admission turn needs one non-Span guest");
     const local = this.self && localExports && new Set(localExports);
@@ -390,7 +440,7 @@ export class EnrolledProviderPool {
       if (value.isolation !== "guest" || value.where.kind === "here" || (value.memoryMiB ?? 64) < 64) {
         throw new TypeError(`Job ${index + 1} needs fleet guest placement and at least 64 MiB of RAM`);
       }
-      if (value.root && !rootArchive) throw new TypeError(`Job ${index + 1} needs an archive source for its fleet root`);
+      if (value.root && !isImageRoot(value.root) && !rootArchive) throw new TypeError(`Job ${index + 1} needs an archive source for its fleet root`);
       if (onStdin && value.input !== undefined) throw new TypeError(`Job ${index + 1} has one-shot and streaming stdin`);
       const pinned = value.where.kind === "provider" ? value.where.id : undefined;
       const spanJob = span?.jobs.find(member => member.provider === pinned)?.job;
@@ -444,7 +494,7 @@ export class EnrolledProviderPool {
         return { provider: id, name, state: view.state, why: view.state !== "ready" ? view.why
           : work.job.where.kind === "provider" && work.job.where.id !== id ? "Job is pinned to another provider"
             : work.mountable && !work.mountable.has(id) ? "May not mount the job's exports"
-              : fit(work.job, view, view.offer, imageOnly).why ?? "Queue deadline elapsed before admission" };
+              : fit({ ...work.job, spanMember: !!span }, view, view.offer, imageOnly).why ?? "Queue deadline elapsed before admission" };
       });
       const diagnostics: FleetDiagnostic[] = [...reason];
       if (probeFailure || !reason.length) diagnostics.push({ name: "fabric", state: "unreachable", why: probeFailure ?? "No eligible providers discovered" });
@@ -488,14 +538,17 @@ export class EnrolledProviderPool {
         if (remaining() <= 0) return park();
         if (Result.isFailure(granted)) {
           const error = granted.failure.cause;
-          const description = requested.length === 1 ? `a grant for ${named.export}` : "mount grants";
+          // The request goes to the export's publisher, not to the provider this attempt is for. Without one, the
+          // error names the providers that did not say what they publish.
+          const exporter = field(error, "exporter");
+          const description = (requested.length === 1 ? `a grant for ${named.export}` : "mount grants") + (exporter ? ` from ${exporter}` : "");
+          const unlisted = exporter ? "" : `: ${errorMessage(error)}`;
           if (requestTimedOut(error)) {
-            return retry("pre-dispatch", `Timed out requesting ${description}`);
+            return retry("pre-dispatch", `Timed out requesting ${description}${unlisted}`);
           }
           // The exporter may have received the grant request. No guest has been submitted yet.
-          const cause = error instanceof PinnedRequestDispatched ? error.cause : error;
-          if (cause instanceof Error && "code" in cause && cause.code === "ECONNRESET") {
-            return retry("pre-dispatch", `Connection reset while requesting ${description} (ECONNRESET)`);
+          if (connectionReset(error)) {
+            return retry("pre-dispatch", `Connection reset while requesting ${description} (ECONNRESET)${unlisted}`);
           }
           return finish({ status: "refused", reason: { kind: "mount-denied", export: named.export, why: errorMessage(error) } });
         }
@@ -503,13 +556,14 @@ export class EnrolledProviderPool {
         grants = granted.success.value;
       }
       const root = work.job.root;
-      if (root && rootArchive) {
+      if (root) {
         const offer = view.offer.roots?.rdma;
         try { onRootStaging?.(provider.name); }
         catch { /* Observers do not control admission. */ }
         const staged = yield* Effect.result(beforeDeadline(request(async stop => {
+          if (isImageRoot(root)) return stageGuestImage(target, token, id.value, root, stop, localLinks);
           const rdma = offer && await rootRdma?.(offer, root, target, stop);
-          return stageGuestRoot(target, token, id.value, root, () => rootArchive(root), stop, rdma, localLinks);
+          return stageGuestRoot(target, token, id.value, root, () => rootArchive!(root), stop, rdma, localLinks);
         })));
         const refuseRoot = (why: string) => finish({ status: "refused",
           reason: { kind: "no-fit", providers: [{ name: provider.name, state: "ready", why }] } });
@@ -522,7 +576,11 @@ export class EnrolledProviderPool {
         if (prepared.status === "busy") return retry("root staging", prepared.reason);
         if (prepared.status !== "ready") return refuseRoot(prepared.reason);
         reservation.preparingRoot = false;
-        if (prepared.transfer) {
+        if ("fetched" in prepared && prepared.fetched) {
+          try { onImageFetch?.({ provider: provider.name, ...prepared.fetched }); }
+          catch { /* Observers do not control admission. */ }
+        }
+        if ("transfer" in prepared && prepared.transfer) {
           try { onRootTransfer?.({ provider: provider.name, ...prepared.transfer }); }
           catch { /* Observers do not control admission. */ }
         }
@@ -638,7 +696,7 @@ export class EnrolledProviderPool {
               const coolingDown = new Set([...work.retryAt].filter(([, until]) => until > now).map(([id]) => id));
               const { job, mountable } = work;
               const eligible = mountable ? offers.filter(view => mountable.has(view.capabilities.id)) : offers;
-              const place = (blocked: ReadonlySet<ProviderId>) => placeFleetJob(job, eligible, reservations, blocked, imageOnly);
+              const place = (blocked: ReadonlySet<ProviderId>) => placeFleetJob({ ...job, spanMember: !!span }, eligible, reservations, blocked, imageOnly);
               const turn = admission && (() => {
                 const targets = new Map(eligible.flatMap(view => {
                   const id = view.capabilities.id;

@@ -10,43 +10,6 @@ private addresses. The aliases preserve which hosts communicated. Timings,
 byte counts and content digests retain their measured values. Commit IDs in
 the raw records identify the original builds before the history rewrite.
 
-## Interpret the developer workload
-
-The [developer workload](../../scripts/developer-mix/README.md) runs three independent
-native guests. Check placement and capacity before comparing one host with two.
-
-| Guest | vCPUs | Guest RAM | Work |
-| --- | ---: | ---: | --- |
-| Rspack | 9 | 32 GiB | Build the compiler and run its basic example. |
-| T3 Code | 8 | 24 GiB | Clone the pinned repository, restore dependencies, and run `pnpm test`. |
-| Chromium | 3 | 4 GiB | Render documentation, take screenshots, and check the printed text. |
-
-With `--peer`, only T3 Code moves to the second provider. Warm the same image on
-both providers. In `result.json`, check the provider names for placement.
-Distinct boot IDs confirm that each job ran in a separate VM.
-
-1. Check `ok` and each entry in `runs`. A guest can publish diagnostics after its workload fails.
-   Read `outputs/t3code/log` for the upstream test summary. A failed dependency can prevent
-   later packages from starting. Keep separate package runs out of the root result.
-2. Check `testOverlapMs`. This is the common time after T3 starts its tests and before
-   the first job finishes. The broader `overlapMs` includes checkout and dependency restoration.
-   Both use file timestamps on the output owner. Neither proves that all three guests used
-   CPU at the same instant.
-3. Use `pageP95Ms` for document processing. For input response, run
-   [the solo interaction check](../../scripts/developer-mix/README.md#solo-chromium-interactions).
-   It records whether a trusted input produced the expected page state over three frames.
-   A missed input has no confirmed duration. Keep it in the failure count.
-
-If a web test fails in a guest with only loopback access, check for requests to
-external services. The pinned T3 Code browser suite can request a speech rules file
-from a CDN and a public favicon from Google. To isolate the effect of network access,
-run the same checkout and image in fresh Docker containers with `--network none`
-and `--network bridge`. Keep the test user, loopback aliases, npm settings and
-resource limits identical. Fabric's native guests have only loopback access.
-Check the final HTTP status after redirects. The favicon test checks the image
-element before the request necessarily finishes. It can pass even if the server
-later returns HTTP 404.
-
 ## Fleet on two GB10 machines
 
 On December 13, 2026, we ran Fabric at `0a8bc725` on an Acer Veriton GN100
@@ -86,24 +49,6 @@ A separate native Span comparison stopped during warm-up. The Acer had
 26.82 GiB available, below the 28 GiB stop threshold. The distributed
 warm-up verified all 80 outputs, with 79 workers on the GX10 and one on
 the Acer. No measured round finished, so this run has no Span ratio.
-
-## Paired Groups workload on two GB10 hosts
-
-Moving the project build and Node tests to the GN100 made little difference
-to the elapsed time for eight guest jobs. The GX10 still ran the three
-successive pigz compression passes. Its pigz guest finished last in all ten
-measured runs, even when compression overlapped the build.
-
-| Placement | Median | Range over five pairs |
-| --- | ---: | ---: |
-| All eight guests on GX10 | 27.16 s | 27.10–27.62 s |
-| Six on GX10, two on GN100 | 27.34 s | 26.37–27.71 s |
-
-The [December 13 Groups record](results/groups-paired-gb10-2026-12-13.json)
-includes CLI startup through output verification. After one warm-up pair,
-the benchmark alternated which configuration ran first. The GN100’s one-minute
-load ranged from 19.71 to 45.91 at the start of measured runs. The two-host
-configuration took less time in one of five pairs.
 
 ## Automatic Span placement on one to three machines
 

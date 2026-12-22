@@ -145,10 +145,10 @@ const result = await run("sha256sum", [], { input: await readFile(process.argv[3
 console.log(result.exitCode, result.stdout.trim());
 ```
 
-The entry is the manifest of any server that serves the build's `node/` directory. `fabric open --no-browser` is one, and it printed `http://127.0.0.1:33023/?guest#session=TUzc…U0bw`. It listens on a new port each time, so replace `33023` with the port yours printed:
+The entry is the manifest of the build's `node/` directory, as a path or as a URL of any server that serves it. In a checkout, `npm run serve:federation` serves it at `http://127.0.0.1:4173`:
 
 ```sh
-node host.mjs http://127.0.0.1:33023/node/mf-manifest.json ~/src/t3code/pnpm-lock.yaml
+node host.mjs http://127.0.0.1:4173/node/mf-manifest.json ~/src/t3code/pnpm-lock.yaml
 ```
 
 ```text

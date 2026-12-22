@@ -266,14 +266,14 @@ fabric-job --memory-mib 8192 --layers /layers --base sha256:IMAGE --project /pat
 
 - The setup sees only the script and the named files, in `/fabric/setup`, and has the guest's network. It gets a clean environment, no input, and none of the files the calling job had open. The caller's memory and process limits apply to it.
 - Jobs cannot see the store. The launcher computes the key from the copies it hands to the setup, so a changed script or lockfile can only make a layer under its own key.
-- Files in `/tmp`, `/var/tmp`, `/run` and `/fabric` are not kept, nor are `/etc/hosts`, `/etc/resolv.conf` and `/etc/machine-id`. A setup leaves variables for later jobs in `/etc/environment`, one `NAME=value` per line.
-- Jobs that need the same missing layer wait for the one that makes it, on every guest that shares the store. If that setup fails, they fail with its log. The next job tries again. A cancelled or killed setup keeps nothing, and a waiting job takes over.
+- Files in `/tmp`, `/var/tmp`, `/run` and `/fabric` are not kept, nor are `/etc/hosts`, `/etc/resolv.conf` and `/etc/machine-id`. A setup leaves variables for later jobs in `/etc/environment`, one `NAME=value` per line. A variable that the caller sets stays, except `PATH`. `HOME` is always the user's.
+- Jobs that need the same missing layer wait for the one that makes it, on every guest that shares the store. If that setup fails, runs out of memory or finds the store full, they fail with it and show its log. On another guest a full store cannot pass that on, and the setup runs once more there. The next job tries again. A cancelled or killed setup keeps nothing, and a waiting job takes over.
 - `--layers` is a directory that outlives the guest. In a live Span it is in the machine store, which the provider mounts at `/fabric/machine`. A Fabric export works too. `keys/KEY` leads to `blobs/DIGEST`, a tar with the image's owners, hard links, deleted files and replaced directories. `logs/KEY` is the output of the last setup. Two providers of one machine share the store but no locks. Then a setup can run twice, and both results are whole. A guest checks the digest while it unpacks the tar on its work disk, once.
 - A store keeps up to 64 GiB and drops the layers unused for longest. A guest drops its unused copies when less than a quarter of its work disk is free.
 
 A setup must not depend on anything it does not name. The network is the exception: a download without a fixed version is whatever it was when the layer was made.
 
-`test/layer-proof.sh` checks this in one native guest. `test/layer-span-proof.sh` checks it on two members that share only an export.
+`test/layer-proof.sh` checks this in one native guest, and `test/layer-attack.sh` checks setups that break things or run out of room. `test/layer-span-proof.sh` checks it on two members that share only an export.
 
 ### A job's network
 

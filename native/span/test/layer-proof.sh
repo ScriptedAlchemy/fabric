@@ -31,8 +31,9 @@ printf 'PATH=/opt/tools:/usr/local/bin:/usr/bin:/bin\nCACHE="/opt/many"\n' > /et
 S
 chmod 755 /project/ci/setup.sh
 inspect='tool; tool-symlink; id -un; stat -c "%U %a %h" /home/builder/cache /usr/local/bin/tool; [ /usr/local/bin/tool -ef /usr/local/bin/tool-link ] && echo linked; ls /etc/debian_version 2>/dev/null || echo deleted; ls -A /usr/share/base-files; ls /opt/many | wc -l; echo $PATH $CACHE; ls -A /fabric 2>/dev/null || echo clean; echo x > /opt/many/1 2>/dev/null || echo refused'
-want='tool base|tool base|builder|builder 644 1|root 4755 2|linked|deleted|new|2000|/opt/tools:/usr/local/bin:/usr/bin:/bin /opt/many|clean|refused|'
+want='tool base|tool base|builder|builder 644 1|root 4755 2|linked|deleted|new|2000|/opt/tools:'"$PATH"' /opt/many|clean|refused|'
 
+echo 'PATH=/usr/local/bin:/usr/bin:/bin' > /etc/environment
 exec 7< /project/secret
 SECRET=canary layered --user builder -- bash -c "$inspect" > /tmp/first 2> /tmp/first.log || bad "the first job" "$(cat /tmp/first.log)"
 exec 7<&-

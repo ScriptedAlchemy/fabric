@@ -16,10 +16,11 @@ WORKDIR /repository
 COPY --from=repository package-lock.json ./
 COPY --from=repository scripts/go-download.mjs scripts/fleet-ci/npm-cache.mjs scripts/
 COPY --from=repository native/bazel/go.mod native/bazel/go.sum native/bazel/
+COPY --from=repository native/vm-image/agent/go.mod native/vm-image/agent/go.sum native/vm-image/agent/
 COPY --from=repository native/vz/network/go.mod native/vz/network/go.sum native/vz/network/
 COPY --from=repository scripts/fleet-ci/coordinator/go.mod scripts/fleet-ci/coordinator/go.sum scripts/fleet-ci/coordinator/
 # Only the module archives. Without its .ziphash file, Go hashes an archive again and checks it against go.sum in the job.
-RUN GOMODCACHE=/tmp/modules GOTOOLCHAIN=local node scripts/go-download.mjs native/bazel native/vz/network scripts/fleet-ci/coordinator \
+RUN GOMODCACHE=/tmp/modules GOTOOLCHAIN=local node scripts/go-download.mjs native/bazel native/vm-image/agent native/vz/network scripts/fleet-ci/coordinator \
     && mkdir -p /downloads/go/cache /downloads/playwright && mv /tmp/modules/cache/download /downloads/go/cache/ \
     && find /downloads/go -name '*.ziphash' -delete
 RUN npm_config_cache=/downloads/npm node scripts/npm-cache.mjs package-lock.json
@@ -33,8 +34,9 @@ RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then \
       && { [ "$actual" = "$CHROMIUM_FILES_SHA256" ] || { echo "Chromium's files have digest $actual, not $CHROMIUM_FILES_SHA256." >&2; exit 1; }; }; \
     fi
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+# buildah, crun and netavark build the guest images in a job, which has no Docker. The preview job uses gh and jq.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      bash build-essential ca-certificates curl git gzip iproute2 libicu78 libkrb5-3 libssl3t64 libunwind8 \
+      bash buildah build-essential ca-certificates crun curl gh git gzip iproute2 jq libicu78 libkrb5-3 libssl3t64 libunwind8 netavark \
       libibverbs-dev librdmacm-dev openssl pkg-config procps python3 tar unzip util-linux xz-utils zlib1g zstd \
     && if [ "$(dpkg --print-architecture)" = amd64 ]; then \
       DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -66,4 +68,4 @@ WORKDIR /home/runner
 USER 1001:1001
 RUN for target in aarch64 x86_64; do \
       printf 'int main(void) { return 0; }\n' | "$target-linux-gnu-gcc" -static -x c - -o /tmp/link-check && rm /tmp/link-check || exit 1; \
-    done && test -r /opt/fabric-ci/hook.mjs && test -r /opt/fabric-ci/policy && node -v && npm -v && go version && zstd --version && bin/Runner.Listener --version && rm -rf _diag
+    done && test -r /opt/fabric-ci/hook.mjs && test -r /opt/fabric-ci/policy && node -v && npm -v && go version && buildah --version && crun --version && gh --version && jq --version && zstd --version && bin/Runner.Listener --version && rm -rf _diag

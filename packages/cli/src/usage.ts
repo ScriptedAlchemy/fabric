@@ -25,7 +25,7 @@ On Linux the unit is ~/.config/systemd/user/fabric.service, started with systemc
 fabric update --preview points an existing service at the updated installation. fabric service restart starts it beside the running build. The new build takes new work at once, and the old one exits when its jobs end or after 60 minutes.
 A join drops --invite-file after membership is saved and reuses that FABRIC_HOME. When linger is off, install tells you to run loginctl enable-linger so the service survives logout.`;
 
-export const shareUsage = "fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--snapshot] [--ttl DURATION]";
+export const shareUsage = "fabric share DIR [--as NAME] [--allow PROVIDER_ID] [--allow-all-members] [--mode ro|rw] [--snapshot] [--ttl DURATION] [--keep-running]";
 
 export const shellUsage = "  fabric shell [--cwd /workspace/NAME] [--cpus N] [--report-fd FD]";
 export const workspaceBenchUsage = "fabric bench workspace (--workspace NAME ... | --local-providers N) [--rounds N] [--out DIR] [--json]";
@@ -87,4 +87,5 @@ fabric dev --setup prints the workspace path without booting. --prepare runs the
 --from-task takes settings from pinned task metadata without running task code. Reopen the saved environment by name.
 Live checks verify each --expect before and after execution. --frozen checks a private copy and publishes only declared outputs with input and output digests after success.`;
 
-export const membershipNotes = `fabric up, fabric join and fabric service install accept --allow-guest-network to approve direct guest networking requested with --network direct. Guests are isolated by default; a provider without this opt-in refuses a direct job before reserving a guest, allocating a work disk or booting.`;
+export const membershipNotes = `fabric up, fabric join and fabric service install accept --allow-guest-network to approve direct guest networking requested with --network direct. Guests are isolated by default; a provider without this opt-in refuses a direct job before reserving a guest, allocating a work disk or booting.
+fabric up, fabric join and fabric share stop when the process that started them ends. Pass --keep-running to one that should outlive it, as with nohup.`;

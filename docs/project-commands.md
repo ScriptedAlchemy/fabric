@@ -33,8 +33,6 @@ After [enrollment](setup.md), run `fabric status` for names, backends, CPU slots
 | `fabric run --on beta sh check.sh` | One ready provider named beta. You can also give its full ID. |
 | `fabric run --preset fleet sh check.sh` | A provider with compatible capacity, possibly this one. |
 | `fabric run --distributed sh check.sh` | A [Span](span.md) across ready providers. Requires at least two. Eligible child processes can run on other members. |
-| `fabric run --span -- pnpm test` | [Split independent Vitest files and cases](#split-vitest-tests-across-providers) across Span members. |
-| `fabric run --auto sh check.sh` | Decide from this project's recent job history and current offers. |
 | `fabric run --requires arm,host=linux sh check.sh` | A ready provider that matches every [requirement term](placement.md#requirement-terms). |
 
 `fabric on arm -- COMMAND` takes the same terms without mounting the project. If no ready provider matches, the command stops before sharing anything. [Choose a machine](placement.md) lists the terms and what to check when nothing matches.
@@ -42,8 +40,6 @@ After [enrollment](setup.md), run `fabric status` for names, backends, CPU slots
 With `--distributed`, Fabric selects at least two ready providers that can admit the guest. It skips providers without a slot, enough CPUs, the requested guest budget or space to stage a missing root. A sized image or root also needs the requested live memory on each provider. Combine `--distributed --requires host=linux` to use only Linux hosts. Explicit provider lists keep every named member.
 
 The command starts once. A single process sees its own guest's CPUs. To give the scheduler parallel work, run independent commands concurrently in the script. Use `--cpus` and `--memory-mib` to set each guest's size. [Sizing and backend limits](reference.md#four-presets) apply. Use `fabric span --provider NAME` with explicit exports to limit the set of members.
-
-With `--auto`, Fabric first needs a successful local result. If the most recent matching run has an unknown or lost outcome, the next automatic run stays local. Check the earlier run for side effects before submitting another command. On a later invocation it checks available slots, CPU, guest RAM budget, memory headroom and backends. It can try distribution across the compatible providers and share the project with them. An incompatible or busy member can sit out. It compares the median elapsed time including startup for local runs and each available provider count, using up to five recent successful runs per choice. Only Span receipts with verified provider counts and successful remote processes contribute timings. Ties favor local execution, then fewer providers. After three more comparable completions, Fabric can try a smaller unmeasured group on a later invocation. When only a subset is needed, it favors idle CPU capacity. Explicit `--span` Vitest runs learn their own timings separately. The key covers the project path, command, arguments, requested resources, guest options, image reference and network choice. It does not fingerprint your source tree or the contents behind a mutable tag. After a failed distributed attempt or one without remote work it stays local until you explicitly try distribution again. No command is repeated for calibration. Use `fabric explain JOB` to see the decision.
 
 Use `fabric run --project . --no-profile -- COMMAND` to mount the directory without reading `fabric.ts` or inferring a toolchain image. Choose the runtime explicitly if the stock guest lacks your tools. [Remote tasks](remote-tasks.md) use this mode when granted project files.
 
@@ -62,28 +58,6 @@ The copy holds what Git shows: tracked files and untracked files no ignore rule 
 Writes stay in the guest and disappear when it exits. Name each file you want back with `--output`. After the command exits 0, Fabric prints `fabric: published N outputs to DIR`, where `DIR` is `artifacts/JOB` in your Fabric home, as for a [frozen check](environments.md#check-a-frozen-copy-and-keep-its-outputs). An output missing after a zero exit fails the job, and the copy leaves out a declared output so that an old file cannot pass as a new one. `--live` mounts the directory itself read-write, as local runs, Spans, `fabric prepare` and [tasks granted project files](remote-tasks.md) always do.
 
 Copying is the default because it pays for itself on file-heavy work. From a Mac Studio to a GX10, the 1,591 tests of T3 Code's shared package took a median 117 s end to end over the live mount and 41 s on the copy, in [three alternating runs each](../demos/cluster/results/project-copy-t3-shared-2026-12-19.json). Vitest itself took 91 s and 10 s. Copying 42,055 files, 486 MB, took 15 to 34 s on the Mac, which shared a thread with hashing the 7 GB root archive. The copy alone took 3.9 s, and the guest fetched and unpacked it in about 3 s. Both machines carried other work, the GX10 at load 17 to 72 and the Mac at 18 to 53. The numbers do not show a quiet machine, a smaller project or one with large ignored outputs.
-
-### Split Vitest tests across providers
-
-Use `--span` only if both test files and individual cases can run independently. Fabric relies on you to check this. Each member can load the same module and repeat its setup and teardown. If tests depend on order, reset a shared database, or write the same files, use `fabric run --distributed pnpm test` to start the suite once. Span distributes test processes across guests. It cannot split a computation across GPUs.
-
-Prepare pnpm and the project's Linux dependencies before the run. The package must use Vitest 5 with the exact `test` script `vitest run` and no `pretest` or `posttest` hooks. Use `pnpm test` or `corepack pnpm test` without arguments. Omit `--stdin` and `--mount`. Fabric reserves `FABRIC_*`, `VITEST*`, `NODE_OPTIONS`, `CI`, and `TMPDIR` and rejects `--env` overrides for them.
-
-By default, `--span` shares the current directory read-only with all eligible members before test discovery. Use `--project DIR` to choose another directory. Each shard copies the working directory to its own guest disk. Its writes disappear at exit. Leave enough space for two copies per member if a file splits by case.
-
-```sh
-fabric run --span --project . -- pnpm test
-```
-
-To run without sharing the live directory, prepare a [root filesystem archive](operators/images-and-roots.md) with Node, pnpm, the project, and its dependencies. Set `--cwd` to the package directory inside the guest.
-
-```sh
-fabric run --span --no-project --root project.tar --cwd /app -- pnpm test
-```
-
-Fabric first assigns whole files to members. On later runs, Fabric uses timings from the latest successful matching job to decide whether to split the slowest file by case. It keeps files whole if the file list changes or the recorded case names or line numbers are ambiguous.
-
-If discovery fails or fewer than two files qualify, Fabric stops before running tests. Vitest runs in CI mode with snapshot updates and pnpm’s automatic dependency installation disabled. A failed shard or a missing, duplicate, or mismatched result fails the job. After launch, Fabric never retries the tests.
 
 ## Choose providers for a repository
 
@@ -128,7 +102,6 @@ Pass `--placement project` to select providers from the file. Choose one of thes
 | Value | Where the command runs |
 | --- | --- |
 | `"fleet"` | One available provider |
-| `"auto"` | One available provider, a Span or this machine, chosen at each run as described below |
 | `{ on: "beta" }` | One named provider |
 | `{ span: ["alpha", "beta"] }` | A Span with at least two distinct providers |
 | `{ requires: ["arm", "host=linux"] }` | One provider that [matches these terms](placement.md#keep-the-requirement-with-the-project) |
@@ -138,8 +111,6 @@ fabric run --dry-run --placement project npm test
 fabric prepare --dry-run --placement project npm
 fabric dev app --placement project
 ```
-
-With `"auto"`, `fabric run --placement project` sends the command to one ready provider that can admit it. When this project's job history shows that distribution pays off, as with [`--auto`](#choose-where-to-run), it runs a Span across the eligible providers instead. `fabric prepare` always uses one provider. Both commands run on this machine when no provider can admit the guest, when no local provider is running, or when the last matching job ended `unknown` or `lost`. A local run of an image for another platform is refused. `--mount`, `--deadline` and `--network direct` are refused with `"auto"`. `fabric dev` and `fabric env create` save `"auto"` as one fleet provider. `--cpus` and `--memory-mib` still replace the file's size.
 
 Check the proposed providers and mounts before giving access. To install Linux dependencies into the project, review install scripts and remove `--dry-run` from the preparation command. If downloads are required, add `--network direct` before the tool name. For repeated work in a private copy, install dependencies from its [environment shell](environments.md#work-on-a-pr).
 
@@ -175,7 +146,7 @@ Guests default to `--network isolated` and see only loopback. Use `--network dir
 
 Native guests store their resolver settings in a private overlay. Docker images and prepared roots stay unchanged.
 
-You cannot use `--network direct` with `--auto`. `--on NAME` requires that provider to opt in. `--preset fleet` considers only opted-in providers. Automatic `--distributed` selection skips providers without approval. Explicit lists and `fabric span` require approval from every selected member. Operators opt in with `fabric up --allow-guest-network`, `fabric join --allow-guest-network` or `fabric service install ... --allow-guest-network`. `fabric status` prints `direct network approved`, and JSON includes `directNetworking: true`. A provider refuses a direct job before reserving CPU or memory, allocating a work disk or booting. Guests receive only the requested network. Receipts include `network` when requested, and history records the choice.
+`--on NAME` requires that provider to opt in. `--preset fleet` considers only opted-in providers. Automatic `--distributed` selection skips providers without approval. Explicit lists and `fabric span` require approval from every selected member. Operators opt in with `fabric up --allow-guest-network`, `fabric join --allow-guest-network` or `fabric service install ... --allow-guest-network`. `fabric status` prints `direct network approved`, and JSON includes `directNetworking: true`. A provider refuses a direct job before reserving CPU or memory, allocating a work disk or booting. Guests receive only the requested network. Receipts include `network` when requested, and history records the choice.
 
 For a stock local project command, omitting placement with direct networking selects portable Wasm and keeps the project mount. Use `--local` or `--preset local` for a local native guest. Stock commands fall back to Wasm when native is unavailable. Pass `--image` or `--root` for another runtime. A command that infers a Node or Python image keeps that image, so `fabric run --network direct npm install` runs the Node image in the local native VM. To use your own tools in the stock guest with direct networking, pass `--preset portable --project . --network direct`.
 
@@ -187,9 +158,9 @@ fabric logs "$id" --follow
 fabric wait "$id"
 ```
 
-The ID confirms that the submitter recorded the job. Keep the submitting machine online. Closing this terminal after receiving the ID leaves the job running. Interrupting `wait` only stops waiting. `fabric wait ID --json` prints the final record. A confirmed exit normally returns the program's code. Missing exit confirmation or failed cleanup after a zero exit returns 125. The job record retains a confirmed guest exit even if cleanup failed. Check the record to distinguish a guest exit of 125 from an unknown outcome. Use `fabric cancel ID` to request cancellation. Inspect uncertain effects before resubmitting.
+The ID confirms that the submitter recorded the job. If other processes keep the job history busy, the job starts anyway and `submit` prints the ID to stderr at once, then to stdout when the job is recorded. If the job ends without a record, `submit` prints its ID and outcome and exits 0. `fabric wait` does not know such a job. Keep the submitting machine online. Closing this terminal after receiving the ID leaves the job running. Interrupting `wait` only stops waiting. `fabric wait ID --json` prints the final record. A confirmed exit normally returns the program's code. Missing exit confirmation or failed cleanup after a zero exit returns 125. The job record retains a confirmed guest exit even if cleanup failed. Check the record to distinguish a guest exit of 125 from an unknown outcome. Use `fabric cancel ID` to request cancellation. Inspect uncertain effects before resubmitting.
 
-A project run prints its job ID on the report stream, normally stderr, and ends with an exit line that gives the guest's exit status, provider, backend and time. Use `fabric inspect JOB` for the full record. Pass `--report-fd` to capture the JSON receipt as it is written.
+A project run prints its job ID on the report stream, normally stderr, and ends with an exit line that gives the guest's exit status, provider, backend and time. A job whose history record could not be written keeps its own exit code, and a warning on stderr says that the record is incomplete or missing. The command waits up to a minute for a busy history, and Ctrl-C ends that wait. Use `fabric inspect JOB` for the full record. Pass `--report-fd` to capture the JSON receipt as it is written.
 
 Use `fabric logs last` and `fabric explain last` for the most recent job in this Fabric home. Use the full ID or any unique prefix from `fabric ps` in another terminal with the same Fabric home.
 
@@ -224,11 +195,38 @@ fabric clean --budget-mib 4096 --older-than-days 3
 
 Storage counts allocated blocks in this Fabric home once per inode. If Fabric cannot read part of the inventory, it marks totals incomplete and lists the affected paths. In JSON, check `incomplete` and `unreadablePaths`.
 
+Fabric records each home it uses in `~/.local/state/fabric/homes`, or under `XDG_STATE_HOME`. `fabric storage` lists the other homes on this machine with their size, last use and whether a provider answers there, so one that nothing uses any more can be found. `fabric clean` does not remove homes: one can hold environments and an enrollment. A home from an older build is recorded the next time Fabric uses it.
+
 Cleanup checks file identities, build locks and leases before removal. It can release verified leases left by dead processes. It first reclaims abandoned builds and quarantined files whose ownership it can still verify, then considers idle root images and image archives, oldest first. A zero budget selects all eligible images. The default budget is 16 GiB, with a seven-day lifetime from build time. Set `FABRIC_CACHE_MIB` and `FABRIC_CACHE_DAYS` to change these defaults. Tracked image and root runs apply this policy after completion, including on failure or cancellation. Active or shared files can keep usage above budget. Fabric preserves files with missing ownership records, changed identities or unrecognized hard links. Cleanup leaves provider storage, environments, snapshots, projects and Docker's own data alone. Remove stopped environments and snapshots explicitly.
+
+`fabric clean` also removes what killed commands left in `FABRIC_HOME/staging`, such as project copies and job inputs. Each directory there names the process that made it and goes once that process has ended. Builds from before December 2026 did not record a process, so their directories go after seven days without use. A directory stays while a provider still exports it, or while it holds the home of a provider that still answers. A running provider from before this check cannot say what it exports, so staging stays until that provider is updated. The preview lists each directory with its size, the reason it can go and when it was last used. `--budget-mib` and `--older-than-days` apply to cached images only.
+
+`fabric clean` also removes `FABRIC_HOME/builds`, the copies of Fabric that a service ran from, once no service runs or starts in that home and no replaced build is still ending there. The preview counts only the space that this frees, because the copies share files with the installation. Directories that an interrupted setup, enrollment or speed benchmark left at the top of the home go after seven days.
+
+Providers keep Git objects for jobs in `~/.cache/unkernel-fabric/machine`, or in `FABRIC_MACHINE_DIR`. All Fabric homes of one user share it. `fabric clean` removes a repository there after seven days without a checkout, and the checkouts of providers that have ended. It skips a repository that a provider is reading. The same directory holds named caches. `fabric clean` removes a cache that no job opened for seven days, unless a job is reading it. A cache that would grow past 16 GiB starts again from empty.
+
+Small records that only save reading an archive or a registry again, in `root-digests` and `image-documents`, go seven days after they were written.
 
 If a distributed command's submitting process dies, `fabric clean --dry-run` also lists its recorded temporary directories. Run `fabric clean` with the local provider available. Fabric verifies the original directory and checks that its publication has ended before deleting it. If it cannot confirm withdrawal, restore the provider and retry. For an interrupted named environment, use `fabric env stop NAME`.
 
 A new independent distributed command also starts one bounded sweep for `span-run-*` scratch directories in `FABRIC_HOME/staging/span` and in [`FABRIC_HOME/span-scratch`](span.md#put-shared-files-on-a-data-volume). It removes only directories whose private owner record is intact, whose recorded PID is dead, whose identity and path have not changed, and whose owner record is at least `FABRIC_SCRATCH_DAYS` old. The default is seven days. Set `FABRIC_SCRATCH_DAYS=0` to expire verified dead owners immediately with no age grace. Invalid values prevent the command from starting. The sweep never touches named environment scratch, inventory or dry-run output. It keeps a directory when the provider does not confirm withdrawal within the shared sweep deadline. Explicit `fabric clean` keeps its existing behavior and waits for withdrawal without the automatic sweep deadline.
+
+## Remove Fabric from a machine
+
+```sh
+fabric uninstall --dry-run
+fabric uninstall
+```
+
+`fabric uninstall` lists what Fabric has on this machine for your user and asks before it removes anything: the installed service, every [recorded home](#review-disk-use) with its enrollment, environments and caches, the caches that homes share, the service log and an installation made by `install.sh`. Without a terminal it needs `--yes`. A line that says `WORK IS LOST` names environments, snapshots or published outputs that go with a home.
+
+- It refuses, and removes nothing, while any Fabric process runs outside the installed service. Stop those first. A provider in a systemd unit of your own has to be stopped and disabled there, and the unit file is yours to remove.
+- In a home it removes only the names that Fabric writes. Other files stay, and so does the directory that holds them. It does not follow a link such as `span-scratch` and prints where the link led.
+- A directory without a readable Fabric identity is not touched.
+- Homes that Fabric last used before it kept records are not found. Run `FABRIC_HOME=DIR fabric uninstall` for one of those.
+- If the service or a unit set `FABRIC_MACHINE_DIR`, `XDG_CACHE_HOME` or `XDG_STATE_HOME`, set the same value here.
+- The fabric's seed keeps listing the machine until you run the `fabric revoke` command that the list prints.
+- Docker's images, a global npm installation and `.fabric-cache` directories in projects stay.
 
 ## Keep existing scripts
 

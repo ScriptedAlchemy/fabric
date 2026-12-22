@@ -231,7 +231,7 @@ export class EnvironmentRefused extends Error {}
 export class EnvironmentUnavailable extends Error {}
 export class EnvironmentOutcomeUnknown extends Error {}
 
-function finishCommand(bytes: Buffer, job?: JobContext) {
+function finishCommand(bytes: Buffer, job?: Omit<JobContext, "job">) {
   const decoded = decodeJsonText(bytes.toString());
   const value = decoded.ok && decoded.value;
   if (!value || typeof value !== "object" || !("code" in value) ||
@@ -435,8 +435,9 @@ export async function serveEnvironment(path: string, identity: string, signal: A
   };
   const endCommand = () => {
     activeCommands -= 1;
-    if (activeCommands === 0) armIdleTimer();
-    if (activeCommands === 0 && retiring) beginStop();
+    if (activeCommands) return;
+    if (retiring) beginStop();
+    else armIdleTimer();
   };
   const server = createServer(async (req, res) => {
     try {
@@ -543,7 +544,7 @@ export async function serveEnvironment(path: string, identity: string, signal: A
 }
 
 export async function requestEnvironment(path: string, identity: string, action: "ready" | "stop" | "exec" | "shell", signal: AbortSignal,
-  argv: readonly string[] = [], input?: NodeJS.ReadableStream, stdout: Writable = process.stdout, stderr: Writable = process.stderr, job?: JobContext) {
+  argv: readonly string[] = [], input?: NodeJS.ReadableStream, stdout: Writable = process.stdout, stderr: Writable = process.stderr, job?: Omit<JobContext, "job">) {
   const isDetach = () => action === "shell" && signal.reason === shellDetached;
   const detached = () => { job?.update({ state: "detached" }); return 0; };
   if (isDetach()) return detached();
@@ -556,6 +557,11 @@ export async function requestEnvironment(path: string, identity: string, action:
   const response = new Promise<IncomingMessage>((resolve, reject) => {
     req.once("response", resolve);
     req.on("error", reject);
+    // Without a listener, Node drops the connection of an answer 101 and nothing below would ever end.
+    req.once("upgrade", (_response, socket) => {
+      socket.destroy();
+      reject(new Error("The environment switched protocols"));
+    });
   });
   let sent = false, refused = false;
   req.once("socket", socket => socket.once("connect", () => { sent = true; }));

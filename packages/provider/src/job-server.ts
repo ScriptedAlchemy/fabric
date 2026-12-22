@@ -8,7 +8,7 @@ import type { JobScope } from "@fabric/contract/membership";
 import { tlsPeerId } from "@fabric/contract/membership-tls";
 import { MembershipError } from "./membership-store.ts";
 import { membershipResponse } from "./membership-service.ts";
-import { captureOutput, guestArchitecture, guestPlatform, guestRootBuilder, guestRootHeader, parseGuestRootJson, parseJobId,
+import { captureOutput, guestArchitecture, guestPlatform, guestRootBuilder, guestRootHeader, isImageRoot, parseJobRootJson, parseJobId,
   parseProviderId, parseReceipt, parseRootRdmaRequest, rootRdmaHeader } from "@fabric/contract";
 import type { GuestJob, Job, JobTransfer, Mount, MountGrant } from "@fabric/contract";
 import { nativeVmMinimumMiB, wasmCpuStateLimit, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
@@ -20,9 +20,13 @@ import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as Cont
 import { RootArchiveError } from "@fabric/guest/root-image";
 import { directNetworkMountConflict, directNetworkResolverPath } from "@fabric/guest/native-job";
 import type { GuestRootImage, GuestRoots } from "./guest-roots.ts";
+import { imageFilePath } from "./image-layer-store.ts";
+import { ImageFetchError } from "./image-registry.ts";
 import { releaseWorkDisk, WorkDiskRefused, WorkDiskUnsupported } from "@fabric/guest/work-disk";
 import type { GuestMemory } from "@fabric/guest/native-job";
 import type { WorkDisk } from "@fabric/guest/work-disk";
+import { pausableClock } from "@fabric/guest/pausable-clock";
+import type { PausableClock } from "@fabric/guest/pausable-clock";
 import { hostMemoryLimitMiB } from "./memory-budget.ts";
 import { defaultMemoryFloorMiB, readHostAvailableMemoryMiB } from "./host-memory.ts";
 import { field } from "@fabric/contract/wire";
@@ -141,6 +145,8 @@ export interface Slot {
   use?: { since: number; at: number; peaks: { at: number; mib: number }[] };
   /** When the provider ended this guest because the host ran short. */
   endedAt?: number;
+  /** The job's deadline runs on it. */
+  clock: PausableClock;
   controller: AbortController;
   member: ProviderId;
   scope: JobScope;
@@ -462,15 +468,17 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   /**
    * Unreserved cores, or the cores measured idle when guests leave more of their reservation unused.
    * Reservations never pass `cpuOvercommit` times the cores, and a new guest counts in full until its
-   * load has reached the measurement. Host pressure still stops admission.
+   * load has reached the measurement. A Span member may take all that is left of `cpuOvercommit`, because it stays for
+   * hours whatever runs beside it, and its replacement has to start before it ends. Host pressure still stops admission.
    */
-  function freeCores() {
+  function freeCores(spanMember = false) {
     if (busy()) return 0;
     let reserved = heldElsewhere().cpus, starting = 0;
     for (const { cpus, admittedAt } of active.values()) {
       reserved += cpus;
       if (performance.now() - admittedAt < cpuSettleMs) starting += cpus;
     }
+    if (spanMember) return Math.max(0, cpuOvercommit * usableCores - reserved);
     const idle = Math.min(idleCores?.() ?? 0, usableCores) - starting;
     return Math.max(0, usableCores - reserved, Math.min(cpuOvercommit * usableCores - reserved, idle));
   }
@@ -553,22 +561,22 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
 
   function memoryOffer() {
     const remaining = remainingBudget();
-    const freeMemoryMiB = Math.min(remaining, liveMemory().headroomMiB);
-    // Even older clients check declared RAM against this field for every guest and pending reservation.
-    return { freeMemoryMiB, freeGuestBudgetMiB: protectedMemoryMiB ? freeMemoryMiB : remaining };
+    const { availableMiB, headroomMiB } = liveMemory();
+    const freeMemoryMiB = Math.min(remaining, headroomMiB);
+    return { freeMemoryMiB, freeGuestBudgetMiB: remaining,
+      ...(availableMiB !== undefined && Number.isSafeInteger(availableMiB) && availableMiB >= 0 && { hostAvailableMiB: availableMiB }) };
   }
   const freeMemoryMiB = () => memoryOffer().freeMemoryMiB;
-  const freeGuestBudgetMiB = () => protectedMemoryMiB ? memoryOffer().freeGuestBudgetMiB : remainingBudget();
   function admit(id: JobId, scope: JobScope, member: ProviderId,
     requestedCpus: number | undefined, memoryMiB: number, requestedTimeout: number | undefined, retry = () => {},
-    cpuLimit = maxJobCpus) {
+    cpuLimit = maxJobCpus, spanMember = false) {
     const reason = membership.admissionRefusal?.();
     if (reason || busy()) {
       retry();
       throw failure(429, "Busy", reason ?? `This provider runs ${config.concurrency} job(s) at a time`);
     }
 
-    const available = freeCores();
+    const available = freeCores(spanMember);
     const cpus = requestedCpus ?? Math.min(available, cpuLimit);
     if (cpus < 1 || cpus > available) throw failure(429, "Busy", `This provider has ${available} free cores`);
     const memory = remainingBudget();
@@ -594,14 +602,15 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     const controller = new AbortController();
     const timeoutMs = Math.min(config.maxSeconds * 1000, requestedTimeout ?? Infinity);
     let deadlinePassed = false;
-    const timer = setTimeout(() => {
+    const clock = pausableClock();
+    const clearDeadline = clock.timeout(() => {
       deadlinePassed = true;
       controller.abort(new DOMException(`Job exceeded ${timeoutMs / 1000} s`, "TimeoutError"));
     }, timeoutMs);
     // No await separates the resource checks from this reservation. A second
     // admission sees RAM held until execute finishes, including cancellation.
-    active.set(id, { cpus, admittedAt: performance.now(), memoryMiB, borrowed, controller, scope, member });
-    return { cpus, controller, timeoutMs, deadlinePassed: () => deadlinePassed, release: () => { clearTimeout(timer); active.delete(id); } };
+    active.set(id, { cpus, admittedAt: performance.now(), memoryMiB, borrowed, clock, controller, scope, member });
+    return { cpus, controller, timeoutMs, deadlinePassed: () => deadlinePassed, release: () => { clearDeadline(); active.delete(id); } };
   }
 
   function cancelOnDisconnect(response: ServerResponse, controller: AbortController) {
@@ -617,19 +626,21 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       throw failure(404, "NotFound", "This provider has no native-vm root storage");
     }
     const member = await membership.authorize(requestPeer(request), bearer(request), "guest-jobs");
-    const parsed = parseGuestRootJson(requestHeader(request.headers[guestRootHeader]) ?? "");
+    const parsed = parseJobRootJson(requestHeader(request.headers[guestRootHeader]) ?? "");
     if (!parsed.ok) throw bad(`${parsed.error.path}: ${parsed.error.message}`);
     const root = parsed.value;
-    const rdma = request.method === "POST" ? parseRootRdmaRequest(requestHeader(request.headers[rootRdmaHeader]) ?? "") : undefined;
+    const image = isImageRoot(root) ? root : undefined;
+    const rdma = request.method === "POST" && !image ? parseRootRdmaRequest(requestHeader(request.headers[rootRdmaHeader]) ?? "") : undefined;
     if (rdma && !rdma.ok) throw bad(`${rdma.error.path}: ${rdma.error.message}`);
-    if (!rdma && (request.headers.expect !== "100-continue" || request.headers["content-type"] !== "application/octet-stream" ||
+    if (image && request.method !== "POST") throw bad("A provider fetches an image itself. Name it with POST");
+    if (!rdma && !isImageRoot(root) && (request.headers.expect !== "100-continue" || request.headers["content-type"] !== "application/octet-stream" ||
         request.headers["content-length"] !== String(root.archiveBytes))) {
       throw bad("An archive upload needs Expect: 100-continue and its exact binary Content-Length");
     }
-    if (rdma && (request.headers["transfer-encoding"] || ![undefined, "0"].includes(request.headers["content-length"]))) {
-      throw bad("RDMA staging does not accept an HTTP body");
+    if (request.method === "POST" && (request.headers["transfer-encoding"] || ![undefined, "0"].includes(request.headers["content-length"]))) {
+      throw bad(`${image ? "Image" : "RDMA"} staging does not accept an HTTP body`);
     }
-    if (roots.has(root.sha256)) {
+    if (image ? roots.hold(root.sha256, id, member) : roots.has(root.sha256)) {
       response.writeHead(204).end();
       return;
     }
@@ -641,6 +652,12 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     const { signal } = controller;
     cancelOnDisconnect(response, controller);
     try {
+      if (isImageRoot(root)) {
+        const fetched = await roots.stageImage(root, id, member, signal);
+        if (typeof fetched === "string") throw failure(429, "RootStorageBusy", fetched);
+        membershipResponse(response, 200, fetched);
+        return;
+      }
       const prepared = rdma?.ok
         ? await roots.stageRdma(rdma.value, root, id, member, signal, liveMemory().headroomMiB, memoryFloorMiB, frame => {
           response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
@@ -662,6 +679,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         response.end(`${JSON.stringify({ status: "failed", reason: serialize(error).message })}\n`);
       } else {
         if (error instanceof RootArchiveError) throw bad(error.message);
+        if (error instanceof ImageFetchError) throw failure(502, "ImageFetchFailed", error.message);
         throw error;
       }
     } finally {
@@ -720,8 +738,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       }
       const nativeLimit = backend === "native-vm" ? nativeVmUnsupported(job) : undefined;
       if (nativeLimit) throw bad(job.root ? nativeLimit : `${nativeLimit}. Use the wasm backend`);
-      const digest = job.root?.sha256;
-      if (digest && !roots?.has(digest)) throw failure(409, "RootMissing", "The requested root is not prepared on this provider");
+      if (job.root && !roots?.has(job.root.sha256, isImageRoot(job.root))) throw failure(409, "RootMissing", "The requested root is not prepared on this provider");
       // The same rule that sets the reservation's CPU limit and native work disk decides the launch backend.
       const wasmLimit = mustUseWasm ? wasmUnsupported({ cpus: job.cpus, memoryMiB }) : undefined;
       if (wasmLimit) {
@@ -753,6 +770,9 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
                 if (span && event.stream === "stdout") return span.output(data);
                 return send({ type: "output", stream: event.stream, data });
               }
+              // The host holds the guest for want of disk space, which is not the job's time.
+              if (event.type === "paused") active.get(id)?.clock.pause();
+              if (event.type === "resumed") active.get(id)?.clock.resume();
               if (event.type === "started") launchFailed = event.pid === undefined;
               if (event.type !== "booted") return;
               send({ type: "booted", backend: backends.find(backend => backend.kind === event.backend) ?? defaultBackend });
@@ -793,6 +813,12 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const { pathname } = new URL(String(request.url), "http://provider");
     if (files && await files.route(request, response, pathname)) return;
+    if (roots && request.method === "GET" && pathname.startsWith(imageFilePath)) {
+      // The same grant that lets a member send this provider a job, from the member it was issued to.
+      const peer = requestPeer(request), member = await membership.authorize(peer, bearer(request), "guest-jobs");
+      if (member !== peer) throw failure(403, "Forbidden", "The grant belongs to another member");
+      return roots.serveLayer(request, response, pathname, member);
+    }
     if (await membership.route(request, response, pathname)) return;
     const upload = /^\/v1\/guest-roots\/([^/]+)\/([\da-f-]{36})$/.exec(pathname);
     const uploadId = upload && upload[1] === self ? parseJobId(upload[2]) : undefined;
@@ -884,15 +910,15 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       // A submitter that abandoned this call before admission sends a cancel nobody would receive.
       signal.throwIfAborted();
       claim.signal.throwIfAborted();
-      const admitted = admit(id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs, undefined, run.cpuLimit);
-      const digest = job.isolation === "guest" ? job.root?.sha256 : undefined;
+      const admitted = admit(id, scope, member, run.cpus, run.memoryMiB, run.timeoutMs, undefined, run.cpuLimit, !!roster);
+      const wanted = job.isolation === "guest" ? job.root : undefined;
       let root: GuestRootImage | undefined;
       let workDisk: WorkDisk | undefined;
       let sender: ReturnType<typeof jobRecordSender>;
       let span: SpanStreams | undefined;
       try {
-        root = digest ? roots?.acquire(digest, id, member) : undefined;
-        if (digest && !root) throw failure(409, "RootMissing", "The requested root is no longer prepared on this provider");
+        root = wanted && roots?.acquire(wanted.sha256, id, member, isImageRoot(wanted));
+        if (wanted && !root) throw failure(409, "RootMissing", "The requested root is no longer prepared on this provider");
         const preparing = AbortSignal.any([signal, claim.signal, admitted.controller.signal, session.frames.signal]);
         if (run.native && workDisks) workDisk = await workDisks.allocate(preparing);
         preparing.throwIfAborted();
@@ -949,7 +975,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       controller.abort(new DOMException("Provider is shutting down", "AbortError"));
     }
   };
-  return Object.assign(server, { active, cancelJobs, handlePeer, freeCores, memoryOffer, freeMemoryMiB, freeGuestBudgetMiB, reservedMemoryMiB, watchMemory, held,
+  return Object.assign(server, { active, cancelJobs, handlePeer, freeCores: () => freeCores(), memoryOffer, freeMemoryMiB, freeGuestBudgetMiB: remainingBudget, reservedMemoryMiB, watchMemory, held,
     /** Another build takes this provider's new work. */
     replaced: () => spans?.replaced(),
     freeSlots: () => closing ? 0 : Math.max(0, config.concurrency - usedSlots()) });

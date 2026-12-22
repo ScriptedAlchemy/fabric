@@ -159,6 +159,9 @@ test("a machine enrolled in two fleets counts once, with its larger offer and bo
   assert.equal(hosts[2].host, studio);
   // A stopped provider states no host, so it stands alone under its ID.
   assert.equal(hosts[1].host, builderB);
+  // A small second provider has more free cores than the busy main one, and says nothing about the machine's memory.
+  const [main, small] = [submit, lan].map(id => machines.find(machine => machine.id === id));
+  assert.deepEqual(machineHosts([{ ...small, maxGuestMemoryMiB: 1, freeCores: main.freeCores + 1 }, main])[0].providers, [submit, lan]);
 });
 
 test("a direct native Span rejects an incompatible member before launch and keeps Wasm fallback available", () => {
