@@ -229,6 +229,39 @@ checks and reserves capacity under the member lock.
 
 `/proc/self/exe` is sent as the caller's own executable, because BusyBox runs its applets that way. Any other path under `/proc` stays local.
 
+## Running separate jobs in one guest
+
+Every native member has the launcher `/usr/local/bin/fabric-job`. It runs one command apart from the other jobs in that guest:
+
+```sh
+FABRIC_SPAN_COST=cpu:10m fabric-job --memory-mib 8192 --user runner --disk /home/runner/_work -- /path/to/command </dev/null
+```
+
+- The job sees only its own processes, and System V IPC is private.
+- Its root is a private writable copy of the guest's whole image, so it can change shared caches without affecting others. The guest's mounts, disks and scratch directories are not in it.
+- `--bind SRC:DST[:ro]` adds a file or directory of the guest, such as one job's folder on an export.
+- It has its own network namespace, so two jobs can listen on the same port. In a guest with direct networking it reaches the internet and the guest's DNS server over IPv4. Private networks, the host, the guest and the other jobs are closed to it.
+- `/tmp`, `/var/tmp` and each `--disk DIR` are directories directly on the work disk. The rest of the root is an overlay.
+- `--cpus N` runs the job on N of the guest's cores, those the fewest jobs use. Every tool then plans its work for N cores. Without it, several test suites side by side each start work for the whole guest.
+- Past the required `--memory-mib` the kernel ends this job only. `--pids` bounds its processes and threads.
+- It has its own user namespace. `--user` names a user of the image, by default `runner`, and `root` works like in a container: it has no power outside the job. Keyrings and per-user limits are the job's own. Files under `--bind` keep owners the job does not know, so it can write there only where others may.
+- Everything it started ends with it, and its files are removed. The next job removes the files of one whose launcher was killed.
+- The exit status is the command's, 128 plus the signal that ended it, 126 or 127 when it cannot start, 125 when the launcher fails and 2 for wrong arguments.
+
+Start it as root, so the Span needs an image whose user is root. Span places the launcher like any other command, and the job stays on that member.
+
+`test/job-proof.sh` checks all of this in a native guest that runs the CI image, including a second job that looks for the first one's secret.
+
+### A job's network
+
+`job_network_linux.go` gives each job a veth pair and one address from 10.0.2.128/25, on QEMU's user network. The guest routes between the pair and `eth0` and answers QEMU's ARP requests for the job. No address is translated, so the connection gate on the host sees which job opens a connection and gives each its own turn. [Connection limit](../../docs/operators/providers.md#limit-what-a-provider-admits)
+
+The guest's routing rules close the private networks. The job has the same routes, which make a refused connection fail at once, but they are not the barrier: an unprivileged socket bound to the interface with `SO_BINDTODEVICE` ignores them.
+
+The guest kernel needs `CONFIG_VETH` and `CONFIG_IP_MULTIPLE_TABLES`. On an older guest image a job with direct networking fails with status 125 and names the missing feature. A guest has room for 126 such jobs at once. Apple Virtualization uses another network, so a job in a direct guest on a Mac is refused. Without direct networking a job has only its own loopback.
+
+`test/job-network.test.mjs` checks this in a real guest.
+
 ## Build and test
 
 `node scripts/build-span.mjs [dist]` builds `fabric-span` and the static `span-stub` and `span-start` binaries in `dist/span/linux-arm64` and `dist/span/linux-amd64`, and records every SHA-256 in `dist/span/manifest.json`. The Go build uses the `span_shim` tag to embed the shims for its architecture. A host with no x86-64 C compiler, Zig or Docker skips the linux/amd64 agent and leaves it out of the manifest. A preview refuses to pack without it. Linux hosts without Go use the pinned Go image from the native VM recipe when Docker is available. Direct Linux `go build` and `go test` without that tag use the Go stub and `__start` role. The distributed artifacts always embed the C programs. The binary is not in the VM image. The hub sends the binary over the member job's stdin before the first control frame.

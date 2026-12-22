@@ -103,6 +103,11 @@ func sealRoot(ctx context.Context, shared string, user account, diskScratch bool
 	if err := createStubMountPoint(); err != nil {
 		return fmt.Errorf("create %s: %w", stubPath, err)
 	}
+	if diskScratch {
+		if err := installJobLauncher(); err != nil {
+			return fmt.Errorf("install %s: %w", jobPath, err)
+		}
+	}
 	for _, dir := range sealedDirs {
 		if dir != "/" && !mountPoint(dir) {
 			continue
@@ -112,6 +117,24 @@ func sealRoot(ctx context.Context, shared string, user account, diskScratch bool
 		}
 	}
 	return nil
+}
+
+// installJobLauncher copies this binary to jobPath, on the guest's own disk.
+func installJobLauncher() error {
+	self, err := os.Open("/proc/self/exe")
+	if err != nil {
+		return err
+	}
+	defer self.Close()
+	if err := os.MkdirAll(filepath.Dir(jobPath), 0o755); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(jobPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(file, self)
+	return errors.Join(err, file.Close())
 }
 
 // The winner sends one archive. The scratch owner unpacks it outside the export and renames all the trees in together.

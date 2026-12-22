@@ -132,6 +132,9 @@ func sameRunner(ref *scaleset.RunnerReference, m marker) bool {
 	return ref != nil && ref.ID > 0 && ref.Name == m.Name && ref.RunnerScaleSetID == m.SetID && (m.RunnerID == 0 || ref.ID == m.RunnerID)
 }
 
+// errJobRunning means GitHub has not yet ended the job of a runner that is gone.
+var errJobRunning = errors.New("GitHub still counts the runner's job as running")
+
 func removeUnused(ctx context.Context, client runnerAPI, m marker) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
@@ -145,10 +148,38 @@ func removeUnused(ctx context.Context, client runnerAPI, m marker) error {
 	if !sameRunner(ref, m) {
 		return errors.New("unused runner identity does not match")
 	}
-	if err := client.RemoveRunner(ctx, int64(ref.ID)); err != nil {
+	if err := client.RemoveRunner(ctx, int64(ref.ID)); errors.Is(err, scaleset.JobStillRunningError) {
+		return errJobRunning
+	} else if err != nil {
 		return errors.New("remove unused runner failed")
 	}
 	return nil
+}
+
+func newRunner(p pool, now time.Time) marker {
+	var unique [12]byte
+	rand.Read(unique[:])
+	return marker{Name: p.label + "-" + hex.EncodeToString(unique[:]), SetID: p.setID, Phase: "mint", At: now}
+}
+
+// mint registers m at GitHub and returns its registration files. It saves m before the request, so a runner whose
+// reply was lost can still be found by name, and again once GitHub has numbered it.
+func mint(ctx context.Context, client runnerAPI, p pool, m *marker, save func() error) ([]byte, error) {
+	if err := save(); err != nil {
+		return nil, err
+	}
+	log.Printf("runner %s minting for scale set %d", m.Name, p.setID)
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	jit, err := client.GenerateJitRunnerConfig(noRetry(ctx), &scaleset.RunnerScaleSetJitRunnerSetting{Name: m.Name, WorkFolder: "_work"}, p.setID)
+	if err != nil || jit == nil || !sameRunner(jit.Runner, *m) {
+		return nil, errors.New("mint could not be confirmed")
+	}
+	m.RunnerID = jit.Runner.ID
+	if err := save(); err != nil {
+		return nil, err
+	}
+	return jitTar(jit.EncodedJITConfig)
 }
 
 type workerRuntime struct {
@@ -181,9 +212,7 @@ func (rt workerRuntime) run(ctx context.Context, client runnerAPI, p pool, path 
 			return err
 		}
 	}
-	var unique [12]byte
-	rand.Read(unique[:])
-	m := marker{Name: p.label + "-" + hex.EncodeToString(unique[:]), SetID: p.setID, Phase: "mint", At: rt.now()}
+	m := newRunner(p, rt.now())
 	save := func() error {
 		if err := writePrivate(path, m); err != nil {
 			return errors.New("save private slot marker")
@@ -201,23 +230,12 @@ func (rt workerRuntime) run(ctx context.Context, client runnerAPI, p pool, path 
 		m.Phase = "settled"
 		return save()
 	}
-	if err := save(); err != nil {
-		return err
-	}
-	log.Printf("runner %s minting for scale set %d", m.Name, p.setID)
-	mintCtx, cancel := context.WithTimeout(ctx, requestTimeout)
-	jit, err := client.GenerateJitRunnerConfig(noRetry(mintCtx), &scaleset.RunnerScaleSetJitRunnerSetting{Name: m.Name, WorkFolder: "_work"}, p.setID)
-	cancel()
-	if err != nil || jit == nil || !sameRunner(jit.Runner, m) {
-		return errors.New("mint could not be confirmed")
-	}
-	m.RunnerID = jit.Runner.ID
-	if err := save(); err != nil {
-		return err
-	}
-	registration, err := jitTar(jit.EncodedJITConfig)
+	registration, err := mint(ctx, client, p, &m, save)
 	if err != nil {
-		return errors.Join(err, retire())
+		if m.RunnerID > 0 {
+			err = errors.Join(err, retire())
+		}
+		return err
 	}
 	m.Phase, m.At = "dispatch", rt.now()
 	if err := save(); err != nil {

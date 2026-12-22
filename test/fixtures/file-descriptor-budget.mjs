@@ -20,7 +20,7 @@ try {
     client = engine.start(address, address, server.port, key, engine.laneBytes);
     await Promise.all([server.ready, client.ready]);
     const descriptor = await open(root, "r");
-    try { server.bindMount(1, descriptor.fd, root, false, engine.now() + 60_000_000_000n, 0n); }
+    try { server.bindMount(1, descriptor.fd, root, false, engine.now() + 60_000_000_000n, 0n, 0n); }
     finally { await descriptor.close(); }
   }
   async function native(op, args) {

@@ -96,6 +96,8 @@ test("Span submits each provider's maximum native size and keeps fixed sizes uni
     [selected, ["--max-resources", "--backend", "native-vm"], [[8, 8192], [22, 49_152]]],
     [selected, ["--max-resources", "--root", root], [[8, 8192], [22, 49_152]]],
     [selected, ["--backend", "native-vm", "--cpus", "4", "--memory-mib", "4096"], [[4, 4096], [4, 4096]]],
+    // The origin's own size also lets the others exceed what its provider could boot.
+    [selected, ["--backend", "native-vm", "--cpus", "20", "--memory-mib", "40960", "--origin-cpus", "2", "--origin-memory-mib", "2048"], [[2, 2048], [20, 40_960]]],
   ]) {
     schedule.mock.resetCalls();
     assert.equal(await spanCommand([...members, ...flags, "--network", "direct", "--report-fd", String(report.fd), "--", "true"],
@@ -110,6 +112,22 @@ test("Span submits each provider's maximum native size and keeps fixed sizes uni
       assert.equal(Boolean(job.root), flags.includes("--root"));
     }
   }
+});
+
+test("Span refuses an origin size it cannot apply", { skip: unixSocketUnavailable }, async t => {
+  await spanHome(t);
+  const schedule = stubPool(t, [small, large]);
+  for (const [flags, message] of [
+    [["--max-resources", "--origin", "small", "--origin-cpus", "2"], /do not go with --max-resources/],
+    [["--origin-cpus", "2"], /need --origin/],
+    [["--origin", "small", "--origin-cpus", "0"], /--origin-cpus needs a whole number/],
+    [["--origin", "small", "--origin-cpus", "9", "--cpus", "2"], /small allows at most 8 vCPUs/],
+    [["--origin", "small", "--origin-cpus", "2", "--cpus", "33"], /large allows at most 32 vCPUs/],
+  ]) {
+    await assert.rejects(spanCommand(["--backend", "native-vm", ...flags, "--", "true"], () => assert.fail("unexpected help")),
+      error => error instanceof UsageError && message.test(error.message), flags.join(" "));
+  }
+  assert.equal(schedule.mock.callCount(), 0);
 });
 
 test("--platform picks one instruction set for every member and the matching agent", { skip: unixSocketUnavailable }, async t => {

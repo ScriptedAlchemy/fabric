@@ -108,7 +108,7 @@ const usage = {
   inspect: "  fabric inspect JOB [--json]",
   explain: "  fabric explain JOB|last [--json]",
   cancel: "  fabric cancel JOB [--json]",
-  span: "  fabric span [--provider NAME]... [--origin NAME] [[--cpus N] [--memory-mib N] | --max-resources] [--backend wasm|native-vm] [--network isolated|direct] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--stdin] [--record FILE] [--deadline DURATION] [--report-fd FD] [--record-fd FD] -- COMMAND [ARG ...]",
+  span: "  fabric span [--provider NAME]... [--origin NAME [--origin-cpus N] [--origin-memory-mib N]] [[--cpus N] [--memory-mib N] | --max-resources] [--backend wasm|native-vm] [--network isolated|direct] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--user USER] [--stdin] [--record FILE] [--deadline DURATION] [--report-fd FD] [--record-fd FD] -- COMMAND [ARG ...]",
   image: "  fabric image build RECIPE.mjs --out PATH [--platform linux/ARCH] [--replace] [--json]",
   batch: "  fabric batch FILE [--deadline DURATION] [--json]",
   groups: "  fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR [--incremental]] [--deadline DURATION] [--json]",
@@ -249,6 +249,8 @@ and places eligible execs on another member when the origin is busy. Repeat --pr
 --max-resources sizes each guest from its provider's live CPU and RAM offer and per-guest limits.
 Use it with --backend native-vm, --image or --root. It replaces --cpus and --memory-mib.
 Without --provider, --max-resources selects only machines with capacity for a native Span guest. All members run one platform, linux/arm64 unless --platform or the fleet says otherwise.
+--origin-cpus and --origin-memory-mib give the origin a size of its own, such as a small one when it only starts work
+on the others. --user runs the command as that user instead of the image's.
 Every member receives the same mounts. /tmp, /var/tmp and the command user's home directory are shared by every
 member, start with what the root holds there and are removed when the span ends. A --mount at or under one of them
 is refused. Owners there are the export's, as on any Fabric export. /dev/shm is private to each member.

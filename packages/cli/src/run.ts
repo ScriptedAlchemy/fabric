@@ -160,6 +160,19 @@ export type CacheEnvironment = (platform: `linux/${string}`) => Promise<Record<s
 
 const platformNeedsRuntime = "--platform selects the platform of an --image or --root.";
 
+export function parseGuestSize(flags: { cpus?: string | undefined; "memory-mib"?: string | undefined }, prefix = "") {
+  const size: GuestRequest["size"] = {};
+  for (const [flag, key, minimum] of [["cpus", "cpus", 1], ["memory-mib", "memoryMiB", 64]] as const) {
+    const value = flags[flag];
+    if (value === undefined) continue;
+    if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < minimum) {
+      throw new UsageError(`--${prefix}${flag} needs a whole number of at least ${minimum}.`);
+    }
+    size[key] = Number(value);
+  }
+  return size;
+}
+
 export function parseGuestArguments(flags: GuestFlags, preset: "local" | "portable" | "fleet", [file, ...argv]: string[], projectImagePending = false) {
   const mounts = [];
   const localMounts = [];
@@ -208,15 +221,7 @@ export function parseGuestArguments(flags: GuestFlags, preset: "local" | "portab
     if (equals < 1) throw new UsageError("--env needs KEY=VALUE.");
     return [entry.slice(0, equals), entry.slice(equals + 1)] as const;
   });
-  const size: GuestRequest["size"] = {};
-  for (const [flag, key, minimum] of [["cpus", "cpus", 1], ["memory-mib", "memoryMiB", 64]] as const) {
-    const value = flags[flag];
-    if (value === undefined) continue;
-    if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < minimum) {
-      throw new UsageError(`--${flag} needs a whole number of at least ${minimum}.`);
-    }
-    size[key] = Number(value);
-  }
+  const size = parseGuestSize(flags);
   if (preset === "portable" && (size.memoryMiB ?? 0) > wasmGuestMaximumMiB) {
     throw new UsageError(`The portable preset runs a wasm guest, which takes at most ${wasmGuestMaximumMiB} MiB. Use the local or fleet preset for a larger guest.`);
   }
