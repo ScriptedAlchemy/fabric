@@ -184,16 +184,20 @@ func run(ctx context.Context, args []string) error {
 	if len(args) == 2 && args[0] == "span" {
 		return holdSpan(ctx, args[1])
 	}
-	if len(args) == 0 || ((args[0] != "serve" && args[0] != "provision" && args[0] != "live") || len(args) != 1) &&
+	if len(args) == 0 || ((args[0] != "serve" && args[0] != "provision" && args[0] != "live" && args[0] != "provision-live") || len(args) != 1) &&
 		(args[0] != "worker" || len(args) != 2) {
-		return errors.New("usage: fabric-ci-coordinator provision | serve | worker INSTANCE | live")
+		return errors.New("usage: fabric-ci-coordinator provision | serve | worker INSTANCE | provision-live | live")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) {
 		return errors.New("cannot find operator home")
 	}
-	if args[0] == "live" {
-		return live(ctx, filepath.Join(home, ".config", "fabric-ci-live.json"), filepath.Join(home, ".local", "share", "fabric-ci", "live-state"))
+	livePath := filepath.Join(home, ".config", "fabric-ci-live.json")
+	switch args[0] {
+	case "provision-live":
+		return provisionLive(ctx, livePath)
+	case "live":
+		return live(ctx, livePath, filepath.Join(home, ".local", "share", "fabric-ci", "live-state"))
 	}
 	configPath := filepath.Join(home, ".config", "fabric-ci-jit.json")
 	stateDir := filepath.Join(home, ".local", "share", "fabric-ci", "jit-state")
