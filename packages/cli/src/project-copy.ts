@@ -205,10 +205,12 @@ export async function stageProjectCopy(home: string, project: string, outputs: r
   try {
     const archiveDirectory = join(scratch, "archive"), outputsDirectory = join(scratch, "outputs");
     // Only this user can enter the scratch directory above. On a live Span the job is another user to these files.
-    for (const [directory, mode] of [[archiveDirectory, 0o755], [outputsDirectory, 0o777],
-      ...outputs.flatMap(path => parents(path).map(parent => [join(outputsDirectory, parent), 0o777] as const))] as const) {
+    await mkdir(archiveDirectory);
+    await chmod(archiveDirectory, 0o755);
+    for (const folder of ["", ...outputs.flatMap(parents)]) {
+      const directory = join(outputsDirectory, folder);
       await mkdir(directory, { recursive: true });
-      await chmod(directory, mode);
+      await chmod(directory, 0o777);
     }
     const dotGit = await lstat(join(project, ".git")).catch(() => undefined);
     const entries: FrozenEntry[] = [];
@@ -292,13 +294,14 @@ export function gitTrust(env: Readonly<Record<string, string>> | undefined) {
 
 /**
  * Run `run` on a copy of `project` staged while the fleet opens. After a zero exit the declared outputs are published to
- * the job's artifacts. `live` stages the copy in a job folder of a live Span. The copy is removed unless the provider cannot confirm that its exports were withdrawn.
+ * the job's artifacts. `parent` holds the copy instead of private staging, for a live Span that already exports it. The
+ * copy is removed unless the provider cannot confirm that its exports were withdrawn.
  */
 export async function runOnCopy(home: string, project: string, outputs: readonly string[], job: Pick<JobContext, "id" | "update">,
-  report: (line: string) => void, signal: AbortSignal, run: (staging: Promise<ProjectCopy>) => Promise<number>, live?: string) {
+  report: (line: string) => void, signal: AbortSignal, run: (staging: Promise<ProjectCopy>) => Promise<number>, parent?: string) {
   // A run refused before it needs the copy stops the copy too.
   const refused = new AbortController();
-  const staging = stageProjectCopy(home, project, outputs, AbortSignal.any([signal, refused.signal]), live);
+  const staging = stageProjectCopy(home, project, outputs, AbortSignal.any([signal, refused.signal]), parent);
   staging.catch(() => {});
   let status;
   try { status = await run(staging); }

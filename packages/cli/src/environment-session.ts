@@ -432,8 +432,9 @@ export async function serveEnvironment(path: string, identity: string, signal: A
   };
   const endCommand = () => {
     activeCommands -= 1;
-    if (activeCommands === 0) armIdleTimer();
-    if (activeCommands === 0 && retiring) beginStop();
+    if (activeCommands) return;
+    if (retiring) beginStop();
+    else armIdleTimer();
   };
   const server = createServer(async (req, res) => {
     try {
