@@ -95,5 +95,5 @@ const idleFiles = (idle: (directory: string) => IdleFile[], directory: (home: st
 /** Images that providers fetched by digest, and their layers. A home on another filesystem has its own. */
 export const imageStore = idleFiles(idleImages, () => machineImages());
 export const layerStore = idleFiles(idleLayers, () => join(machineImages(), "layers"));
-export const homeImageStore = idleFiles(idleImages, home => join(home, "fleet-roots/images"));
-export const homeLayerStore = idleFiles(idleLayers, home => join(home, "fleet-roots/layers"));
+export const homeImageStore = idleFiles(idleImages, home => join(home, "fleet-roots", "images"));
+export const homeLayerStore = idleFiles(idleLayers, home => join(home, "fleet-roots", "layers"));

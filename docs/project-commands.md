@@ -221,7 +221,7 @@ fabric uninstall --dry-run
 fabric uninstall
 ```
 
-`fabric uninstall` lists what Fabric has on this machine for your user and asks before it removes anything: the installed service, every [recorded home](#review-disk-use) with its enrollment, environments and caches, the caches that homes share, the service log and an installation made by `install.sh`. Without a terminal it needs `--yes`. A line that says `WORK IS LOST` names environments, snapshots or published outputs that go with a home.
+`fabric uninstall` lists what Fabric has on this machine for your user and asks before it removes anything: the installed service, every [recorded home](#review-disk-use) with its enrollment, environments and caches, the caches and images that homes share, those in the directory that earlier builds used for images included, the service log and an installation made by `install.sh`. Without a terminal it needs `--yes`. A line that says `WORK IS LOST` names environments, snapshots or published outputs that go with a home.
 
 - It refuses, and removes nothing, while any Fabric process runs outside the installed service. Stop those first. A provider in a systemd unit of your own has to be stopped and disabled there, and the unit file is yours to remove.
 - In a home it removes only the names that Fabric writes. Other files stay, and so does the directory that holds them. It does not follow a link such as `span-scratch` and prints where the link led.
