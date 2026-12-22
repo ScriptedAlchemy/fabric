@@ -260,7 +260,11 @@ The guest's routing rules close the private networks. The job has the same route
 
 The guest kernel needs `CONFIG_VETH` and `CONFIG_IP_MULTIPLE_TABLES`. On an older guest image a job with direct networking fails with status 125 and names the missing feature. A guest has room for 126 such jobs at once. Apple Virtualization uses another network, so a job in a direct guest on a Mac is refused. Without direct networking a job has only its own loopback.
 
-`test/job-network.test.mjs` checks this in a real guest.
+The rules match the job's address. A job cannot take another, because its network namespace belongs to the guest and the job's root has no power there: no raw or packet sockets, and no change to an address, a route or a setting. Nor can root in a job listen on ports below 1024.
+
+Public addresses stay reachable, public DNS servers among them. So does a public address of the host itself, if it has one.
+
+`test/job-network.test.mjs` tries each way out in a real guest.
 
 ## Build and test
 
