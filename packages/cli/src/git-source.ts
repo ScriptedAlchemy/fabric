@@ -33,19 +33,35 @@ export async function nearCommits({ repository, commit }: GitSource, signal: Abo
   return [...new Set([...parents, ...seen])].slice(0, maxNear);
 }
 
-/** The commit and those of its files that no commit in `have` holds, as a pack. History stays here. */
-export async function packCommit({ repository, commit }: GitSource, near: readonly string[], have: readonly string[], signal: AbortSignal) {
+/**
+ * What a machine lacks, as a pack: the commit and those of its files that no commit in `have` holds. With history, also
+ * the commits and trees behind it that are behind no commit in `history`, and the files to compare it with the base.
+ */
+export async function packCommit({ repository, commit, history }: GitSource, near: readonly string[],
+  { have, history: past }: { have: readonly string[]; history: readonly string[] }, signal: AbortSignal) {
   if (!repository) throw new UsageError(`The machine cannot fetch ${commit} from the repository. Name a local clone that has it as source.repository.`);
-  const known = [...near.filter(name => have.includes(name)), ...have.filter(name => !near.includes(name))];
-  const types = known.length ? (await git(repository, ["cat-file", "--batch-check=%(objecttype)"], signal, { input: known.join("\n") + "\n" })).split("\n") : [];
-  const bases = known.filter((_, index) => types[index] === "commit").slice(0, maxBases);
-  const objects = await git(repository, ["--no-replace-objects", "rev-list", "--objects", `${commit}^{tree}`, ...bases.map(name => `^${name}^{tree}`)], signal);
+  const commits = async (names: readonly string[]) => {
+    if (!names.length) return [];
+    const types = (await git(repository, ["cat-file", "--batch-check=%(objecttype)"], signal, { input: names.join("\n") + "\n" })).split("\n");
+    return names.filter((_, index) => types[index] === "commit");
+  };
+  const bases = (await commits([...near.filter(name => have.includes(name)), ...have.filter(name => !near.includes(name))])).slice(0, maxBases);
+  const needed = [commit], files = [commit];
+  if (typeof history === "object") {
+    needed.push(history.base);
+    const merged = await git(repository, ["--no-replace-objects", "merge-base", "--all", history.base, commit], signal, { optional: true });
+    files.push(history.base, ...merged.split("\n").slice(0, 1).filter(Boolean));
+  }
+  const list = (args: readonly string[]) => git(repository, ["--no-replace-objects", "rev-list", "--objects", ...args], signal);
+  let objects = await list([...files.map(name => `${name}^{tree}`), ...bases.map(name => `^${name}^{tree}`)]);
+  if (history) objects += await list(["--filter=blob:none", ...needed, ...(await commits(past)).map(name => `^${name}`)]);
+  else objects = `${commit}\n${objects}`;
   const child = spawn("git", [...fixed, "--no-replace-objects", "pack-objects", "-q", "--stdout"],
     { cwd: repository, env: gitEnvironment(), signal, stdio: ["pipe", "pipe", "pipe"] });
   let stderr = "";
   child.stderr.on("data", (bytes: Buffer) => { stderr += bytes; });
   child.stdin.on("error", () => {});
-  child.stdin.end(`${commit}\n${objects}`);
+  child.stdin.end(objects);
   const pack = new PassThrough();
   const exited = new Promise<void>((resolve, reject) => {
     child.once("error", reject);
