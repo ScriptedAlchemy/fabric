@@ -1,6 +1,6 @@
 # Run Linux CI on live Spans
 
-The Fabric CI dispatcher keeps one Span open for each architecture. Each member is one long-lived guest on one machine. When GitHub assigns work to a repository runner scale set, the dispatcher starts a single-use runner in a member that has room. Each runner is a [`fabric-job`](../../native/span/README.md) with its own user and process namespaces, network address, files and an 8 GiB memory limit. No slot or memory is held for a job that is not running.
+The Fabric CI dispatcher keeps one Span open for each architecture. Each member is one long-lived guest on one machine. When GitHub assigns work to a repository runner scale set, the dispatcher starts a single-use runner in a member that has room. Each runner is a [`fabric-job`](../../native/span/README.md) with its own user and process namespaces, network address, files, eight cores to plan its work for and an 8 GiB memory limit. No slot or memory is held for a job that is not running.
 
 Run `fabric ci doctor .github/workflows/ci.yml --job benchmark-harness` before changing a job. It reads local YAML and flags long or dynamic timeouts, Docker actions and services, write permissions, Tailscale enrollment and artifact transfers between jobs. Exit 1 means review the findings. Exit 2 means the input needs fixing. It cannot inspect shell commands, follow composite actions, authorize a workflow or check live capacity.
 
