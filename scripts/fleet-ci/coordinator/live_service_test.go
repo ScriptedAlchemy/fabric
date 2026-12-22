@@ -24,7 +24,10 @@ func serviceDispatcher(t *testing.T, c spanConfig, dir string) *dispatcher {
 	p.setID = c.SetID
 	github := newFakeGitHub(p)
 	github.set.Statistics = &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 1}
-	d := newDispatcher(p, c, dir, func() {})
+	d, err := newDispatcher(p, c, dir, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
 	d.next = newGeneration(c, p.platform, append(append([]string{}, runnerCommand[:3]...), "--", "/bin/sh", "-c", "sleep 600"))
 	d.client, d.session, d.max = github, github, func(int) {}
 	watch := &hostWatch{}
