@@ -1,6 +1,6 @@
 import { placeFleetJob } from "@fabric/client/provider-pool";
 import { guestArchitecture, guestPlatform } from "@fabric/contract";
-import type { GuestArchitecture, GuestJob, GuestNetwork, GuestRoot, ProviderView, ReadyProviderView } from "@fabric/contract";
+import type { GuestArchitecture, GuestJob, GuestNetwork, JobRoot, ProviderView, ReadyProviderView } from "@fabric/contract";
 import { nativeVmMinimumMiB, wasmCpuStateRefusal, wasmGuestMaximumMiB } from "@fabric/contract/membership";
 import type { GuestSize } from "./local.ts";
 import { UsageError } from "./usage.ts";
@@ -94,7 +94,7 @@ export function hasRootCapacity({ offer }: ReadyProviderView, { memoryMiB }: Gue
   return !!offer.roots && (memoryMiB === undefined || memoryMiB <= offer.freeMemoryMiB);
 }
 
-export function eligibleMembers(views: readonly ProviderView[], size: GuestSize, required?: GuestJob["backend"], root?: GuestRoot, needsRoot = !!root,
+export function eligibleMembers(views: readonly ProviderView[], size: GuestSize, required?: GuestJob["backend"], root?: JobRoot, needsRoot = !!root,
   network?: GuestNetwork, architecture?: GuestArchitecture) {
   return views.filter((view): view is ReadyProviderView => {
     if (view.state !== "ready") return false;
