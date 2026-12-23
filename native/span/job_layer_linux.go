@@ -458,19 +458,23 @@ func runSetup(jobs string, limits jobSpec, files []setupFile, output io.Writer) 
 		return fail(fmt.Errorf("spare the launcher: %w", err))
 	}
 	defer restore()
-	child := initCommand(spec, ids)
+	child, report, err := initCommand(spec, ids)
+	if err != nil {
+		return fail(err)
+	}
 	child.Stdout, child.Stderr = writer, writer
 	child.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "DEBIAN_FRONTEND=noninteractive"}
 	timeout := cmp.Or(limits.Layer.Timeout, setupTimeout)
 	var late atomic.Bool
 	var timer *time.Timer
-	code, cancelled := superviseInit(child, spare, func() {
+	code, cancelled := superviseInit(child, report.close, spare, func() {
 		// Ending the first process of its PID namespace ends all of the setup.
 		timer = time.AfterFunc(timeout, func() { late.Store(true); child.Process.Kill() })
 	})
 	if timer != nil {
 		timer.Stop()
 	}
+	code, ran := report.result(code)
 	writer.Close()
 	<-copied
 	if cancelled != nil {
@@ -481,6 +485,9 @@ func runSetup(jobs string, limits jobSpec, files []setupFile, output io.Writer) 
 	}
 	if ranOut() {
 		return fail(fmt.Errorf("the setup ran out of its %d MiB of memory", limits.MemoryMiB))
+	}
+	if !ran {
+		return fail(fmt.Errorf("the setup did not run to its end (%d)", code))
 	}
 	if code != 0 {
 		return fail(fmt.Errorf("the setup exited %d", code))

@@ -60,6 +60,8 @@ import { checkNative, nativeGuest, prepareWasm } from "./local.ts";
 import { runMountedGuest } from "./mounted-guest.ts";
 import { nativePeer } from "./peer.ts";
 import { parseProviderListen, parseProviderOptions } from "./provider-options.ts";
+import { readAgent } from "./span-agent.ts";
+import { standingGuests } from "./standing-guest.ts";
 import { quietState } from "./quiet.ts";
 import { rememberedPort } from "./provider-supervisor.ts";
 import { providerUpdates } from "./provider-update.ts";
@@ -218,20 +220,26 @@ const localFilesystem = (execute: (command: unknown) => Promise<unknown>, signal
   }), signal, payloads && { payloads });
 
 /** One admitted guest job in this host's native VM. The provider's signal carries its deadline and cancellation. */
-async function nativeJob(job: GuestExecutionJob, { signal, onEvent, onStdin, span, onResidentMemory }: GuestExecutionContext, maxSeconds: number,
-  openMount: OpenJobMount, openStore: () => ReturnType<OpenJobMount>): Promise<GuestExecutionResult> {
+async function nativeJob(job: GuestExecutionJob, { id, signal, onEvent, onStdin, span, onResidentMemory }: GuestExecutionContext, maxSeconds: number,
+  openMount: OpenJobMount, openStore: () => ReturnType<OpenJobMount>, standing: ReturnType<typeof standingGuests> | undefined): Promise<GuestExecutionResult> {
   const mounts = [];
   const { workDisk } = job;
-  if (!workDisk) throw new Error("A native guest job needs the work disk its provider allocated");
   try {
     for (const mount of job.mounts ?? []) {
       const { close, transfer, ...fs } = await openMount(mount, signal);
       mounts.push({ fs, close, transfer, guest: mount.at, readOnly: mount.mode === "ro", immutable: mount.snapshot !== undefined });
     }
+    if (job.standing) {
+      if (!standing) throw new Error("This provider keeps no standing guests");
+      const result = await standing.run(job, { id, signal, onEvent, ...(onStdin && { onStdin }) },
+        mounts.map(({ fs, guest }) => ({ fs, at: guest, readOnly: true })));
+      return { ...result, transfers: mounts.flatMap(({ guest, transfer }) => transfer(guest) ?? []) };
+    }
     if (job.machineStore) {
       const { close, transfer, ...fs } = await openStore();
       mounts.push({ fs, close, transfer, guest: machineStoreAt, readOnly: false, immutable: false });
     }
+    if (!workDisk) throw new Error("A native guest job needs the work disk its provider allocated");
     const env = job.env;
     const result = await nativeGuest([job.command, ...job.args, ...(span ? ["--work-disk"] : [])], {
       ...(onResidentMemory && { onResidentMemory }),
@@ -464,6 +472,7 @@ async function launch({ command, args, home }: Launch) {
 
   let server: Awaited<ReturnType<typeof createWorkspaceServer>> | undefined;
   let roots: Awaited<ReturnType<typeof openGuestRoots>> | undefined;
+  let standing: ReturnType<typeof standingGuests> | undefined;
   const store = machineStore();
   const close = async () => {
     server?.cancelJobs();
@@ -475,6 +484,7 @@ async function launch({ command, args, home }: Launch) {
       try {
         if (server?.listening) await server[Symbol.asyncDispose]();
         else server?.closeAllConnections();
+        await standing?.close();
         await fileOwner?.close();
         await store.close();
         roots?.close();
@@ -595,6 +605,12 @@ async function launch({ command, args, home }: Launch) {
     const guestBackends = verifiedCapabilities.backends.flatMap(backend => backend.kind === "process" ? [] : [backend]);
     const wasmBackend = guestBackends.find(backend => backend.kind === "wasm");
     if (!wasmBackend) throw new Error("The enrolled provider needs its Wasm backend");
+    const nativeBackend = guestBackends.find(backend => backend.kind === "native-vm");
+    standing = nativeBackend && workDisks?.supported && roots ? standingGuests({
+      provider: { id, name }, agent: () => readAgent(guestArchitecture(process.arch)), cpus: maxJobCpus, memoryMiB: maxMemoryMiB,
+      root: (sha256, job) => roots?.acquire(sha256, job, id), workDisk: signal => workDisks.disks.allocate(workDiskMiB, signal),
+      backend: nativeBackend, memoryBudgetMiB, log: message => process.stderr.write(`fabric: ${message}\n`),
+    }) : undefined;
     const startGuest = async (job: GuestExecutionJob, context: GuestExecutionContext): Promise<GuestExecutionResult> => {
       const payloads = job.mounts?.length ? createFilesystemPayloadAccumulator() : undefined;
       const openMount: OpenJobMount = async (mount, signal) => {
@@ -619,7 +635,7 @@ async function launch({ command, args, home }: Launch) {
           const result = await nativeJob(job, context, maxSeconds, openMount, async () => {
             const mounted = await store.mount();
             return { ...localFilesystem(mounted.execute, context.signal), close: mounted.close, transfer: () => undefined };
-          });
+          }, standing);
           const filesystem = payloads?.snapshot();
           return { ...result, ...(filesystem && { filesystem }) };
         }

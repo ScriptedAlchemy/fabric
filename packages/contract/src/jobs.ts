@@ -62,6 +62,7 @@ const guestJobFields = [
   "machineStore",
   "root",
   "architecture",
+  "standing",
 ] as const;
 const processJobFields = [...commonJobFields, "isolation", "where"] as const;
 
@@ -460,9 +461,19 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
     }
     job.workspaceOverlay = true;
   }
+  if (Object.hasOwn(record, "standing")) {
+    if (typeof record.standing !== "string" || !record.standing || record.standing.length > 256 || !job.root || job.workspaceChanges || job.workspaceOverlay || job.mounts?.some(mount => mount.mode === "rw")) {
+      return fail(child(path, "standing"), "invalid-value",
+        "A standing guest takes jobs that name a project and have a fleet root and read-only mounts, without workspace changes or an overlay.");
+    }
+    job.standing = record.standing;
+  }
   if (Object.hasOwn(record, "machineStore")) {
     if (record.machineStore !== true || !(job.root || job.architecture || job.backend === "native-vm")) {
       return fail(child(path, "machineStore"), "invalid-value", "The machine store is true on a native-vm job.");
+    }
+    if (job.standing !== undefined) {
+      return fail(child(path, "machineStore"), "invalid-value", "A standing job cannot mount the machine store.");
     }
     job.machineStore = true;
   }

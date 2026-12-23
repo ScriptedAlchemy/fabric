@@ -16,7 +16,7 @@ import { encodePeerJobInputReply, encodePeerJobPieces, encodePeerJobReply, jobIn
   peerJobPieces, peerOperation } from "@fabric/contract/peer";
 import type { PeerJobPiece, PeerJobRecord, PeerJobWriter } from "@fabric/contract/peer";
 import type { PeerCommandHeader, PeerReply, PeerSession } from "@fabric/peer";
-import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId } from "@fabric/contract";
+import type { GuestReceipt, JobEvent as ContractEvent, JobId, JobOutcome as ContractOutcome, ProcessJob, ProviderId, Sha256 } from "@fabric/contract";
 import { RootArchiveError } from "@fabric/guest/root-image";
 import { directNetworkMountConflict, directNetworkResolverPath } from "@fabric/guest/native-job";
 import type { GuestRootImage, GuestRoots } from "./guest-roots.ts";
@@ -48,7 +48,9 @@ export interface GuestExecutionJob {
   workspaceChanges?: GuestJob["workspaceChanges"];
   workspaceOverlay?: GuestJob["workspaceOverlay"];
   machineStore?: GuestJob["machineStore"];
-  root?: { image: string };
+  root?: { image: string; sha256: Sha256 };
+  /** The project of a standing job, and the enrolled member that sent it. Their jobs share a guest with no others. */
+  standing?: { project: string; submitter: ProviderId };
   /** The native VM's disk, allocated before the job was admitted. The adapter that boots the VM takes it over. */
   workDisk?: WorkDisk;
   mounts?: readonly (Omit<Mount, "export"> & { grant: MountGrant })[];
@@ -376,6 +378,8 @@ function jobRecordSender(session: PeerSession, submitterStream: number, job: Abo
     if (flushing) {
       abandon.abort(new Error("The job stopped before its submitter took this output"));
       await flushing;
+      // The submitter left meanwhile, so there is nobody to send the rest to.
+      if (session.frames.signal.aborted) return undelivered;
       // The submitter's side of a reset stream stays cancelled while its handler runs, so the rest goes on a new one.
       stream = session.frames.newStream();
       abandon = new AbortController();
@@ -404,7 +408,7 @@ function jobRecordSender(session: PeerSession, submitterStream: number, job: Abo
     async finish(outcome: ContractOutcome) {
       if (failed) return;
       if (job.aborted) outcome = withUndelivered(outcome, await abandonOutput());
-      if (failed) return;
+      if (failed || session.frames.signal.aborted) return;
       enqueue({ kind: "outcome", outcome });
       while (queue.length || flushing) await drain();
     },
@@ -687,7 +691,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
     }
   }
 
-  async function prepareRun(job: Job, id: JobId, scope: JobScope, transfer: JobTransfer, grants: readonly MountGrant[]) {
+  async function prepareRun(job: Job, id: JobId, submitter: ProviderId, scope: JobScope, transfer: JobTransfer, grants: readonly MountGrant[]) {
     if (job.cpus !== undefined && job.cpus > maxJobCpus) throw bad(`cpus must be 1 to ${maxJobCpus}`);
     const memoryMiB = job.isolation === "guest" ? job.memoryMiB ?? Math.min(2048, config.maxMemoryMiB) : 0;
     const mustUseWasm = job.isolation === "guest" && !job.root && !job.architecture && (job.backend === "wasm" ||
@@ -695,7 +699,9 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         job.network === "direct" && nativeDirectNetwork !== true ||
         !guestBackends?.some(backend => backend.kind === "native-vm")));
     const execute = scope === "workspace-commands" ? await prepareWorkspace() : prepareGuest();
-    return { cpus: job.cpus, timeoutMs: job.timeoutMs, execute, memoryMiB, native: job.isolation === "guest" && !mustUseWasm,
+    return { cpus: job.cpus, timeoutMs: job.timeoutMs, execute, memoryMiB,
+      // A standing guest has its own disk.
+      workDisk: job.isolation === "guest" && !mustUseWasm && !job.standing,
       cpuLimit: mustUseWasm ? Math.min(maxJobCpus, wasmCpuStateLimit(memoryMiB)) : maxJobCpus };
 
     async function prepareWorkspace(): Promise<ExecuteJob> {
@@ -758,7 +764,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         let launchFailed = false;
         const result = await executeGuest({ ...requestJob, cpus, ...(job.workspaceEdits && { workspaceEdits: job.workspaceEdits }), ...(job.workspaceChanges && { workspaceChanges: job.workspaceChanges }),
           ...(job.workspaceOverlay && { workspaceOverlay: job.workspaceOverlay }), ...(job.machineStore && { machineStore: job.machineStore }), ...(backend && { backend }), ...(mounts && { mounts }),
-          ...(root && { root: { image: root.image } }), ...(workDisk && { workDisk }) },
+          ...(root && { root: { image: root.image, sha256: root.receipt.sha256 } }), ...(job.standing && { standing: { project: job.standing, submitter } }), ...(workDisk && { workDisk }) },
           { ...context, ...(span && { span: true as const }),
             onResidentMemory: read => {
               const slot = active.get(id);
@@ -894,6 +900,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         throw bad("The Span member job does not match this provider");
       }
       if (roster && job.isolation === "guest" && job.workspaceOverlay) throw bad("A Span member cannot use a workspace overlay");
+      if (roster && job.isolation === "guest" && job.standing) throw bad("A Span member cannot run in a standing guest");
       const scope: JobScope = kind === "workspace" ? "workspace-commands" : "guest-jobs";
       if (scope === "workspace-commands" ? !workspaceStream : !(startGuest && guestBackends && guestBackend)) {
         throw failure(404, "NotFound", `This provider does not run ${kind} jobs`);
@@ -903,9 +910,9 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         if (member !== session.peer) throw failure(403, "Forbidden", "The grant belongs to another member");
         return member;
       };
-      await owner();
+      const submitter = await owner();
       const transfer: JobTransfer = { kind: "job", protocol: "tls", links: [{ sender: session.link.receiver, receiver: session.link.sender }] };
-      const run = await prepareRun(job, id, scope, transfer, mountGrants);
+      const run = await prepareRun(job, id, submitter, scope, transfer, mountGrants);
       const member = await owner();
       // A submitter that abandoned this call before admission sends a cancel nobody would receive.
       signal.throwIfAborted();
@@ -920,7 +927,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         root = wanted && roots?.acquire(wanted.sha256, id, member, isImageRoot(wanted));
         if (wanted && !root) throw failure(409, "RootMissing", "The requested root is no longer prepared on this provider");
         const preparing = AbortSignal.any([signal, claim.signal, admitted.controller.signal, session.frames.signal]);
-        if (run.native && workDisks) workDisk = await workDisks.allocate(preparing);
+        if (run.workDisk && workDisks) workDisk = await workDisks.allocate(preparing);
         preparing.throwIfAborted();
         sender = jobRecordSender(session, frame.stream, admitted.controller.signal, cause => admitted.controller.abort(cause));
         span = roster && spans?.add(roster, id, member, admitted.controller, data => sender.send({ type: "output", stream: "stdout", data }));
@@ -941,6 +948,8 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
       // The frame layer writes this reply once the handler returns. Records start after it, so the submitter
       // learns of admission before any event.
       setImmediate(() => void streamPeerJob(session, id, run, admitted, input, root, workDisk, span, sender)
+        // Reporting one job must never end the provider and every other job with it.
+        .catch(error => log(`job ${id}: could not report its end: ${serialize(error).message}`))
         .finally(() => { jobs.delete(frame.stream); settlement.resolve(); }));
       return { body: encodePeerJobReply({ admitted: true }) };
     } catch (error) {

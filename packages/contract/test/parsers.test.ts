@@ -458,6 +458,43 @@ test("a workspace overlay is true on a native job over one live read-only /works
   }
 });
 
+// Peers of different builds send each other jobs. Add a job with a new field here. Never change one that is already here.
+test("a guest job keeps every field it was first sent with, and an unknown field is refused", () => {
+  const root = { sha256: "a".repeat(64), archiveBytes: 512, imageBytes: 4096 };
+  const mount = { export: "checkout", at: "/workspace", mode: "ro" };
+  const native = { backend: "native-vm" };
+  const jobs = [
+    { isolation: "guest", where: { kind: "any" }, command: "npm", args: ["test"], env: { CI: "yes" }, input: "text", cpus: 2, timeoutMs: 1000,
+      backend: "native-vm", network: "direct", memoryMiB: 512, cwd: "/workspace", user: "dev", mounts: [mount], root, architecture: "arm64" },
+    { isolation: "guest", where: { kind: "any" }, command: "npm", cwd: "/workspace", root, mounts: [{ export: "out", at: "/out", mode: "rw" }],
+      workspaceChanges: ["src"], workspaceEdits: [{ path: "src/a", base64: "YQ==" }] },
+    { isolation: "guest", where: { kind: "any" }, command: "npm", root, mounts: [mount], workspaceOverlay: true },
+    { isolation: "guest", where: { kind: "any" }, command: "npm", root, mounts: [mount], standing: "example/project" },
+    { isolation: "guest", where: { kind: "any" }, command: "npm", ...native, machineStore: true },
+  ];
+  for (const job of jobs) {
+    const parsed = parseJob(job);
+    assert.ok(parsed.ok, JSON.stringify(parsed));
+    assert.deepEqual(structuredClone(parsed.value), job);
+    assert.equal(parseJob({ ...job, notYetKnown: true }).ok, false);
+  }
+});
+
+test("a standing job is a rooted fleet job that only reads its mounts", () => {
+  const root = { sha256: "a".repeat(64), archiveBytes: 512, imageBytes: 4096 };
+  const job = { isolation: "guest", where: { kind: "any" }, command: "npm", root, standing: "project",
+    mounts: [{ export: "inputs", at: "/fabric/inputs", mode: "ro" }] } as const;
+  const parsed = parseJob(job);
+  assert.ok(parsed.ok && parsed.value.isolation === "guest" && parsed.value.standing === "project");
+  for (const standing of [false, null, 1, true, "", "x".repeat(257), {}]) errorAt(parseJob({ ...job, standing }), "$.standing");
+  const { root: _, ...rootless } = job;
+  for (const invalid of [rootless, { ...job, mounts: [{ export: "out", at: "/out", mode: "rw" }] },
+    { ...job, mounts: [{ export: "checkout", at: "/workspace", mode: "ro" }], workspaceOverlay: true }]) {
+    errorAt(parseJob(invalid), "$.standing");
+  }
+  errorAt(parseJob({ ...job, machineStore: true }), "$.machineStore");
+});
+
 test("only a native guest can ask for its machine's store", () => {
   const job = { isolation: "guest", where: { kind: "any" }, command: "true" } as const;
   for (const native of [{ backend: "native-vm" }, { architecture: "amd64" }, { root: { sha256: "a".repeat(64), archiveBytes: 512, imageBytes: 4096 } }]) {
