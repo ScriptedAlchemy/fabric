@@ -3,16 +3,7 @@ import { readFileSync } from "node:fs";
 function fleetJobRefusal(env, event, policy) {
   const repository = env.GITHUB_REPOSITORY;
   const mac = policy === "fabric-mac" || policy === "fabric-mac-main";
-  if (policy !== "fabric" && !mac) {
-    const ref = env.GITHUB_REF;
-    const workflow = env.GITHUB_WORKFLOW_REF;
-    if (env.GITHUB_EVENT_NAME !== "workflow_dispatch" || !repository || event?.repository?.full_name !== repository ||
-        !ref?.startsWith("refs/heads/") || !workflow?.startsWith(`${repository}/.github/workflows/`) ||
-        !workflow.endsWith(`@${ref}`) || !env.GITHUB_JOB || policy !== `${workflow}#${env.GITHUB_JOB}`) {
-      return "this listener accepts only its approved manual workflow, branch and job";
-    }
-    return;
-  }
+  if (policy !== "fabric" && !mac) return "this runner has an unknown policy";
   const workflows = ["unkernel.yml", "disk-handoff.yml"];
   if (!repository || !workflows.some(file => env.GITHUB_WORKFLOW_REF?.startsWith(`${repository}/.github/workflows/${file}@`))) {
     return `workflow ${env.GITHUB_WORKFLOW_REF ?? "unknown"} is not this repository's ${workflows.join(" or ")}`;
