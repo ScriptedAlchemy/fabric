@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -34,14 +35,17 @@ with everything COMMAND started. The guest's other mounts are not there unless -
 range of user IDs: its root has no power outside the job.
 
   --memory-mib N       memory the job may use, page cache it can drop included; past it only this job is killed
-  --cpus N             run on N of the guest's cores, those the fewest jobs use, so tools plan their work for N;
-                       default all of them
+  --cpus N             use at most N cores' time, and start on the N that the fewest jobs use, so tools plan their
+                       work for N; default all of them
   --pids N             processes and threads the job may have at once; default 8192
+  --disk-mib N         what the job may write to the work disk; past it its writes fail. Default no limit of its own
   --user USER          NAME, UID, NAME:GID or UID:GID of the image; default runner
   --bind SRC:DST[:ro]  a file or directory of the guest, or of one of its mounts, at DST; repeatable
   --disk DIR           an empty directory of USER at DIR, directly on the work disk; repeatable. /tmp and /var/tmp are
                        like that already. The rest of the job's root is an overlay
   --cwd DIR            where COMMAND starts; default the home directory
+  --started-mark LINE  write LINE to standard error once COMMAND has started, and again as the last thing when its
+                       exit status is COMMAND's own; without the second, COMMAND's outcome is unknown
   --isolated           give COMMAND only its own loopback, also in a guest with a network
 
 A project's setup runs once, as root in a job of its own, and COMMAND starts on the image with what the setup changed.
@@ -62,6 +66,7 @@ type jobSpec struct {
 	MemoryMiB int       `json:"memoryMiB,omitempty"`
 	CPUs      int       `json:"cpus,omitempty"`
 	Pids      int       `json:"pids,omitempty"`
+	DiskMiB   int       `json:"diskMiB,omitempty"`
 	User      string    `json:"user"`
 	Binds     []jobBind `json:"binds,omitempty"`
 	Disks     []string  `json:"disks,omitempty"`
@@ -70,8 +75,10 @@ type jobSpec struct {
 	Command   []string  `json:"command"`
 	Layer     layerSpec `json:"layer,omitzero"`
 	// Setup marks the job that makes a layer. Tree is the unpacked layer a job starts from.
-	Setup bool   `json:"setup,omitempty"`
-	Tree  string `json:"tree,omitempty"`
+	Setup bool `json:"setup,omitempty"`
+	// Mark is a line of standard error that says the command is about to start.
+	Mark string `json:"mark,omitempty"`
+	Tree string `json:"tree,omitempty"`
 	// Environment is what the layer's setup changed in /etc/environment.
 	Environment []string `json:"environment,omitempty"`
 	// Dir is the job's directory, set once it exists.
@@ -85,8 +92,10 @@ func parseJob(args []string) (jobSpec, error) {
 	flags.IntVar(&spec.MemoryMiB, "memory-mib", 0, "")
 	flags.IntVar(&spec.CPUs, "cpus", 0, "")
 	flags.IntVar(&spec.Pids, "pids", 8192, "")
+	flags.IntVar(&spec.DiskMiB, "disk-mib", 0, "")
 	flags.StringVar(&spec.User, "user", "runner", "")
 	flags.StringVar(&spec.Cwd, "cwd", "", "")
+	flags.StringVar(&spec.Mark, "started-mark", "", "")
 	flags.BoolVar(&spec.Isolated, "isolated", false, "")
 	flags.StringVar(&spec.Layer.Store, "layers", "", "")
 	flags.StringVar(&spec.Layer.Base, "base", "", "")
@@ -196,6 +205,13 @@ func limitCgroup(spec jobSpec) error {
 		return err
 	}
 	set := func(file, value string) error { return os.WriteFile(filepath.Join(dir, file), []byte(value), 0) }
+	// The job can widen the cores it starts on, so a limit of time holds it to their number.
+	if spec.CPUs > 0 && spec.CPUs < runtime.NumCPU() {
+		const period = 100000
+		if err := set("cpu.max", strconv.Itoa(spec.CPUs*period)+" "+strconv.Itoa(period)); err != nil {
+			return fmt.Errorf("limit cores: %w", err)
+		}
+	}
 	if err := set("memory.max", strconv.Itoa(spec.MemoryMiB)+"M"); err != nil {
 		return fmt.Errorf("limit memory: %w", err)
 	}
@@ -208,6 +224,55 @@ func limitCgroup(spec jobSpec) error {
 	}
 	if err := set("pids.max", strconv.Itoa(spec.Pids)); err != nil {
 		return fmt.Errorf("limit processes: %w", err)
+	}
+	return nil
+}
+
+// limitDisk makes everything created below dir count against one limit on the filesystem of device. A job cannot move
+// its files out of the count: ext4 lets only the guest's own user namespace change a file's project.
+func limitDisk(device, dir string, project, mib int) error {
+	// The same share of the filesystem's inodes as of its bytes, read before a limit hides the totals.
+	var whole syscall.Statfs_t
+	if err := syscall.Statfs(dir, &whole); err != nil {
+		return err
+	}
+	inodes := whole.Files * (uint64(mib) << 20 / uint64(whole.Bsize)) / whole.Blocks
+	file, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	// struct fsxattr, and the ioctls that read and write it.
+	var attributes struct {
+		flags, extentSize, extents, project, cowExtentSize uint32
+		_                                                  [8]byte
+	}
+	const getAttributes, setAttributes, inheritProject = 0x801c581f, 0x401c5820, 0x200
+	call := func(request uintptr) error {
+		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, file.Fd(), request, uintptr(unsafe.Pointer(&attributes))); errno != 0 {
+			return errno
+		}
+		return nil
+	}
+	if err := call(getAttributes); err != nil {
+		return err
+	}
+	attributes.project, attributes.flags = uint32(project), attributes.flags|inheritProject
+	if err := call(setAttributes); err != nil {
+		return err
+	}
+	// struct if_dqblk, with its block limits in KiB.
+	quota := struct {
+		hard, soft, space, inodesHard, inodesSoft, inodes, blockTime, inodeTime uint64
+		valid                                                                   uint32
+	}{hard: uint64(mib) << 10, inodesHard: inodes, valid: 1 | 4} // QIF_BLIMITS | QIF_ILIMITS
+	path, err := syscall.BytePtrFromString(device)
+	if err != nil {
+		return err
+	}
+	const setQuota, projectQuota = 0x800008, 2
+	if _, _, errno := syscall.Syscall6(syscall.SYS_QUOTACTL, setQuota<<8|projectQuota, uintptr(unsafe.Pointer(path)), uintptr(project), uintptr(unsafe.Pointer(&quota)), 0, 0); errno != 0 {
+		return fmt.Errorf("set a project quota on %s: %w", device, errno)
 	}
 	return nil
 }
@@ -271,6 +336,11 @@ func jobKeeper(spec jobSpec) int {
 	defer lock.Close()
 	defer removeJob(dir)
 	spec.Dir = dir
+	if spec.DiskMiB > 0 {
+		if err := limitDisk(work, dir, int(ids)/idsPerJob, spec.DiskMiB); err != nil {
+			return jobFailed(fmt.Errorf("limit the job's disk: %w", err))
+		}
+	}
 
 	user, err := layerUser(spec.Tree, spec.User)
 	if err != nil {
@@ -283,28 +353,154 @@ func jobKeeper(spec jobSpec) int {
 	if err := shareCPUs(jobs, dir, spec.CPUs); err != nil {
 		return jobFailed(fmt.Errorf("choose the job's cores: %w", err))
 	}
-	child := initCommand(spec, ids)
+	child, report, err := initCommand(spec, ids)
+	if err != nil {
+		return jobFailed(err)
+	}
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
-	code, _ := superviseInit(child)
-	return code
+	before := memoryEvents()
+	code, _ := superviseInit(child, report.close, spareKeeper)
+	// The second mark says that the status is the command's own. Nothing is written after it.
+	ended := func() {
+		if spec.Mark != "" {
+			fmt.Fprintln(os.Stderr, spec.Mark)
+		}
+	}
+	if status, ok := report.wait(); ok {
+		ended()
+		return status
+	}
+	if !report.ran {
+		return code
+	}
+	after := memoryEvents()
+	switch {
+	case after.oom > before.oom:
+		// The job reached its own limit, and the kernel ended it whole: that is its outcome, as in a guest of its own.
+		ended()
+		syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		return 128 + int(syscall.SIGKILL)
+	case after.kills > before.kills:
+		return jobFailed(fmt.Errorf("the guest ran out of memory, and its kernel ended the job within its own %d MiB", spec.MemoryMiB))
+	}
+	return jobFailed(fmt.Errorf("the job's first process ended with %d before its command did", code))
+}
+
+// spareKeeper keeps this launcher out of the job's end when memory runs out, so that it can say why the job ended. It
+// runs once the first process has started: a child inherits the lowest score its parent may give itself, and the job
+// must not have this one.
+func spareKeeper() { os.WriteFile("/proc/self/oom_score_adj", []byte("-1000"), 0) }
+
+// memoryEvents reads how often the job's cgroup reached its memory limit and how many of its processes the kernel ended
+// for want of memory, its own limit's or the guest's.
+func memoryEvents() (events struct{ oom, kills int }) {
+	dir, err := ownCgroup()
+	if err != nil {
+		return events
+	}
+	text, _ := os.ReadFile(filepath.Join(dir, "memory.events"))
+	for _, line := range strings.Split(string(text), "\n") {
+		name, value, _ := strings.Cut(line, " ")
+		count, _ := strconv.Atoi(value)
+		switch name {
+		case "oom":
+			events.oom = count
+		case "oom_kill":
+			events.kills = count
+		}
+	}
+	return events
+}
+
+// initReport is what the job's first process says of its command, on a pipe of its own: one byte once the command has
+// started, then the command's status. A job can only claim a status it could have exited with. When the first process
+// ends without the status, even after the command started, the command's outcome is unknown.
+type initReport struct {
+	writer *os.File
+	status chan int
+	ran    bool
+}
+
+// close lets go of the launcher's end of the pipe once the first process holds its own.
+func (r *initReport) close() { r.writer.Close() }
+
+// wait returns the command's status once the first process has gone, or false when it gave none.
+func (r *initReport) wait() (int, bool) {
+	r.writer.Close()
+	status, ok := <-r.status
+	return status, ok
+}
+
+// result returns the command's status and true, or a status of the launcher's own and false.
+func (r *initReport) result(code int) (int, bool) {
+	if status, ok := r.wait(); ok {
+		return status, true
+	}
+	if r.ran {
+		return jobFailed(fmt.Errorf("the job's first process ended with %d before its command did", code)), false
+	}
+	return code, false
 }
 
 // initCommand is the job's first process, in namespaces of its own.
-func initCommand(spec jobSpec, ids jobIDs) *exec.Cmd {
-	// The job can read this command line, and where its layer is kept is none of its business.
+func initCommand(spec jobSpec, ids jobIDs) (*exec.Cmd, *initReport, error) {
+	// The job can read this command line, and where its layer is kept or what its marks are is none of its business.
 	spec.Layer = layerSpec{}
+	mark := spec.Mark
+	spec.Mark = ""
 	if spec.Tree != "" {
 		spec.Tree = "layer"
 	}
 	child := exec.Command("/proc/self/exe")
 	child.Args = jobStageArgs("init", spec)
 	child.SysProcAttr = ids.namespace(syscall.CLONE_NEWNS | syscall.CLONE_NEWPID | syscall.CLONE_NEWIPC)
-	return child
+	report, err := reportFrom(child, func() {
+		if mark != "" {
+			fmt.Fprintln(os.Stderr, mark)
+		}
+	})
+	return child, report, err
+}
+
+// reportFrom gives child the write end of its report as descriptor 3 and reads the report as it comes. started runs
+// when the command has started, before the status can be known.
+func reportFrom(child *exec.Cmd, started func()) (*initReport, error) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	child.ExtraFiles = []*os.File{writer}
+	report := &initReport{writer: writer, status: make(chan int, 1)}
+	go func() {
+		defer reader.Close()
+		defer close(report.status)
+		var message [5]byte
+		if _, err := io.ReadFull(reader, message[:1]); err != nil || message[0] != initStarted {
+			return
+		}
+		report.ran = true
+		started()
+		if _, err := io.ReadFull(reader, message[1:]); err == nil {
+			report.status <- int(int32(binary.LittleEndian.Uint32(message[1:])))
+		}
+	}()
+	return report, nil
+}
+
+// initStarted is the byte the first process sends once the command has started. Its report is descriptor 3.
+const (
+	initStarted  = 'S'
+	initReportFD = 3
+)
+
+// reportToKeeper sends the keeper one part of the first process's report. The command never holds the pipe.
+func reportToKeeper(message []byte) {
+	syscall.Write(initReportFD, message)
 }
 
 // superviseInit returns the job's exit status and the last signal passed on to it.
 func superviseInit(child *exec.Cmd, started ...func()) (code int, received os.Signal) {
-	code = superviseJob(child, func(signal os.Signal) { received = signal; child.Process.Signal(signal) }, func() syscall.WaitStatus {
+	code, _ = superviseJob(child, func(signal os.Signal) { received = signal; child.Process.Signal(signal) }, func() syscall.WaitStatus {
 		for _, then := range started {
 			then()
 		}
@@ -557,20 +753,21 @@ func reapJobs(jobs string) {
 	}
 }
 
-// superviseJob starts child, passes on signals and returns its exit status, 128 plus the signal that ended it.
-func superviseJob(child *exec.Cmd, forward func(os.Signal), wait func() syscall.WaitStatus) int {
+// superviseJob starts child, passes on signals and returns its exit status, 128 plus the signal that ended it. The
+// status is the child's own, as a shell would give it, unless child could not be started for a reason of the launcher's.
+func superviseJob(child *exec.Cmd, forward func(os.Signal), wait func() syscall.WaitStatus) (code int, own bool) {
 	signals := make(chan os.Signal, 8)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2)
 	defer signal.Stop(signals)
 	if err := child.Start(); err != nil {
 		status := jobFailed(err)
-		if errors.Is(err, os.ErrNotExist) {
-			return 127
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+			return 127, true
 		}
-		if errors.Is(err, os.ErrPermission) {
-			return 126
+		if errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.ENOEXEC) {
+			return 126, true
 		}
-		return status
+		return status, false
 	}
 	ended := make(chan struct{})
 	go func() {
@@ -586,15 +783,17 @@ func superviseJob(child *exec.Cmd, forward func(os.Signal), wait func() syscall.
 	status := wait()
 	close(ended)
 	if status.Signaled() {
-		return 128 + int(status.Signal())
+		return 128 + int(status.Signal()), true
 	}
-	return status.ExitStatus()
+	return status.ExitStatus(), true
 }
 
 // jobInit is the first process of the job's PID namespace, as root of the job's user namespace. The kernel ends whatever
 // is left there when it exits.
 func jobInit(spec jobSpec) int {
 	runtime.LockOSThread()
+	// The keeper's report pipe is for this process alone.
+	syscall.CloseOnExec(initReportFD)
 	if spec.Setup {
 		// Whatever the job that asked for the setup had open stays with that job. The setup can take any file this
 		// process still holds.
@@ -624,6 +823,9 @@ func jobInit(spec jobSpec) int {
 		loadEnvironment()
 	}
 	applyEnvironment(spec.Environment)
+	if err := installAttributeFilter(); err != nil {
+		return jobFailed(fmt.Errorf("keep the job's files in its disk limit: %w", err))
+	}
 	child := exec.Command(spec.Command[0], spec.Command[1:]...)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	child.Dir = spec.Cwd
@@ -631,7 +833,10 @@ func jobInit(spec jobSpec) int {
 		child.Dir = user.home
 	}
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: user.cred}
-	return superviseJob(child, func(signal os.Signal) { syscall.Kill(-child.Process.Pid, signal.(syscall.Signal)) }, func() syscall.WaitStatus {
+	started := false
+	code, own := superviseJob(child, func(signal os.Signal) { syscall.Kill(-child.Process.Pid, signal.(syscall.Signal)) }, func() syscall.WaitStatus {
+		reportToKeeper([]byte{initStarted})
+		started = true
 		// The first process of a PID namespace inherits every orphan and must collect it when it ends.
 		for {
 			var status syscall.WaitStatus
@@ -640,10 +845,19 @@ func jobInit(spec jobSpec) int {
 			} else if err != nil && err != syscall.EINTR {
 				// The command cannot be gone without its status having been collected here.
 				jobFailed(fmt.Errorf("wait for the command: %w", err))
-				return syscall.WaitStatus(125 << 8)
+				os.Exit(125)
 			}
 		}
 	})
+	if own {
+		// A command that could not be executed, as a shell says with 126 or 127, starts and ends in one message.
+		message := binary.LittleEndian.AppendUint32([]byte{initStarted}, uint32(code))
+		if started {
+			message = message[1:]
+		}
+		reportToKeeper(message)
+	}
+	return code
 }
 
 // closeInherited closes the files this process was started with beyond its standard three. The runtime's own are all

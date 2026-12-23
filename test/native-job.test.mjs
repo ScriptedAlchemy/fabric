@@ -130,7 +130,7 @@ function inputAck(sequence, accepted = true) {
   return frame;
 }
 
-const hello = { protocol: 11, kernel: "7.3.10", arch: "arm64" };
+const hello = { protocol: 12, kernel: "7.3.10", arch: "arm64" };
 const startedGuest = { pid: 2, observed: { online: "0", present: "0", memTotalKiB: 1 << 20 } };
 const exited = { wallMs: 1, userMs: 0, systemMs: 0, exitCode: 0 };
 
@@ -166,7 +166,7 @@ test("legacy agents and image manifests are refused before a job is dispatched",
   }
   const manifest = agentProtocol => writeFile(join(directory, "manifest.json"), JSON.stringify({
     format: 1, architecture, pageSize: 4096, agentProtocol, kernel, initramfs: "initramfs.cpio.gz", files }));
-  for (const [label, protocol] of [["published", 8], ["disk-only", 9], ["mapping-only", 9], ["isolated-only", 10]]) {
+  for (const [label, protocol] of [["published", 8], ["disk-only", 9], ["mapping-only", 9], ["isolated-only", 10], ["unlimited-disk", 11]]) {
     await t.test(label, async () => {
       const vm = simulatedVm();
       const ran = simulate(vm);
@@ -176,10 +176,10 @@ test("legacy agents and image manifests are refused before a job is dispatched",
       for (let next; (next = await vm.next().catch(() => undefined));) sent.push(next[0]);
       assert.deepEqual(sent, []);
       await manifest(protocol);
-      await assert.rejects(checkNativeImage(directory), new RegExp(`agent speaks protocol ${protocol} and this host speaks 11`));
+      await assert.rejects(checkNativeImage(directory), new RegExp(`agent speaks protocol ${protocol} and this host speaks 12`));
     });
   }
-  await manifest(11);
+  await manifest(12);
   assert.equal((await checkNativeImage(directory)).kernel, kernel);
   // A kernel from another build, beside an intact initramfs and manifest.
   await writeFile(join(directory, kernel), "K".repeat(kernel.length));
