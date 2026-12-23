@@ -17,8 +17,11 @@ function offeredBackends({ capabilities: { backends, unavailable }, offer }: Rea
   return unavailable.filter(entry => entry.why === why);
 }
 
+/** What the origin of a jobs Span gets. It relays output and starts nothing else. */
+export const jobsOriginSize = { cpus: 2, memoryMiB: 1024 };
+
 function guestRequest(record: Environment, views: readonly ProviderView[], root?: GuestRoot) {
-  const backend = record.image ? "native-vm" : record.backend;
+  const backend = record.image || record.root ? "native-vm" : record.backend;
   const needs = record.requires && requirements(record.requires);
   const job = { where: { kind: "any" as const }, backend, cpus: record.cpus, memoryMiB: record.memoryMiB, network: record.network, root };
   const ready = views.filter(view => view.state === "ready");
@@ -38,25 +41,28 @@ function guestRequest(record: Environment, views: readonly ProviderView[], root?
     if (needs && !matchesRequirements(needs, offered)) return;
     const native = runsNativeSpan(offered);
     const memoryMiB = request.memoryMiB ?? Math.min(2048, capabilities.limits.maxGuestMemoryMiB);
-    if (backend === "native-vm" && (!native || memoryMiB < nativeVmMinimumMiB || (record.image && !offer.roots))) return;
+    if (backend === "native-vm" && (!native || memoryMiB < nativeVmMinimumMiB || ((record.image || record.root) && !offer.roots))) return;
     if (backend !== "wasm" && native && memoryMiB >= nativeVmMinimumMiB && capabilities.nativeAdmissionRefusal) return;
     // Span uses Wasm on hosts where its ARM64 native agent cannot run.
     const portable = <T extends { kind: string }>(backends: readonly T[]) => backends.filter(backend => backend.kind !== "native-vm");
     return native ? view : { ...view, capabilities: { ...capabilities,
       backends: portable(capabilities.backends), unavailable: portable(capabilities.unavailable) } };
   };
-  return { job, span, names, requested, sharedMemory, suited,
-    initial: names.length ? { ...job, memoryMiB: sharedMemory(requested) } : job };
+  const initial = names.length ? { ...job, memoryMiB: sharedMemory(requested) } : job;
+  // The origin of a jobs Span runs none of them, so its caller names it first and it stays small.
+  const small = record.jobs && names.length ? requested[0] : undefined;
+  return { job, span, names, requested, sharedMemory, suited, small,
+    sizedFor: (view: ReadyProviderView): typeof job => view === small ? { ...initial, ...jobsOriginSize } : initial };
 }
 
 export function placeEnvironment(record: Environment, views: readonly ProviderView[], root?: GuestRoot) {
-  const { job, span, names, requested, sharedMemory, suited, initial } = guestRequest(record, views, root);
+  const { job, span, names, requested, sharedMemory, suited, small, sizedFor } = guestRequest(record, views, root);
   const eligible = (request: typeof job, view: ReadyProviderView) => {
     const candidate = suited(request, view);
     return candidate && placeFleetJob(request, [candidate])?.view;
   };
   const candidates = requested.flatMap(view => {
-    const candidate = eligible(initial, view);
+    const candidate = eligible(sizedFor(view), view);
     if (candidate) return [candidate];
     if (names.length) throw new Error(`Provider ${view.capabilities.name} cannot admit ${record.name}. Check fabric status before retrying.`);
     return [];
@@ -68,7 +74,7 @@ export function placeEnvironment(record: Environment, views: readonly ProviderVi
   }
   const sized = { ...job, memoryMiB: sharedMemory(candidates) };
   const members = names.length ? candidates : candidates.filter(view => eligible(sized, view));
-  const origin = placeFleetJob(sized, members)?.view;
+  const origin = small ? members[0] : placeFleetJob(sized, members)?.view;
   if (members.length < 2 || !origin) {
     throw new Error(`Environment ${record.name} needs at least two ready Span providers that can admit its guest. Check fabric status before retrying.`);
   }
@@ -79,10 +85,10 @@ export function placeEnvironment(record: Environment, views: readonly ProviderVi
 
 /** Why capacity is short now on providers that can run this guest later. Undefined when waiting cannot help. */
 function capacityWait(record: Environment, views: readonly ProviderView[], root?: GuestRoot) {
-  const { span, names, requested, suited, initial } = guestRequest(record, views, root);
+  const { span, names, requested, suited, sizedFor } = guestRequest(record, views, root);
   const possible = requested.flatMap(view => {
-    const candidate = suited(initial, view);
-    const guest = candidate && evaluateGuest(initial, candidate, false);
+    const candidate = suited(sizedFor(view), view);
+    const guest = candidate && evaluateGuest(sizedFor(view), candidate, false);
     return !guest || guest.verdict === "incompatible" ? [] : [{ name: view.capabilities.name, why: guest.why }];
   });
   if (possible.length < (names.length || (span ? 2 : 1))) return;

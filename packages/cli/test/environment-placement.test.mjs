@@ -162,3 +162,15 @@ test("an environment no provider can ever run is refused without waiting", async
     assert.equal(registry.refreshes, 0);
   }
 });
+
+test("the first provider of a jobs Span is its small origin and needs no room for a full member", () => {
+  const native = { backends: [...providerCapabilities.backends, nativeBackend], limits: { ...providerCapabilities.limits, cores: 8, maxGuestMemoryMiB: 8192 } };
+  const room = { freeCores: 8, freeMemoryMiB: 8192, freeGuestBudgetMiB: 8192, roots: { cached: [], stagingBytes: 0 } };
+  const small = provider("a", { ...room, freeCores: 2, freeMemoryMiB: 1024, freeGuestBudgetMiB: 1024 }, native);
+  const views = [provider("b", room, native), provider("c", room, native), small];
+  const record = { name: "live", placement: "span", members: ["a", "b", "c"], root: "/root.tar", jobs: true, cpus: 8, memoryMiB: 8192 };
+  const placed = placeEnvironment(record, views);
+  assert.deepEqual(placed.providers.map(view => view.capabilities.name), ["a", "b", "c"]);
+  assert.equal(placed.memoryMiB, 8192);
+  assert.throws(() => placeEnvironment({ ...record, members: ["b", "a", "c"] }, views), /Provider a cannot admit/);
+});
