@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { lstat, readdir, readlink, realpath, rm, rmdir, unlink } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as delay } from "node:timers/promises";
@@ -33,6 +34,12 @@ export const isHomeEntry = (name: string) => homeNames.has(name) || homeForms.te
 const machineNames = /^(?:caches|checkouts|git|images)$/;
 /** The native helpers' cache: verified helpers by digest, images and disks of local guests, and the machine directory. */
 const cacheNames = /^(?:images|work-disks|[0-9a-f]{64})$/;
+/** Images with their locks and pins, and layers, where earlier builds shared them. Nothing uses that directory now. */
+const earlierImageNames = /^(?:layers|[0-9a-f]{64}(?:\.[\w.-]+)?)$/;
+export function earlierImages() {
+  const caches = process.env.XDG_CACHE_HOME || join(homedir(), process.platform === "darwin" ? "Library/Caches" : ".cache");
+  return join(caches, "fabric", "images");
+}
 
 export interface RunningProcess { readonly pid: number; readonly parent: number; readonly command: string }
 
@@ -95,7 +102,7 @@ async function ownDirectory(path: string) {
 async function removeIfEmpty(path: string) {
   try { await rmdir(path); }
   catch (error) {
-    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(String(field(error, "code")))) throw error;
+    if (!["ENOENT", "ENOTDIR", "ENOTEMPTY", "EEXIST"].includes(String(field(error, "code")))) throw error;
   }
 }
 
@@ -178,17 +185,22 @@ export async function planUninstall({ layout = serviceLayout(), run, processes =
     } else unproven.push({ path: home, why: "no private directory with a readable Fabric identity, which shows that it is a home" });
   }
 
-  const cache = cacheDirectory(), machine = machineDirectory();
-  for (const [what, path, ours] of [["shared caches", machine, machineNames], ["helper cache", cache, cacheNames]] as const) {
+  const cache = cacheDirectory(), machine = machineDirectory(), earlier = earlierImages();
+  for (const [what, path, ours] of [["shared caches", machine, machineNames], ["helper cache", cache, cacheNames],
+    ["images of earlier builds", earlier, earlierImageNames]] as const) {
     if (!await present(path)) continue;
     if (!await ownDirectory(path)) {
       unproven.push({ path, why: "others can write to it, so it can hold files that are not Fabric's" });
       continue;
     }
-    const names = (await readdir(path)).filter(name => ours.test(name));
+    const all = await readdir(path), names = all.filter(name => ours.test(name));
     let bytes = 0;
     for (const name of names) bytes += await diskUsage(join(path, name), seen, unreadable);
-    if (names.length) targets.push({ what, path, bytes, notes: [], remove: () => removeNamed(path, name => ours.test(name)) });
+    if (names.length || !all.length) targets.push({ what, path, bytes, notes: [], async remove() {
+      const kept = await removeNamed(path, name => ours.test(name));
+      for (const parent of [cache, dirname(earlier)]) await removeIfEmpty(parent);
+      return kept;
+    } });
   }
 
   const log = await present(layout.logPath);

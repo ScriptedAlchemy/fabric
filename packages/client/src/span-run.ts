@@ -19,6 +19,8 @@ export interface SpanRunOptions {
    */
   onStdout?: (chunk: Uint8Array) => void | Promise<void>;
   onStderr?: (chunk: Uint8Array) => void | Promise<void>;
+  /** Runs beside the span's other commands instead of after them. */
+  background?: boolean;
   /** Kills the command, the processes it placed on other members and the stubs that stand for them. */
   signal?: AbortSignal;
 }
@@ -46,9 +48,8 @@ async function* once(bytes: Uint8Array) {
 }
 
 /** Run one command in the span's origin, as machine.run runs one in a guest, and wait for it to end. */
-export async function runOnSpan(span: Span, command: string, args: readonly string[] = [], options: SpanRunOptions = {},
-  background = false): Promise<SpanCommandResult> {
-  const { stdin, env = {}, cwd = "", onStdout, onStderr, signal } = options;
+export async function runOnSpan(span: Span, command: string, args: readonly string[] = [], options: SpanRunOptions = {}): Promise<SpanCommandResult> {
+  const { stdin, env = {}, cwd = "", onStdout, onStderr, signal, background = false } = options;
   signal?.throwIfAborted();
   const collected = captureOutput();
   const callbacks = { 1: onStdout, 2: onStderr };

@@ -184,18 +184,56 @@ func lockFile(path string, how int, waiting func()) (*os.File, error) {
 	}
 }
 
-// writeWhole publishes a small file by one rename.
-func writeWhole(path string, data []byte) error {
-	temporary := path + ".new"
-	file, err := os.OpenFile(temporary, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+// renewLock takes a lock again and again until its file is closed. The store's owner closes files that were idle for 30
+// minutes, and their locks go with them. Taking the lock counts as use.
+func renewLock(file *os.File, every time.Duration) {
+	lock, err := file.SyscallConn()
+	if err != nil {
+		return
+	}
+	go func() {
+		for range time.Tick(every) {
+			if lock.Control(func(fd uintptr) { syscall.Flock(int(fd), syscall.LOCK_EX|syscall.LOCK_NB) }) != nil {
+				return
+			}
+		}
+	}()
+}
+
+// writeWhole publishes a file by one rename. Two guests that write the same one never mix their bytes, even where they
+// share no locks.
+func (s layerStore) writeWhole(write func(*os.File) (path string, err error)) error {
+	file, err := os.CreateTemp(s.path("blobs", ""), "new-*")
 	if err != nil {
 		return err
 	}
+	defer os.Remove(file.Name())
+	path, err := write(file)
+	if err = errors.Join(err, file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
+}
+
+func (s layerStore) writeSmall(kind, name string, data []byte) error {
+	return s.writeWhole(func(file *os.File) (string, error) {
+		_, err := file.Write(data)
+		return s.path(kind, name), err
+	})
+}
+
+// writeLocal publishes a small file on this guest by one rename, with a temporary of its own.
+func writeLocal(path string, data []byte) error {
+	file, err := os.CreateTemp(filepath.Dir(path), "new-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
 	_, err = file.Write(data)
 	if err = errors.Join(err, file.Sync(), file.Close()); err != nil {
 		return err
 	}
-	return os.Rename(temporary, path)
+	return os.Rename(file.Name(), path)
 }
 
 // useLayer returns the directory of the setup's layer on this guest and a lock that keeps it there. run performs the
@@ -249,6 +287,7 @@ func obtainLayer(store layerStore, spec layerSpec, key, before string, files []s
 		return err
 	}
 	defer lock.Close()
+	renewLock(lock, 5*time.Minute)
 	logPath := store.path("logs", key)
 	if record, found := store.record(key); found {
 		start := time.Now()
@@ -299,13 +338,13 @@ func makeLayer(store layerStore, spec layerSpec, key string, files []setupFile, 
 	}
 	defer done()
 	ran := time.Since(start)
-	record, err := packLayer(store, key, changes)
+	record, err := packLayer(store, changes)
 	if err != nil {
 		return record, fmt.Errorf("keep the setup's changes: %w", err)
 	}
 	record.Base, record.Script, record.Built = spec.Base, spec.Script, time.Now().UTC()
 	data, _ := json.Marshal(record)
-	if err := writeWhole(store.path("keys", key), data); err != nil {
+	if err := store.writeSmall("keys", key, data); err != nil {
 		return record, fmt.Errorf("keep the setup's changes: %w", err)
 	}
 	say(fmt.Sprintf("setup took %.1f s, kept %d MiB in %.1f s", ran.Seconds(), record.Bytes>>20, (time.Since(start) - ran).Seconds()))
@@ -326,8 +365,8 @@ func (w lossyWriter) Write(p []byte) (int, error) {
 // for other guests, and on this guest's disk in case the store is full. A cancelled attempt says nothing about the next.
 func recordFailure(store layerStore, key, tree string, reason error) {
 	note := []byte(rand.Text() + "\n" + strings.ReplaceAll(reason.Error(), "\n", " ") + "\n")
-	writeWhole(tree+".failed", note)
-	writeWhole(store.path("failed", key), note)
+	writeLocal(tree+".failed", note)
+	_ = store.writeSmall("failed", key, note)
 }
 
 // lastFailure changes with every failed attempt that this guest can know of.
@@ -701,23 +740,19 @@ func setAttribute(file *os.File, name string, value []byte) error {
 	return nil
 }
 
-// packLayer stores the changes under the digest of their archive. The caller holds the key's lock.
-func packLayer(store layerStore, key, changes string) (layerRecord, error) {
-	temporary := store.path("blobs", "new-"+key)
-	file, err := os.OpenFile(temporary, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
-		return layerRecord{}, err
-	}
-	defer os.Remove(temporary)
-	hash := sha256.New()
-	buffer := bufio.NewWriterSize(io.MultiWriter(file, hash), 1<<20)
-	err = errors.Join(writeLayer(buffer, changes), buffer.Flush(), file.Sync())
-	bytes, sizeErr := file.Seek(0, io.SeekCurrent)
-	if err = errors.Join(err, sizeErr, file.Close()); err != nil {
-		return layerRecord{}, err
-	}
-	digest := hex.EncodeToString(hash.Sum(nil))
-	return layerRecord{Digest: digest, Bytes: bytes}, os.Rename(temporary, store.path("blobs", digest))
+// packLayer stores the changes under the digest of their archive.
+func packLayer(store layerStore, changes string) (record layerRecord, err error) {
+	err = store.writeWhole(func(file *os.File) (string, error) {
+		hash := sha256.New()
+		buffer := bufio.NewWriterSize(io.MultiWriter(file, hash), 1<<20)
+		if err := errors.Join(writeLayer(buffer, changes), buffer.Flush()); err != nil {
+			return "", err
+		}
+		record.Digest = hex.EncodeToString(hash.Sum(nil))
+		record.Bytes, err = file.Seek(0, io.SeekCurrent)
+		return store.path("blobs", record.Digest), err
+	})
+	return record, err
 }
 
 var errBadLayer = errors.New("the stored layer is missing or damaged")

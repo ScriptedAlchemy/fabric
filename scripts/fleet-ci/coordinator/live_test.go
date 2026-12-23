@@ -38,11 +38,15 @@ type fakeGitHub struct {
 	registered []string
 	mintErr    error
 	acquireErr error
+	refused    map[int64]bool // Offers it answers with an error.
+	taken      map[int64]bool
+	loseReply  bool // The next take succeeds without an answer.
 	removeErr  error
 }
 
 func newFakeGitHub(p pool) *fakeGitHub {
-	return &fakeGitHub{set: testSet(p), runners: map[string]int{}, busy: map[string]bool{}}
+	return &fakeGitHub{set: testSet(p), runners: map[string]int{}, busy: map[string]bool{},
+		refused: map[int64]bool{}, taken: map[int64]bool{}}
 }
 
 func (f *fakeGitHub) GetRunnerScaleSetByID(context.Context, int) (*scaleset.RunnerScaleSet, error) {
@@ -53,7 +57,19 @@ func (f *fakeGitHub) AcquireJobs(_ context.Context, ids []int64) ([]int64, error
 	if f.acquireErr != nil {
 		return nil, f.acquireErr
 	}
-	f.set.Statistics.TotalAssignedJobs += len(ids)
+	if slices.ContainsFunc(ids, func(id int64) bool { return f.refused[id] }) {
+		return nil, errors.New("HTTP 404")
+	}
+	for _, id := range ids {
+		if !f.taken[id] {
+			f.taken[id] = true
+			f.set.Statistics.TotalAssignedJobs++
+		}
+	}
+	if f.loseReply {
+		f.loseReply = false
+		return nil, errors.New("connection reset")
+	}
 	return ids, nil
 }
 
@@ -181,7 +197,10 @@ func newLiveFixture(t *testing.T) *liveFixture {
 
 // restart replaces the dispatcher with a new one that knows only what was saved.
 func (f *liveFixture) restart(c spanConfig, dir string) {
-	d := newDispatcher(testPool(), c, dir, func() {})
+	d, err := newDispatcher(testPool(), c, dir, func() {})
+	if err != nil {
+		f.t.Fatal(err)
+	}
 	d.spans, d.now = f.fake, func() time.Time { return f.clock }
 	d.hosts = func() hostSnapshot {
 		machines := map[string]hostLoad{"": f.host}
@@ -195,9 +214,6 @@ func (f *liveFixture) restart(c spanConfig, dir string) {
 		return hostSnapshot{f.clock, machines}
 	}
 	d.client, d.session, d.max = f.github, f.github, func(n int) { f.offered = n }
-	if err := d.loadOffers(); err != nil {
-		f.t.Fatal(err)
-	}
 	f.dispatcher = d
 }
 
@@ -329,6 +345,23 @@ func TestALostRunnerIsNeverReplacedWhileGitHubCountsItsJob(t *testing.T) {
 	f.step(2*heartbeat, nil)
 	if f.github.runners[name] != 0 || len(f.fake.started) != 2 {
 		t.Fatalf("after GitHub ended the job: registrations %v, %d starts", f.github.runners, len(f.fake.started))
+	}
+}
+
+func TestALostRunnersJobIsHeldBetweenRemovalRetries(t *testing.T) {
+	f := opened(t, 20, 60000)
+	f.step(liveTick, jobAvailable(1))
+	// The runner took its job, but GitHub's count of running jobs does not show that yet.
+	name := f.fake.started[0].ID
+	f.github.busy[name] = true
+	f.step(provenAfter, nil)
+	jobs := f.fake.span("span-1").status.Jobs
+	jobs[name] = SpanJob{Member: jobs[name].Member, Done: true, Lost: true}
+	for range 2 * int(retryAfter/liveTick) {
+		f.step(liveTick, &scaleset.RunnerScaleSetMessage{})
+		if len(f.fake.started) != 1 {
+			t.Fatal("started a second runner for a job that a lost runner may still have")
+		}
 	}
 }
 
@@ -731,6 +764,70 @@ func TestAnOfferOutlivesTheMessageThatBroughtIt(t *testing.T) {
 	f.step(liveTick, jobAvailable())
 	if len(f.offers) != 0 {
 		t.Fatalf("kept a void offer %v", f.offers)
+	}
+}
+
+func TestABadOfferHoldsUpNoOtherJob(t *testing.T) {
+	f := opened(t, 20, 60000)
+	for _, bad := range []int64{1, 2, 3} {
+		f.github.refused[bad] = true
+	}
+	f.step(liveTick, jobAvailable(1, 4, 2, 5, 3))
+	// Every offer gets its own request once the shared one has failed, and each bad one costs at most one tick.
+	for range 5 {
+		f.step(liveTick, nil)
+	}
+	if !f.github.taken[4] || !f.github.taken[5] || len(f.fake.started) != 2 || len(f.offers) != 3 {
+		t.Fatalf("took %v with %d starts, offers left %v", f.github.taken, len(f.fake.started), f.offers)
+	}
+	// A later job starts at once, whatever pause the bad ones are in.
+	for id := int64(6); id < 10; id++ {
+		f.step(longestRetry/2, jobAvailable(id))
+		if !f.github.taken[id] {
+			t.Fatalf("job %d waits behind bad offers", id)
+		}
+		f.github.set.Statistics.TotalAssignedJobs = 0
+		f.fake.span("span-1").status.Jobs = map[string]SpanJob{}
+		f.step(liveTick, nil)
+	}
+	// Bad offers alone are no waiting jobs, so the signal stays up, and they are still asked for now and then.
+	if up, changes := f.watch(time.Hour, func() {}); changes != 0 || up < time.Hour {
+		t.Fatalf("up for %s with %d changes beside bad offers", up, changes)
+	}
+	clear(f.github.refused)
+	f.watch(longestRetry+heartbeat, func() {})
+	if len(f.offers) != 0 {
+		t.Fatalf("never asked again for %v", f.offers)
+	}
+}
+
+func TestATakeWithoutAnAnswerStartsOneRunner(t *testing.T) {
+	for _, tc := range []struct {
+		jobs    []int64
+		restart bool
+	}{{[]int64{1}, false}, {[]int64{1, 2}, false}, {[]int64{1, 2}, true}} {
+		f, jobs := opened(t, 20, 60000), tc.jobs
+		f.github.loseReply = true
+		f.step(liveTick, jobAvailable(jobs...))
+		if len(f.offers) != len(jobs) || len(f.fake.started) != 0 {
+			t.Fatalf("after a lost reply: offers %v, %d starts", f.offers, len(f.fake.started))
+		}
+		if tc.restart {
+			f.restart(f.next.Config, f.dir)
+		}
+		f.watch(5*time.Minute, func() {})
+		if len(f.offers) != 0 || len(f.fake.started) != len(jobs) {
+			t.Fatalf("%d starts for %d jobs, offers left %v", len(f.fake.started), len(jobs), f.offers)
+		}
+	}
+}
+
+func TestARepeatedOfferIsTakenOnce(t *testing.T) {
+	f := newLiveFixture(t)
+	f.step(0, jobAvailable(1, 2))
+	f.step(liveTick, jobAvailable(2, 1))
+	if len(f.offers) != 2 {
+		t.Fatalf("two jobs offered twice are kept as %v", f.offers)
 	}
 }
 

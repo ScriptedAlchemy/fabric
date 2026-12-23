@@ -300,6 +300,36 @@ func TestJobsThatWaitedShareOneFailureAndTheNextTriesAgain(t *testing.T) {
 	}
 }
 
+func TestARenewedLockComesBackUntilItsFileCloses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lock")
+	held, err := lockFile(path, syscall.LOCK_EX, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	free := func() bool {
+		if syscall.Flock(int(other.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+			return false
+		}
+		syscall.Flock(int(other.Fd()), syscall.LOCK_UN)
+		return true
+	}
+	renewLock(held, time.Millisecond)
+	// The owner of the store dropped the lock.
+	syscall.Flock(int(held.Fd()), syscall.LOCK_UN)
+	for free() {
+		time.Sleep(time.Millisecond)
+	}
+	held.Close()
+	for !free() {
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestOnlyWhatASetupChangedInTheEnvironmentReachesAJob(t *testing.T) {
 	image := "PATH=/usr/bin:/bin\nLANG=C\n"
 	if changed := changedEnvironment(image, image); len(changed) != 0 {

@@ -59,6 +59,7 @@ const guestJobFields = [
   "workspaceChanges",
   "workspaceEdits",
   "workspaceOverlay",
+  "machineStore",
   "root",
   "architecture",
   "standing",
@@ -196,6 +197,8 @@ function mountsAt(value: unknown, path: string): ParseResult<Mount[]> {
 
 /** Where a guest finds its job's named inputs, one file for each name. */
 export const jobInputsAt = "/fabric/inputs";
+/** Where a native guest that asks for it finds its provider's machine store. */
+export const machineStoreAt = "/fabric/machine" as const;
 export const jobInputPath = (name: string) => `${jobInputsAt}/${name}`;
 /** A job that needs more files than this mounts a directory export instead. */
 export const maxJobInputs = 256;
@@ -464,6 +467,15 @@ function parseGuestJob(record: Record<string, unknown>, path: string): ParseResu
         "A standing guest takes jobs that name a project and have a fleet root and read-only mounts, without workspace changes or an overlay.");
     }
     job.standing = record.standing;
+  }
+  if (Object.hasOwn(record, "machineStore")) {
+    if (record.machineStore !== true || !(job.root || job.architecture || job.backend === "native-vm")) {
+      return fail(child(path, "machineStore"), "invalid-value", "The machine store is true on a native-vm job.");
+    }
+    if (job.standing !== undefined) {
+      return fail(child(path, "machineStore"), "invalid-value", "A standing job cannot mount the machine store.");
+    }
+    job.machineStore = true;
   }
   return ok(job);
 }

@@ -25,6 +25,8 @@ import { projectExport } from "./project.ts";
 import { parseSpanScratch, releaseSpanScratch } from "./span-scratch.ts";
 import { openSpan } from "./span-open.ts";
 import type { OpenSpan } from "./span-open.ts";
+import { jobsOriginSize } from "./environment-placement.ts";
+import { liveLimits, publishLiveSpan, retireLiveSpan, sharePath } from "./live-span.ts";
 import { guestAdmissionMs } from "./usage.ts";
 import { namedReadyProvider } from "./provider-names.ts";
 
@@ -109,6 +111,8 @@ export async function stopSession(home: string, path: string, record: Environmen
   await recoverSession(home, path, record, "stop");
 }
 
+const shareExport = (record: EnvironmentRecord, index: number) => `env-${record.id}-share${index}`;
+
 export async function recoverSession(home: string, path: string, record: EnvironmentRecord, action: "start" | "stop") {
   using lease = requireLock(join(path, "runtime.sqlite"), `The session for ${record.name} is still active. Retry fabric env stop ${record.name}.`);
   const owner = await sessionOwner(path, record);
@@ -116,7 +120,10 @@ export async function recoverSession(home: string, path: string, record: Environ
     if (action === "start" && !owner.publicationId) {
       throw new Error(`The previous session was interrupted without a publication ID. Run fabric env stop ${record.name} before restarting.`);
     }
-    await withdrawWorkspace(home, path, record, publicationId => withdrawExport(home, "env-" + record.id, publicationId));
+    await withdrawWorkspace(home, path, record, async publicationId => {
+      for (const index of (record.shares ?? []).keys()) await withdrawExport(home, shareExport(record, index));
+      await withdrawExport(home, "env-" + record.id, publicationId);
+    });
   }
   await clearSocket(path);
   return !!owner;
@@ -135,6 +142,11 @@ export async function guestSession(home: string, path: string, record: Environme
   }
   const { registry, self } = await discoverMembership(home);
   signal.throwIfAborted();
+  // A jobs Span opens with the machines that are there. Its origin has to be.
+  const absent = () => record.jobs ? (record.members ?? []).slice(1).filter(name => !registry.list().some(view =>
+    view.state === "ready" && (view.capabilities.name === name || view.capabilities.id === name))) : [];
+  const missing = absent();
+  if (record.members && missing.length < record.members.length - 1) record = { ...record, members: record.members.filter(name => !missing.includes(name)) };
   const resources = new AsyncDisposableStack();
   try {
     let image = record.image;
@@ -142,14 +154,17 @@ export async function guestSession(home: string, path: string, record: Environme
     let chosen: readonly import("@fabric/contract").ReadyProviderView[];
     const { placeEnvironmentWhenReady } = await import("./environment-placement.ts");
     let told = false;
-    const waiting = { signal, deadlineAt: performance.now() + guestAdmissionMs(image !== undefined),
+    const waiting = { signal, deadlineAt: performance.now() + guestAdmissionMs(image !== undefined || record.root !== undefined),
       onWait: (why: string) => {
         if (told) return;
         told = true;
         onWait?.(why);
       } };
     if (record.placement) {
-      let placement = await placeEnvironmentWhenReady(record, registry, waiting);
+      const { readLocalRoot } = await import("./root-architecture.ts");
+      const placed = record.root === undefined ? record
+        : { ...record, architecture: (await readLocalRoot(record.root, waiting.deadlineAt, signal)).architecture };
+      let placement = await placeEnvironmentWhenReady(placed, registry, waiting);
       if (image !== undefined) {
         const { inspectContainerImage, prepareImageArchive } = await import("./container-image.ts");
         const inspected = await inspectContainerImage(image, "linux/arm64", signal);
@@ -181,21 +196,42 @@ export async function guestSession(home: string, path: string, record: Environme
     });
     resources.defer(() => withdrawWorkspace(home, path, record, () => publication[Symbol.asyncDispose]()));
     signal.throwIfAborted();
-    const span = resources.use(await openSpan({ home, providers, mounts: [publication.mount], signal,
+    const mounts = [publication.mount];
+    for (const [index, directory] of (record.shares ?? []).entries()) {
+      mounts.push(resources.use(await projectExport(home, { directory, providers, name: shareExport(record, index), mode: "ro", at: sharePath(index), signal })).mount);
+    }
+    const retired = Promise.withResolvers<void>();
+    const span = resources.use(await openSpan({ home, providers, mounts, signal,
       ...(record.cpus && { cpus: record.cpus }), ...(memoryMiB && { memoryMiB }),
       ...(record.backend && { backend: record.backend }), ...(record.network && { network: record.network }),
-      ...(image && { image }) }, {
+      ...(image && { image }), ...(record.root && { root: record.root }), ...(record.jobs && providers.length > 1 && { originSize: jobsOriginSize }),
+      ...(record.jobs && { machineStore: true, onDiagnostic: (_provider: unknown, text: string) => {
+        // The others finish their jobs. A new Span has every machine that is there again.
+        if (text.startsWith("fabric-span: this member was lost")) retired.resolve();
+      } }) }, {
       id: record.id, record: scratch => privateWrite(owner, JSON.stringify({ ...session, scratch })),
     }));
-    return { run: span.run, cache, ended: Promise.race([span.ended(), publication.closed]), provider: session.providers.join(", "), close: () => resources.disposeAsync() };
+    if (record.jobs) {
+      // The worker has no output. Say why the guests every later job would have used are gone.
+      resources.defer(async () => {
+        const { error } = await span.close();
+        if (error) await privateWrite(join(path, "last-error"), `${new Date().toISOString()} ${error}\n`);
+      });
+      resources.defer(await publishLiveSpan(home, path, record, chosen, span, signal));
+    }
+    return { run: span.run, cache, ended: Promise.race([span.ended(), publication.closed]), retired: retired.promise,
+      ...(missing.length && { async returned() { await registry.refresh(); return absent().length < missing.length; } }), provider: session.providers.join(", "), close: () => resources.disposeAsync() };
   } catch (error) { await resources.disposeAsync(); throw error; }
 }
 
-type Session = { run: OpenSpan["run"]; cache?: Record<string, string> | undefined; ended?: Promise<void>; provider?: string; close(): Promise<void> };
+type Session = { run: OpenSpan["run"]; cache?: Record<string, string> | undefined; ended?: Promise<void>; retired?: Promise<void>; returned?(): Promise<boolean>; provider?: string; close(): Promise<void> };
 
+export class EnvironmentRefused extends Error {}
+/** Nothing answered at the environment's socket, so no command was sent. */
+export class EnvironmentUnavailable extends Error {}
 export class EnvironmentOutcomeUnknown extends Error {}
 
-function finishCommand(bytes: Buffer, job?: JobContext) {
+function finishCommand(bytes: Buffer, job?: Omit<JobContext, "job">) {
   const decoded = decodeJsonText(bytes.toString());
   const value = decoded.ok && decoded.value;
   if (!value || typeof value !== "object" || !("code" in value) ||
@@ -271,11 +307,13 @@ function commandReceipt(result: Awaited<ReturnType<Session["run"]>>, provider?: 
     if (process.userMs !== null && process.systemMs !== null) cpuMs = (cpuMs ?? 0) + process.userMs + process.systemMs;
     if (process.maxRssKiB !== null) maxRssKiB = Math.max(maxRssKiB ?? 0, process.maxRssKiB);
   }
+  // A placed process without a confirmed exit ended with its member. The command that waited for it sees a plain kill.
+  const lost = result.processes.flatMap(({ exit }) => "error" in exit ? [exit.error] : [])[0];
   return Buffer.from(JSON.stringify({
     code: result.exitCode ?? (result.signal ? 128 + result.signal : null),
     ...(result.neverStarted && { neverStarted: true }),
     ...(result.error && { error: result.error.slice(0, 4096) }),
-    processes: result.processes.length, cpuMs, maxRssKiB, provider, byProvider: [...byProvider.values()], signal: result.signal,
+    ...(lost && { lost: lost.slice(0, 4096) }), processes: result.processes.length, cpuMs, maxRssKiB, provider, byProvider: [...byProvider.values()], signal: result.signal,
   }));
 }
 
@@ -296,7 +334,7 @@ async function runRequest(req: IncomingMessage, res: ServerResponse, session: Se
   }
   commandHeaders(res, session);
   try {
-    const result = await session.run(argv[0]!, argv.slice(1), { cwd: "/workspace", signal: runSignal, env: workspaceEnv(record, session.cache),
+    const result = await session.run(argv[0]!, argv.slice(1), { cwd: "/workspace", signal: runSignal, ...(record.jobs && { background: true }), env: workspaceEnv(record, session.cache),
       ...(req.headers["x-fabric-stdin"] === "1" && { stdin: stdin() }), onStdout: b => frame(1, b), onStderr: b => frame(2, b) });
     if (result.error && result.neverStarted) await frame(2, Buffer.from(`fabric: ${result.error}\n`));
     await frame(3, commandReceipt(result, session.provider));
@@ -373,6 +411,15 @@ export async function serveEnvironment(path: string, identity: string, signal: A
     clearIdleTimer();
     ended.resolve();
   };
+  // A jobs Span ends by itself: before its providers would end it, when a member is lost, or when an update retires it.
+  let retiring = false;
+  const retire = async () => {
+    if (retiring) return;
+    retiring = true;
+    await retireLiveSpan(path);
+    setTimeout(beginStop, liveLimits.finishWithinMs).unref();
+    if (!activeCommands) beginStop();
+  };
   const armIdleTimer = () => {
     clearIdleTimer();
     if (record.idleTimeoutMs === undefined || stopping || signal.aborted || stop.signal.aborted || activeCommands || shell?.attached) return;
@@ -388,7 +435,9 @@ export async function serveEnvironment(path: string, identity: string, signal: A
   };
   const endCommand = () => {
     activeCommands -= 1;
-    if (activeCommands === 0) armIdleTimer();
+    if (activeCommands) return;
+    if (retiring) beginStop();
+    else armIdleTimer();
   };
   const server = createServer(async (req, res) => {
     try {
@@ -460,6 +509,18 @@ export async function serveEnvironment(path: string, identity: string, signal: A
     await once(server, "listening");
     signal.throwIfAborted();
     ready();
+    if (record.jobs) {
+      // Another process retires the Span by removing its record.
+      const opened = performance.now();
+      const watch = setInterval(async () => {
+        if (performance.now() - opened >= liveLimits.stopAfterMs || !await present(join(path, "live.json"))) await retire();
+      }, 1000);
+      const rejoin = session.returned && setInterval(async () => {
+        if (await session.returned!().catch(() => false)) await retire();
+      }, liveLimits.rejoinAfterMs);
+      stop.signal.addEventListener("abort", () => { clearInterval(watch); clearInterval(rejoin); }, { once: true });
+      void session.retired?.then(retire);
+    }
     armIdleTimer();
     await (session.ended ? Promise.race([ended.promise, session.ended]) : ended.promise);
   } finally {
@@ -483,7 +544,7 @@ export async function serveEnvironment(path: string, identity: string, signal: A
 }
 
 export async function requestEnvironment(path: string, identity: string, action: "ready" | "stop" | "exec" | "shell", signal: AbortSignal,
-  argv: readonly string[] = [], input?: NodeJS.ReadableStream, stdout: Writable = process.stdout, stderr: Writable = process.stderr, job?: JobContext) {
+  argv: readonly string[] = [], input?: NodeJS.ReadableStream, stdout: Writable = process.stdout, stderr: Writable = process.stderr, job?: Omit<JobContext, "job">) {
   const isDetach = () => action === "shell" && signal.reason === shellDetached;
   const detached = () => { job?.update({ state: "detached" }); return 0; };
   if (isDetach()) return detached();
@@ -550,11 +611,12 @@ export async function requestEnvironment(path: string, identity: string, action:
     if (isDetach()) return detached();
     signal.throwIfAborted();
     if (error instanceof EnvironmentOutcomeUnknown) throw error;
-    if (command && sent && !refused) {
+    if (command && refused) throw new EnvironmentRefused(errorMessage(error), { cause: error });
+    if (command && sent) {
       throw new EnvironmentOutcomeUnknown(`The environment could not confirm exit (${errorMessage(error)}). Check for side effects before retrying.`, { cause: error });
     }
     if (action !== "stop" && disconnected(error)) {
-      throw new Error("The guest session is unavailable. Check fabric env list and stop any interrupted session before restarting.", { cause: error });
+      throw new EnvironmentUnavailable("The guest session is unavailable. Check fabric env list and stop any interrupted session before restarting.", { cause: error });
     }
     throw error;
   } finally {

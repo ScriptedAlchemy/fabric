@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIPv4 } from "node:net";
 import type { Server } from "node:net";
-import { availableParallelism, homedir, networkInterfaces, userInfo } from "node:os";
+import { availableParallelism, networkInterfaces, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -18,7 +18,7 @@ import type { StartPeerApplication } from "@fabric/application/peer";
 import type { ApplicationHost } from "@fabric/application/types";
 import { peerOperation } from "@fabric/contract/peer";
 import { field } from "@fabric/contract/wire";
-import { guestArchitecture, guestRootBuilder, parseJobId, parseMountGrant, parseProviderCapabilities, parseSha256 } from "@fabric/contract";
+import { guestArchitecture, guestRootBuilder, machineStoreAt, parseJobId, parseMountGrant, parseProviderCapabilities, parseSha256 } from "@fabric/contract";
 import type { ProviderId, ProviderView } from "@fabric/contract";
 import type { Membership } from "./fleet-selection.ts";
 import { FabricUnavailableError } from "@fabric/guest/errors";
@@ -40,13 +40,14 @@ import { publishPeerReleases } from "@fabric/provider/peer-releases";
 import { createFileExports } from "@fabric/provider/file-exports";
 import { computeMembership, membershipResponse, requestDocument } from "@fabric/provider/membership-service";
 import { LocalMemberScopes, MemberStore, MembershipError } from "@fabric/provider/membership-store";
-import { fabricHome, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
+import { fabricHome, machineImages, privateRead, privateWrite, providerIdentity } from "@fabric/provider/provider-identity";
 import { savedState } from "@fabric/provider/saved-state";
 import { addHeld, nativeVmUnsupported, nothingHeld, wasmUnsupported } from "@fabric/provider/job-server";
 import { defaultMemoryFloorMiB, hostMemorySampler } from "@fabric/provider/host-memory";
 import { createWorkspaceServer } from "@fabric/provider/workspace-provider";
 import { openGuestRoots } from "@fabric/provider/guest-roots";
 import { imagePeers } from "@fabric/provider/image-layer-store";
+import { machineStore } from "@fabric/provider/machine-store";
 import { detectRdma, listenRdmaProbes, probeTransports } from "@fabric/guest/rdma";
 import { limitGuestConnections } from "@fabric/guest/connection-gate";
 import { DiskBackingError } from "@fabric/guest/disk-backing";
@@ -212,9 +213,15 @@ async function storedEnrollment(path: string) {
 
 const schema = (enrollment: Enrollment) => ({ schema: 1, ...enrollment });
 
+/** What a guest mounts of a directory this provider serves itself. */
+const localFilesystem = (execute: (command: unknown) => Promise<unknown>, signal: AbortSignal, payloads?: ReturnType<typeof createFilesystemPayloadAccumulator>) =>
+  filesystemFromOperations((op, args, transfer) => execute({
+    op, args: transfer instanceof Uint8Array ? [...args, Buffer.from(transfer.buffer, transfer.byteOffset, transfer.byteLength)] : args,
+  }), signal, payloads && { payloads });
+
 /** One admitted guest job in this host's native VM. The provider's signal carries its deadline and cancellation. */
 async function nativeJob(job: GuestExecutionJob, { id, signal, onEvent, onStdin, span, onResidentMemory }: GuestExecutionContext, maxSeconds: number,
-  openMount: OpenJobMount, standing: ReturnType<typeof standingGuests> | undefined): Promise<GuestExecutionResult> {
+  openMount: OpenJobMount, openStore: () => ReturnType<OpenJobMount>, standing: ReturnType<typeof standingGuests> | undefined): Promise<GuestExecutionResult> {
   const mounts = [];
   const { workDisk } = job;
   try {
@@ -227,6 +234,10 @@ async function nativeJob(job: GuestExecutionJob, { id, signal, onEvent, onStdin,
       const result = await standing.run(job, { id, signal, onEvent, ...(onStdin && { onStdin }) },
         mounts.map(({ fs, guest }) => ({ fs, at: guest, readOnly: true })));
       return { ...result, transfers: mounts.flatMap(({ guest, transfer }) => transfer(guest) ?? []) };
+    }
+    if (job.machineStore) {
+      const { close, transfer, ...fs } = await openStore();
+      mounts.push({ fs, close, transfer, guest: machineStoreAt, readOnly: false, immutable: false });
     }
     if (!workDisk) throw new Error("A native guest job needs the work disk its provider allocated");
     const env = job.env;
@@ -262,13 +273,6 @@ async function nativeJob(job: GuestExecutionJob, { id, signal, onEvent, onStdin,
     const failed = cleanup.find(item => item.status === "rejected");
     if (failed && !signal.aborted) throw failed.reason;
   }
-}
-
-/** Where all of this user's providers on this machine share the images they fetch. */
-function machineImages() {
-  if (process.env.FABRIC_MACHINE_IMAGES) return resolve(process.env.FABRIC_MACHINE_IMAGES);
-  const cache = process.env.XDG_CACHE_HOME || (process.platform === "darwin" ? join(homedir(), "Library", "Caches") : join(homedir(), ".cache"));
-  return join(cache, "fabric", "images");
 }
 
 type FileExports = Awaited<ReturnType<typeof createFileExports>>;
@@ -462,6 +466,7 @@ async function launch({ command, args, home }: Launch) {
   let server: Awaited<ReturnType<typeof createWorkspaceServer>> | undefined;
   let roots: Awaited<ReturnType<typeof openGuestRoots>> | undefined;
   let standing: ReturnType<typeof standingGuests> | undefined;
+  const store = machineStore();
   const close = async () => {
     server?.cancelJobs();
     application = undefined;
@@ -474,6 +479,7 @@ async function launch({ command, args, home }: Launch) {
         else server?.closeAllConnections();
         await standing?.close();
         await fileOwner?.close();
+        await store.close();
         roots?.close();
         await roots?.settled();
         await (authority ?? localScopes)?.settled();
@@ -605,12 +611,7 @@ async function launch({ command, args, home }: Launch) {
         if (!grant.ok) throw new Error(grant.error.message);
         if (grant.value.exporter === id) {
           const local = await files.openLocal(grant.value, signal);
-          const fs = filesystemFromOperations((op, args, transfer) => local.execute({
-            op, args: transfer instanceof Uint8Array
-              ? [...args, Buffer.from(transfer.buffer, transfer.byteOffset, transfer.byteLength)]
-              : args,
-          }), signal, payloads ? { payloads } : {});
-          return { ...fs, close: local.close, transfer: () => undefined };
+          return { ...localFilesystem(local.execute, signal, payloads), close: local.close, transfer: () => undefined };
         }
         const current = await providers(signal).catch(() => []);
         const url = new URL(grant.value.url).origin;
@@ -624,7 +625,10 @@ async function launch({ command, args, home }: Launch) {
         : native.reason);
       if (job.backend !== "wasm" && why === undefined) {
         try {
-          const result = await nativeJob(job, context, maxSeconds, openMount, standing);
+          const result = await nativeJob(job, context, maxSeconds, openMount, async () => {
+            const mounted = await store.mount();
+            return { ...localFilesystem(mounted.execute, context.signal), close: mounted.close, transfer: () => undefined };
+          }, standing);
           const filesystem = payloads?.snapshot();
           return { ...result, ...(filesystem && { filesystem }) };
         }
