@@ -171,30 +171,3 @@ Keep the repository approval policy set to require approval for all outside cont
 The dispatcher verifies GitHub's registration envelope and sends three private files to the runner's stdin. `fabric-job` gives the runner its own user namespace, process list, root filesystem, network address and work directory, so a job cannot see or signal another. The job hook deletes the credential files before checkout. Check for `no_new_privs`, a nonroot UID, an ext4 workspace, and the absence of the credential files and Docker socket in a rollout job. Jobs in one guest share its kernel and its machine ID. The idle listener retires after five minutes. [Job launcher](../../native/span/README.md) · [Listener](../../scripts/fleet-ci/listen.sh) · [Job hook](../../scripts/fleet-ci/job-started.sh)
 
 Keep branch write access restricted to trusted contributors. The runner needs outbound access to GitHub and package registries. The guest blocks routes to private IPv4 ranges and disables IPv6 on its interface. Direct networking uses the provider's network and resolver. Keep provider workspaces, Fabric credentials, and the host Docker socket out of CI guests.
-
-## Pilot one manual job in a second repository
-
-This pilot uses dedicated registrations on the trusted submitter. A job with `runs-on: fabric-linux` uses either idle registration. Pin a job and consumers of its native artifacts to `fabric-linux-arm64` or `fabric-linux-x64` when needed. Each idle listener reserves four vCPUs and 8 GiB until it receives a job or reaches the five-minute idle limit. The [pilot service](../../scripts/fleet-ci/fabric-pr@.service) starts a new listener five seconds after a clean exit. If Fabric is down or the submitter exits with an error, the pilot waits another 55 seconds before it retries. An explicit `systemctl --user stop` skips that wait. If another process holds the registration lock, the unit retries every five seconds. Keep the two registrations scoped to the second repository. For TraceDecay, its base-branch runner policy must approve the exact manual workflow before that workflow lands. Regular CI, fork checks and releases stay hosted.
-
-1. Build on each native architecture from the reviewed Fabric revision. Set `arch=amd64` on x64 and `arch=arm64` on ARM64. Use the full, case-sensitive workflow reference and job ID. The image stores this policy outside the checkout. A missing or unreadable policy fails closed.
-
-   ```sh
-   policy='ScriptedAlchemy/tracedecay/.github/workflows/fabric-pilot.yml@refs/heads/master#benchmark-harness'
-   docker build --build-context repository=. --build-arg RUNNER_POLICY="$policy" -t "tracedecay-ci:$arch" scripts/fleet-ci
-   docker image inspect --format '{{.Id}} {{.Architecture}}' "tracedecay-ci:$arch"
-   ```
-
-2. Load both images on the submitter. Verify each image ID and architecture there. Register `tracedecay-x64` and `tracedecay-arm64` in separate private directories under `~/.local/share/fabric-ci/` named after each registration. Give both the custom label `fabric-linux`. Use `--no-default-labels` and add `fabric-linux-x64` or `fabric-linux-arm64` respectively. Create a private `NAME.env` next to each directory using its registration name. Set `IMAGE=sha256:…` and `PLATFORM=arm64` or `PLATFORM=amd64`. Keep the host listeners stopped. Install util-linux for `flock`, the shared environment file described above and the [pilot submitter](../../scripts/fleet-ci/submit.sh).
-
-   ```sh
-   install -m 755 scripts/fleet-ci/submit.sh ~/.local/share/fabric-ci/
-   install -m 644 scripts/fleet-ci/fabric-pr@.service ~/.config/systemd/user/
-   systemctl --user daemon-reload
-   ```
-
-3. Start one unit at a time with `systemctl --user enable --now fabric-pr@tracedecay-x64` or `systemctl --user enable --now fabric-pr@tracedecay-arm64`. Dispatch **Fabric Linux harness** on `master` twice on each architecture. Check the Actions runner name and result, then match the unit journal to `fabric explain JOB` for the provider, image transfer or cache hit and guest exit. Confirm a new workspace each time. After verification, enable both units together.
-4. Verify cancellation and an empty pool separately. The 15-minute Fabric admission deadline limits each listener submission. A single-label Actions job can still queue while both listeners are offline. Cancel queued work in Actions. Check the Actions result and Fabric exit before another dispatch. Preserve `.fabric-report` and `.fabric-hold` after an uncertain exit. The submitter holds that registration for the full 59-minute guest lifetime starting at the next activation. Never resubmit work that might have started. Hosted fallback requires a routing decision before assignment, as in Fabric's PR workflow.
-
-To update a running pilot, replace `submit.sh` and the unit file in that order. Run `systemctl --user daemon-reload` and let the listeners finish. A restart can cancel an assigned job and leave the registration on hold for 59 minutes. The new restart delay applies at the next exit. The next invocation uses the new script. Check the unit journal for a new listener within seconds of a clean exit.
-
-To roll back, disable the manual workflow, drain assigned work, then run `systemctl --user disable --now fabric-pr@tracedecay-x64 fabric-pr@tracedecay-arm64`. Remove only those two registrations from TraceDecay after confirming both guests exited. Fabric's own listeners and the hosted harness continue independently.
