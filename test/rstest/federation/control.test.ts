@@ -22,6 +22,9 @@ import { offer, providerCapabilities } from "../../../packages/contract/test/fix
 import { skipReason } from "../capability-test.ts";
 import { kernelMissing, remoteBuild } from "./build.ts";
 
+// Test files that run beside this one keep images in the shared machine directory, and its size counts here.
+process.env.FABRIC_MACHINE_DIR = join(process.env.FABRIC_HOME!, "control-test-machine");
+
 async function loadControl(manifest: URL) {
   const remote = await loadNodeRemote<typeof import("unkernel_remote/control")>(manifest, "control");
   assert.ok(remote);
