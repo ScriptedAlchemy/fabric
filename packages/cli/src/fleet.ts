@@ -145,6 +145,7 @@ type FleetGuestRequest = Omit<GuestRequest, "root"> & {
   readonly workspaceEdits?: GuestJob["workspaceEdits"];
   readonly workspaceChanges?: readonly string[];
   readonly workspaceOverlay?: GuestJob["workspaceOverlay"];
+  readonly standing?: GuestJob["standing"];
   readonly provider?: ProviderId;
   readonly mounts?: readonly Mount[];
 };
@@ -295,13 +296,13 @@ export async function openFleet({ home, signal, assetBase, roots: withRoots, roo
     if (closing) throw new Error("The prepared fleet is closed");
     if (withRoots && root === undefined) throw new Error("The fleet has no root yet.");
     const guestArch = architecture ?? requiredArchitecture;
-    const guests = requests.map(({ command, size, cwd, env, user, timeoutMs, workspaceChanges, workspaceEdits, workspaceOverlay, provider: target = provider, mounts: mounted = mounts, network }): GuestJob => ({
+    const guests = requests.map(({ command, size, cwd, env, user, timeoutMs, workspaceChanges, workspaceEdits, workspaceOverlay, standing, provider: target = provider, mounts: mounted = mounts, network }): GuestJob => ({
       ...fleetGuest(command[0], command.slice(1)), ...size, ...(root && { root }), ...(guestArch && { architecture: guestArch }),
       ...(network !== undefined && { network }),
       ...(cwd !== undefined && { cwd }), ...(env !== undefined && { env }), ...(user !== undefined && { user }), ...(timeoutMs !== undefined && { timeoutMs }),
       ...(target && { where: { kind: "provider", id: target } }), ...(backend && { backend }),
       ...(mounted?.length && { mounts: mounted }), ...(workspaceEdits && { workspaceEdits }), ...(workspaceChanges && { workspaceChanges }),
-      ...(workspaceOverlay && { workspaceOverlay }),
+      ...(workspaceOverlay && { workspaceOverlay }), ...(standing && { standing }),
     }));
     const path = archive;
     const scheduled = (async () => {

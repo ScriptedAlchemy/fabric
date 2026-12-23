@@ -27,6 +27,22 @@ same "the cores to plan for" "$(start --cpus 1 --user runner -- sh -c 'nproc; no
 start --cpus 1 --user runner -- sh -c 'taskset -cp $$; sleep 2' > /tmp/cores1 & first=$!; sleep 1
 start --cpus 1 --user runner -- sh -c 'taskset -cp $$' > /tmp/cores2; wait $first
 same "two jobs on different cores" "$(sed 's/.*: //' /tmp/cores1 /tmp/cores2 | sort | tr '\n' ' ')" '0 1 '
+cat > /usr/local/bin/set-project <<'P'
+import ctypes, fcntl, os, platform, struct
+fd = os.open(os.environ["HOME"], os.O_RDONLY)
+libc = ctypes.CDLL(None, use_errno=True)
+def refused(call):
+    try: call()
+    except PermissionError: return "refused"
+    except OSError as error: return "errno %d" % error.errno
+    return "done"
+def setattr_call():
+    if libc.syscall(469, -100, b"/tmp", bytes(24), 24, 0) < 0: raise OSError(ctypes.get_errno(), "file_setattr")
+print(refused(lambda: fcntl.ioctl(fd, 0x401c5820, bytes(28))), refused(lambda: fcntl.ioctl(fd, 0x40086602, struct.pack("i", 0))), refused(setattr_call))
+P
+for user in runner 0:0; do
+  same "$user cannot take its files out of its disk limit" "$(start --user $user --bind /usr/local/bin/set-project:/set-project:ro -- python3 /set-project 2>&1)" 'refused refused refused'
+done
 same stdin "$(printf 'through a pipe' | start --user runner -- cat)" 'through a pipe'
 
 # The secret is where a CI job has one: a file at home, a file in /tmp, /dev/shm, the environment and an argument.

@@ -226,7 +226,8 @@ async function preallocate(file: FileHandle, path: string, bytes: number, signal
  */
 async function formatExt4(file: FileHandle, path: string, bytes: number, grows: boolean, signal: AbortSignal): Promise<WorkDisk["filesystem"]> {
   const uuid = randomUUID();
-  await runDiskTool("mkfs.ext4", ["-q", "-F", "-b", "4096", "-I", "256", "-i", String(workDiskBytesPerInode), "-m", "0", "-U", uuid, "-E", `nodiscard${grows ? ",lazy_journal_init=1" : ""}`],
+  await runDiskTool("mkfs.ext4", ["-q", "-F", "-b", "4096", "-I", "256", "-i", String(workDiskBytesPerInode), "-m", "0", "-U", uuid,
+    "-O", "quota,project", "-E", `nodiscard,quotatype=prjquota${grows ? ",lazy_journal_init=1" : ""}`],
     file, path, signal);
   if (!grows) await allocated(file, path, bytes, "formatting");
   const superblock = Buffer.alloc(1024);

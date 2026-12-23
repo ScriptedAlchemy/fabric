@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	protocol    = 11
+	protocol    = 12
 	controlName = "fabric.control"
 	maxFrame    = 1 << 20
 	chunk       = 32 << 10
@@ -433,6 +433,12 @@ func prepareWork(spec workSpec) error {
 		return err
 	}
 	options := "nodiscard"
+	if limited, err := hasProjectQuota(device); err != nil {
+		return fmt.Errorf("read the superblock of %s: %w", spec.Serial, err)
+	} else if limited {
+		// The kernel enforces project limits only when the first mount asks for them.
+		options += ",prjquota"
+	}
 	if spec.Grows {
 		// Writing the empty inode tables would take 3% of the disk's size on the host.
 		options += ",noinit_itable"
@@ -456,6 +462,21 @@ func prepareWork(spec workSpec) error {
 		go returnBlocks(work)
 	}
 	return nil
+}
+
+// hasProjectQuota reports whether the ext4 filesystem on device can limit what a project's files use.
+func hasProjectQuota(device string) (bool, error) {
+	file, err := os.Open(device)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	// s_feature_ro_compat, in the superblock that starts at byte 1024.
+	var features [4]byte
+	if _, err := file.ReadAt(features[:], 1024+0x64); err != nil {
+		return false, err
+	}
+	return binary.LittleEndian.Uint32(features[:])&0x2000 != 0, nil
 }
 
 // The initial RAM filesystem does not support pivot_root.

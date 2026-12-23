@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,16 +54,41 @@ func newCgroups() *cgroups {
 	// The kernel refuses this where the parent itself has processes, except at the top. Jobs then run without limits.
 	delegateLimits(filepath.Dir(base))
 	delegateLimits(base)
+	reserveThreads(base)
 	c := &cgroups{base: base, roots: map[string]*rootGroup{}, remove: syscall.Rmdir,
 		stop: make(chan struct{}), done: make(chan struct{})}
 	go c.reap()
 	return c
 }
 
-// delegateLimits lets the cgroups inside dir limit memory and processes, or changes nothing. It asks for both at once: where
-// dir has processes the kernel refuses memory but accepts pids alone, and then no process can start in the cgroups inside.
+// delegateLimits lets the cgroups inside dir limit memory, processes and, where the kernel has it, processor time, or changes
+// nothing. It asks for all at once: where dir has processes the kernel refuses memory but accepts pids or cpu alone, and
+// then no process can start in the cgroups inside.
 func delegateLimits(dir string) {
-	os.WriteFile(filepath.Join(dir, "cgroup.subtree_control"), []byte("+memory +pids"), 0)
+	limits := "+memory +pids"
+	if available, err := os.ReadFile(filepath.Join(dir, "cgroup.controllers")); err == nil && slices.Contains(strings.Fields(string(available)), "cpu") {
+		limits += " +cpu"
+	}
+	os.WriteFile(filepath.Join(dir, "cgroup.subtree_control"), []byte(limits), 0)
+}
+
+// reserveThreads keeps the member itself able to start threads: everything its commands start together stays this far
+// below what the guest's kernel allows. Each command may have thousands, and the member dies when it can start none.
+// Every thread takes a number in this PID namespace too, and a guest with plenty of memory runs out of those first.
+func reserveThreads(base string) {
+	all := 0
+	for _, limit := range []string{"/proc/sys/kernel/threads-max", "/proc/sys/kernel/pid_max"} {
+		text, err := os.ReadFile(limit)
+		if err != nil {
+			continue
+		}
+		if n, err := strconv.Atoi(strings.TrimSpace(string(text))); err == nil && (all == 0 || n < all) {
+			all = n
+		}
+	}
+	if all > 0 {
+		os.WriteFile(filepath.Join(base, "pids.max"), []byte(strconv.Itoa(all-max(1024, all/8))), 0)
+	}
 }
 
 // root returns the cgroup of a root, made on first use. The caller holds c.mu.
