@@ -10,7 +10,7 @@ import { guestArchitecture, parseSha256 } from "@fabric/contract";
 import { field } from "@fabric/contract/wire";
 import type { GuestImageFetch, GuestImageRoot, GuestReceipt, GuestRoot, GuestRootOffer, JobId, JobTransfer, ProviderId, RootRdmaFrame, RootRdmaRequest, Sha256 } from "@fabric/contract";
 import { buildFleetRoot, builderWorkDiskMiB, RootArchiveError, rootBuilderIdentity } from "@fabric/guest/root-image";
-import { flattenLayers } from "@fabric/guest/image-layers";
+import { mergeLayers } from "@fabric/guest/image-merge";
 import { abortable } from "@fabric/guest/abort";
 import { requireDisk } from "@fabric/guest/disk-backing";
 import { rootRdmaPinnedMiB, startRootRdma } from "@fabric/guest/rdma";
@@ -388,13 +388,11 @@ export async function openGuestRoots(directory: string, native: Omit<Parameters<
     }
     const started = performance.now();
     return staged(0, async (upload, prepare) => {
-      const flat = await flattenLayers(collected, { signal, workingDir, maxBytes: stagingBytes() });
+      await using flat = await mergeLayers({ layers: collected, signal, workingDir, maxBytes: stagingBytes() });
       await claim(upload, flat.archiveBytes + flat.imageBytes, signal);
       await prepare();
       const { file, owned: archive } = await openUploadFile(join(staging, "root.tar"), flat.archiveBytes);
-      let archived;
-      try { archived = await flat.write(file, signal); }
-      finally { await file.close(); }
+      const archived = await flat.write(file);
       const workDisk = await builderDisk(signal);
       await using _workDisk = { [Symbol.asyncDispose]: () => releaseWorkDisk(workDisk) };
       const { result } = await build(upload, archive, archived, workDisk, signal);
