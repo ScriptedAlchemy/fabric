@@ -37,7 +37,7 @@ const (
 	ruleDNS, ruleClosed, ruleLocal = 10, 20, 100
 )
 
-// closedNetworks are the ranges a job cannot reach. scripts/fleet-ci/start.sh closes the same ones to a whole guest.
+// closedNetworks are the ranges a job cannot reach.
 var closedNetworks = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("172.16.0.0/12"),
