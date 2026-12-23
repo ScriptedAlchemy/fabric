@@ -6,6 +6,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { cleanStores } from "../src/host-store.ts";
 
+// Test files that run beside this one keep images in the shared machine directory, and cleanup lists what they leave.
+process.env.FABRIC_MACHINE_DIR = join(process.env.FABRIC_HOME, "record-store-test-machine");
+
 const name = "a".repeat(64);
 
 async function fixture(t) {

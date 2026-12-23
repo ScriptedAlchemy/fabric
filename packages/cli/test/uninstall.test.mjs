@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { providerIdentity, recordedHomes } from "@fabric/provider/provider-identity";
 import { managedInstallAt } from "../src/managed-install.ts";
 import { serviceLayout, systemdUnit } from "../src/service.ts";
-import { applyUninstall, isHomeEntry, planUninstall, uninstallCommand } from "../src/uninstall.ts";
+import { applyUninstall, earlierImages, isHomeEntry, planUninstall, uninstallCommand } from "../src/uninstall.ts";
 import { UsageError } from "../src/usage.ts";
 
 const gone = path => assert.rejects(lstat(path), { code: "ENOENT" }, path);
@@ -90,6 +90,35 @@ test("files that Fabric did not make stay, with the home around them", async t =
   for (const path of kept) assert.equal(await readFile(path, "utf8"), "x");
   for (const name of ["roots", "span-scratch", "identity.pem"]) await gone(join(main, name));
   assert.ok(stays.includes(join(main, "lan.log")) && stays.includes(volume));
+});
+
+test("uninstall removes fetched images and layers from every place that keeps them", async t => {
+  const { root, main, cache, deps, printed } = await machine(t);
+  const digest = "c".repeat(64), pin = `${digest}.4242.${"d".repeat(16)}.${"0".repeat(8)}-0000-4000-8000-${"0".repeat(12)}.pin`;
+  const stores = [join(cache, "machine", "images"), join(main, "fleet-roots", "images"), join(root, "cache", "fabric", "images")];
+  for (const store of stores) {
+    await put(join(store, digest), "image"), await put(join(store, `${digest}.lock`)), await link(join(store, digest), join(store, pin));
+    await put(join(store, "layers", "e".repeat(64)), "layer");
+  }
+  await put(join(main, "fleet-roots", "layers", "e".repeat(64)), "layer");
+  assert.equal(await uninstallCommand(["--dry-run"], deps), 0);
+  assert.match(printed(), /images of earlier builds · .*\/cache\/fabric\/images$/m);
+  for (const store of stores) assert.ok(await lstat(join(store, pin)));
+  assert.equal(await uninstallCommand(["--yes"], deps), 0);
+  for (const path of [main, cache, join(root, "cache", "fabric")]) await gone(path);
+
+  // An empty directory goes too, and a file of someone else's stays.
+  const images = stores.at(-1);
+  await mkdir(images, { recursive: true, mode: 0o700 });
+  await uninstallCommand(["--yes"], deps);
+  await gone(dirname(images));
+  await put(join(images, digest)), await put(join(images, "holiday.jpg"));
+  await uninstallCommand(["--yes"], deps);
+  assert.deepEqual(await readdir(images), ["holiday.jpg"]);
+
+  // homedir() ignores this test's HOME, so without XDG_CACHE_HOME only the name is checked: an uninstall would be real.
+  process.env.XDG_CACHE_HOME = "";
+  assert.equal(earlierImages(), join(homedir(), process.platform === "darwin" ? "Library/Caches" : ".cache", "fabric", "images"));
 });
 
 test("a directory without a Fabric identity is not a home", async t => {

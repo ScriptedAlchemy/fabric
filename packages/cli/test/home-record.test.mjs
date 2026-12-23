@@ -13,7 +13,9 @@ async function fixture(t) {
   // A control socket path on macOS holds 104 bytes.
   const root = await realpath(await mkdtemp(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "fh-")));
   t.after(() => rm(root, { recursive: true, force: true }));
-  t.mock.property(process, "env", { ...process.env, XDG_STATE_HOME: join(root, "state"), FABRIC_HOME: join(root, "main") });
+  // Other test files keep images in the shared machine directory, and storage lists it when it holds anything.
+  t.mock.property(process, "env", { ...process.env, XDG_STATE_HOME: join(root, "state"), FABRIC_HOME: join(root, "main"),
+    FABRIC_MACHINE_DIR: join(root, "machine") });
   const use = async name => {
     const home = join(root, name);
     await providerIdentity(home);
