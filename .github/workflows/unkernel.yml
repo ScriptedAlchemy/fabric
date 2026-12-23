@@ -21,7 +21,8 @@ concurrency:
   # Merges arrive faster than a run on main finishes, so a new one waits for it instead of cancelling it.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Every job runs on Fabric's machines, so a fork's pull request starts none.
+# Every job runs on Fabric's machines, so a fork's pull request starts none. While those have no room for ARM64, the
+# repository variable ARM64_RUNNER names a GitHub runner for its jobs instead.
 jobs:
   checks:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}
@@ -99,12 +100,13 @@ jobs:
     needs: kernel
     # Only for sources without a stored pair. The same eight cores take three times as long on x64.
     if: needs.kernel.outputs.wasm == 'skipped'
-    runs-on: fabric-live-arm64
+    runs-on: ${{ vars.ARM64_RUNNER || 'fabric-live-arm64' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: ./.github/actions/hosted-tools
       - run: |
           npm ci --no-audit --no-fund
           JOBS="$(nproc)" scripts/build-kernel.sh
@@ -130,10 +132,11 @@ jobs:
       fail-fast: false
       matrix:
         arch: [x64, arm]
-    runs-on: ${{ matrix.arch == 'x64' && 'fabric-live-x64' || 'fabric-live-arm64' }}
+    runs-on: ${{ matrix.arch == 'x64' && 'fabric-live-x64' || vars.ARM64_RUNNER || 'fabric-live-arm64' }}
     timeout-minutes: 35
     steps:
       - name: Verify the disposable Linux runner
+        if: runner.environment != 'github-hosted'
         run: |
           test -x /opt/fabric-ci/listen.sh
           test "$(id -u)" != 0
@@ -147,6 +150,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: ./.github/actions/hosted-tools
+        with:
+          docker: false
       - run: npm ci --no-audit --no-fund
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -195,12 +201,13 @@ jobs:
 
   linux-helpers:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' }}
-    runs-on: fabric-live-arm64
+    runs-on: ${{ vars.ARM64_RUNNER || 'fabric-live-arm64' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: ./.github/actions/hosted-tools
       - run: node scripts/build-native.mjs --helpers-only native-assets/linux-arm64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -217,7 +224,7 @@ jobs:
         include:
           - variant: arm64
             also: arm64-64k
-            runner: fabric-live-arm64
+            runner: ${{ vars.ARM64_RUNNER || 'fabric-live-arm64' }}
           - variant: x86_64
             runner: fabric-live-x64
     runs-on: ${{ matrix.runner }}
@@ -226,6 +233,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: ./.github/actions/hosted-tools
       - uses: ./.github/actions/pr-image
         with:
           variant: ${{ matrix.variant }}
