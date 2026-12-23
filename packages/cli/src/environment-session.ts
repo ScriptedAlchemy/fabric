@@ -161,7 +161,10 @@ export async function guestSession(home: string, path: string, record: Environme
         onWait?.(why);
       } };
     if (record.placement) {
-      let placement = await placeEnvironmentWhenReady(record, registry, waiting);
+      const { readLocalRoot } = await import("./root-architecture.ts");
+      const placed = record.root === undefined ? record
+        : { ...record, architecture: (await readLocalRoot(record.root, waiting.deadlineAt, signal)).architecture };
+      let placement = await placeEnvironmentWhenReady(placed, registry, waiting);
       if (image !== undefined) {
         const { inspectContainerImage, prepareImageArchive } = await import("./container-image.ts");
         const inspected = await inspectContainerImage(image, "linux/arm64", signal);
