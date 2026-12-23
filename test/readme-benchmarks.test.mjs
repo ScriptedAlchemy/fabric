@@ -37,10 +37,8 @@ test("the README benchmark generator uses measured runs and rejects incomplete e
   const developer = "span-developer-day-2026-12-13.json";
   const batch = "batch-native-vm-arm-2026-12-06.json";
   const hash = "span-automatic-scaling-2026-12-13.json";
-  const split = "groups-split-2026-12-12.json";
-  const paired = "groups-paired-gb10-2026-12-13.json";
   mkdirSync(join(checkout, results), { recursive: true });
-  for (const file of [developer, batch, hash, split, paired]) {
+  for (const file of [developer, batch, hash]) {
     cpSync(new URL(results + "/" + file, root), join(checkout, results, file));
   }
   const cases = [
@@ -77,36 +75,6 @@ test("the README benchmark generator uses measured runs and rejects incomplete e
     ["Batch output that disagrees across runs", batch, record => {
       record.runs.find(run => run.arm === "two" && run.backend === "native").stdoutDigestSha256Prefix = "1234567890abcdef";
     }, null, "Batch run 2 needs 24 successful native jobs with matching output"],
-    ["a split Groups run with all jobs on one host", split, record => {
-      const run = record.runs.find(run => run.arm === "two");
-      for (const job of Object.values(run.jobs)) job.host = "node-beta";
-      return run.round;
-    }, null, round => `two machine arm, round ${round} needs ten jobs with useful work on every host`],
-    ["a split Groups run with only the diagnostics probe on one host", split, record => {
-      const run = record.runs.find(run => run.arm === "two");
-      const other = Object.keys(record.providers).find(host => host !== run.jobs.probe.host);
-      for (const [id, job] of Object.entries(run.jobs)) if (id !== "probe") job.host = other;
-      return run.round;
-    }, null, round => `two machine arm, round ${round} needs ten jobs with useful work on every host`],
-    ["a renamed probe as the only job on a host", split, record => {
-      const run = record.runs.find(run => run.arm === "two");
-      const other = Object.keys(record.providers).find(host => host !== run.jobs.probe.host);
-      for (const [id, job] of Object.entries(run.jobs)) if (id !== "probe") job.host = other;
-      run.jobs.diagnostics = run.jobs.probe;
-      delete run.jobs.probe;
-      return run.round;
-    }, null, round => `two machine arm, round ${round} needs the nine workload jobs and the probe`],
-    ["a split Groups run with a missing proof", split, record => {
-      const run = record.runs.find(run => run.arm === "two");
-      run.proofs--;
-      return run.round;
-    }, null, round => `two machine arm, round ${round} needs all ten verified proofs`],
-    ["a paired Groups round repeated in place of a missing round", paired, record => {
-      record.samples.find(([round, arm]) => round === 1 && arm === "two")[0] = 2;
-    }, null, "two machine arm, round 1 must have exactly one measured sample"],
-    ["a paired Groups sample without CPU evidence for one job", paired, record => {
-      record.samples.find(([round, arm]) => round === 3 && arm === "one")[7].pop();
-    }, null, "one machine arm, round 3 needs CPU evidence for eight jobs"],
   ];
 
   for (const [name, file, change, expected, reason] of cases) {

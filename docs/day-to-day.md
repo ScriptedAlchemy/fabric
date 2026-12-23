@@ -2,7 +2,7 @@
 
 You work on two projects. [Rspack](https://github.com/web-infra-dev/rspack) is a bundler written in Rust and TypeScript. [T3 Code](https://github.com/pingdotgg/t3code) is a TypeScript monorepo. You have two 20-core ARM64 Linux machines: `alpha` on your desk and `beta` beside it.
 
-The main walkthrough ran on GX10 hosts on December 13 and 14, 2026. It also cites a December 12 Groups run and a December 13 run with a busy Acer GN100 as the second host. The `check.sh` times in the table below were measured at `62d8fbe2`. That script sent the build to the second machine with `FABRIC_SPAN=remote` and kept cargo's output and the tests' temporary files in guest memory. The script on this page declares both jobs with `FABRIC_SPAN_COST` and keeps their files on disk. It ran twice across two GX10s with 16,384 MiB per guest. Those runs are described below. The [day's record](../demos/cluster/results/span-developer-day-2026-12-13.json) lists each run at `62d8fbe2`, the load on each host and the attempts that failed. The [limits record](../demos/cluster/results/span-limits-2026-12-13.json) holds the runs of the script on this page.
+The main walkthrough ran on GX10 hosts on December 13 and 14, 2026. It also cites a December 13 run with a busy Acer GN100 as the second host. The `check.sh` times in the table below were measured at `62d8fbe2`. That script sent the build to the second machine with `FABRIC_SPAN=remote` and kept cargo's output and the tests' temporary files in guest memory. The script on this page declares both jobs with `FABRIC_SPAN_COST` and keeps their files on disk. It ran twice across two GX10s with 16,384 MiB per guest. Those runs are described below. The [day's record](../demos/cluster/results/span-developer-day-2026-12-13.json) lists each run at `62d8fbe2`, the load on each host and the attempts that failed. The [limits record](../demos/cluster/results/span-limits-2026-12-13.json) holds the runs of the script on this page.
 
 ## The numbers first
 
@@ -223,14 +223,12 @@ A build tool's own workers do not spread. Cargo's `rustc` processes and a test r
 
 | You have | Use | Why |
 | --- | --- | --- |
-| Jobs that must not see each other's files, such as two builds that write `dist/` | [`fabric groups`](operators/groups.md) | Each job gets a private copy of the checkout on fast guest storage |
+| Jobs that must not see each other's files, such as two builds that write `dist/` | [`fabric run --preset fleet`](project-commands.md#copied-and-live-project-files), once per job | Each job gets a private copy of the checkout on its guest's own disk |
 | A list of independent shell commands | [`fabric batch`](operators/fleet-jobs.md) | Each line gets a fresh guest on a machine with room |
-| Browser tests that need a private `/tmp` | [`fabric groups`](operators/groups.md) or [`fabric run`](operators/images-and-roots.md) | Each group and each single guest keeps `/tmp` on its own disk. In a native Span, set `TMPDIR` for the browser alone to a directory under `/span-local`. |
+| Browser tests that need a private `/tmp` | [`fabric run`](operators/images-and-roots.md) | Each single guest keeps `/tmp` on its own disk. In a native Span, set `TMPDIR` for the browser alone to a directory under `/span-local`. |
 | Commands that need the host's own network, VPN or tools | [`fabric shell`](operators/workspace-shell.md) | It runs host processes in the machine that owns the worktree |
 
 For a guest with outbound access, use `--network direct` on `fabric run` or `fabric span`. Each provider needs `--allow-guest-network`.
-
-On December 12, a [Groups run](../demos/cluster/results/developer-mix-2026-12-12.json) built Rspack, ran the T3 Code suite and rendered 89 documents in Chromium in three guests. The Rspack job took 133 seconds with T3 Code on a second machine and 208 seconds with all three on one. That is one pair of runs under changing load.
 
 ## Limits found on real projects
 

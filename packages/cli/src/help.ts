@@ -108,9 +108,7 @@ const usage = {
   explain: "  fabric explain JOB|last [--json]",
   cancel: "  fabric cancel JOB [--json]",
   span: "  fabric span [--provider NAME]... [--origin NAME [--origin-cpus N] [--origin-memory-mib N]] [[--cpus N] [--memory-mib N] | --max-resources] [--backend wasm|native-vm] [--network isolated|direct] [--image REF | --root ARCHIVE.tar] [--platform linux/ARCH] [--mount EXPORT[@SNAPSHOT]:/guest/path[:ro|rw]]... [--cwd PATH] [--env KEY=VALUE]... [--user USER] [--stdin] [--record FILE] [--deadline DURATION] [--report-fd FD] [--record-fd FD] -- COMMAND [ARG ...]",
-  image: "  fabric image build RECIPE.mjs --out PATH [--platform linux/ARCH] [--replace] [--json]",
   batch: "  fabric batch FILE [--deadline DURATION] [--json]",
-  groups: "  fabric groups PLAN.json --image REF --out NEW_DIR [--workspace DIR [--incremental]] [--deadline DURATION] [--json]",
   doctor: "  fabric doctor",
   ci: "  fabric ci doctor [WORKFLOW] [--job ID]",
   update: "  fabric update --preview COMMIT",
@@ -152,7 +150,6 @@ const guides: Record<Command, string> = {
   submit: "Start a detached run. The ID confirms registration. Use --check NAME to run alongside an open shell and discard writes. Use fabric logs ID --follow and fabric wait ID. A submitted job has no stdin, so pass files with --input. The submitting machine must remain online.",
   wait: "Wait for a submitted job by ID and return its exit status. Interrupting wait leaves the job running.",
   quiet: "Temporarily decline new jobs on this provider. Existing jobs continue. Example: fabric quiet 30m.",
-  image: "Build a root tar from any container image with a JavaScript recipe and Docker, with no Dockerfile. fabric image build RECIPE.mjs --out tools.tar imports RECIPE.mjs, which runs as you, and nothing else imports it. Its default export is { from, platform?, inputs?, setup(image) }. from is any reference Docker pulls, such as ghcr.io/actions/actions-runner:latest. A GitHub-hosted VM label such as ubuntu-latest is not one. setup runs as root in a container with Docker's network: image.install(\"git\") uses the base's package manager, and image.exec([\"program\", \"arg\"], { user, cwd, env, stdin }) runs one explicit argv and fails on a non-zero status. inputs maps a name to a directory whose Git-tracked files are copied to /fabric/inputs/NAME during setup, and /fabric is removed before the save. The tar is written atomically, so a failed or cancelled build leaves nothing at --out, and --replace overwrites an existing file. Use it with fabric run --root tools.tar. The tar holds files only, so pass the --user and --cwd it prints. --json prints the path, SHA-256, size and the base image's configuration.",
   prepare: "Install Linux project dependencies in a guest. This writes to your project and can run install scripts. Review fabric prepare --dry-run npm first. Set project.prepare in fabric.ts to choose the command. Use --placement project to opt into its provider selection. Enable outbound access explicitly with --network direct; any remote provider must opt in with --allow-guest-network.",
   init: "Start the first provider as a per-user service. From a full npm preview, Fabric verifies the signed release and installs the service runtime under FABRIC_HOME/service automatically. Use fabric status to check capacity. For a foreground provider, use fabric up instead.",
   add: "Run fabric add HOST on the seed using a trusted SSH alias that connects without prompting. If the peer needs Fabric, it gets the same release. Check fabric status after enrollment.\nFor LAN discovery run fabric add --available on the new machine, then fabric discover here. Verify its ID before pairing. Guest access is separate from host workspace permission.",
@@ -266,14 +263,6 @@ Networking defaults to isolated. --network direct requests outbound access for e
 Every selected Span provider must opt in with --allow-guest-network and advertise direct networking; otherwise the span refuses before reserving a member, allocating a work disk or booting a guest.`,
   batch: `Batch files accept guest shell commands or JSON objects, one job per line.
 In input order, each job's status line is followed by its output, each line prefixed with the job number, provider and stream. --json emits job records and a summary as JSON Lines.`,
-  groups: `fabric groups runs each plan command in its own native fleet guest from one image.
-Each group declares id, command (argv), cpus, memoryMiB, and outputs with paths relative to /out.
-A group can also name a provider and include a sha256 for any output.
---incremental reuses a cached workspace root for small file edits on a local filesystem.
---workspace DIR starts each command in a private copy-on-write /workspace from a stable source directory.
-Set changes to a list of relative files or subtrees to publish their differences. Keep NEW_DIR outside DIR.
---deadline bounds the wait for admission. --json emits one report with outcomes and verified hashes.
-NEW_DIR is published only after every group succeeds and all outputs are verified.`,
   share: `${shareNote}
 This provider always receives grants for its own exports. --allow adds a recipient provider. Repeat it to add several.
 --allow-all-members issues grants to any member, including members that join later. Membership does not grant file access.

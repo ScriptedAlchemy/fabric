@@ -1,0 +1,30 @@
+name: Install the CI tools on a GitHub runner
+description: Adds what Fabric's own runner image already has. It does nothing on a Fabric runner.
+inputs:
+  docker:
+    description: Whether to leave Docker running. Fabric's runners have none, and the tests expect that.
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - if: runner.environment == 'github-hosted'
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+      with:
+        node-version: 26.15.1
+        package-manager-cache: false
+    - if: runner.environment == 'github-hosted'
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      with:
+        go-version: 1.27.5
+        cache: false
+    - if: runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        sudo apt-get -qq -o Acquire::Retries=5 update
+        sudo DEBIAN_FRONTEND=noninteractive apt-get -qq -o Acquire::Retries=5 install -y --no-install-recommends \
+          gcc-x86-64-linux-gnu libc6-dev-amd64-cross libibverbs-dev librdmacm-dev pkg-config
+    - if: runner.environment == 'github-hosted' && inputs.docker == 'false'
+      shell: bash
+      run: |
+        sudo systemctl stop docker.socket docker.service
+        sudo rm -f /var/run/docker.sock

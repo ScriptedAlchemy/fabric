@@ -10,7 +10,6 @@ Each guide covers one Fabric workflow. Field reports name the hosts and checkout
 | Run one Linux command on this machine | [Local guests](local-guests.md) | `fabric run` | The command needs one machine |
 | Boot your Docker image with your checkout mounted | [Images and roots](images-and-roots.md) | `fabric run --image` | One guest with your tools is enough |
 | Run independent commands on machines with room | [Fleet jobs](fleet-jobs.md) | `fabric run --preset fleet`, `fabric batch` | Jobs share no processes |
-| Run builds in private copies and publish checked outputs | [Groups](groups.md) | `fabric groups` | Jobs must not see each other's writes |
 | Run host commands in each machine's worktree | [Workspace shell](workspace-shell.md) | `fabric shell` | The command needs the host's network or tools |
 | Give guests a live directory or a fixed snapshot of one | [Shares and snapshots](share-and-snapshots.md) | `fabric share` | |
 | Call Linux from a Node program | [Node and Module Federation](node-and-federation.md) | `loadNodeRemote()` | Your program decides what runs |
@@ -43,7 +42,7 @@ With a global [Fabric install](../setup.md#install-a-pkgprnew-canary), use `fabr
 Keep `FABRIC_HOME` on a local disk, readable by its owner only. The default is `~/.fabric`.
 
 - On Linux, work disks need ext4 or XFS on a verified block device, and Fabric refuses loop devices and overlays for them. On a Mac they need APFS. A provider keeps 10 GiB of that filesystem free, and each native guest takes 8,192 MiB unless `--work-disk-mib` says otherwise.
-- A span, a group or a benchmark stages files under `FABRIC_HOME/staging`. On Linux Fabric refuses memory filesystems, btrfs, ZFS, network filesystems and FUSE there, and the message says `Set FABRIC_HOME to a directory on a local disk`.
+- A span or a benchmark stages files under `FABRIC_HOME/staging`. On Linux Fabric refuses memory filesystems, btrfs, ZFS, network filesystems and FUSE there, and the message says `Set FABRIC_HOME to a directory on a local disk`.
 - A provider that cannot make work disks still lists `native-vm` and refuses each native job with the reason. A local `fabric run` reports the storage error and names `--preset portable`.
 
 ### Where a command runs
@@ -62,7 +61,7 @@ Keep `FABRIC_HOME` on a local disk, readable by its owner only. The default is `
 | Mode | `--cpus 20` gives | `nproc` prints | Read the total from |
 | --- | --- | --- | --- |
 | `fabric run` | One guest with 20 vCPUs | 20 | `placement.onlineCpus` in the receipt |
-| `fabric batch`, `fabric groups` | No flag. `"cpus": 20` in a JSON batch line or in a group of the plan gives that job or group 20 vCPUs | 20 in each guest | `placement.onlineCpus` in each job's receipt |
+| `fabric batch` | No flag. `"cpus": 20` in a JSON batch line gives that job 20 vCPUs | 20 in each guest | `placement.onlineCpus` in each job's receipt |
 | `fabric span` on two machines | Two guests with 20 vCPUs each, 40 in all | 20 | `onlineCpus` for each member. [Sum them](../span.md#count-the-cores) |
 
 ## Grant only what a step needs

@@ -573,7 +573,7 @@ async function execute({ options, access, members, gitMounts, rootDeadline }: Pl
   const { report, receipt: reportReceipt } = reports;
   const imageHint = () => {
     if (requested.root && reportFd === 2) {
-      report("fabric: Check PATH. If the tool is missing, add it to setup() and rebuild with fabric image build RECIPE.mjs --out ROOT.tar --replace.");
+      report("fabric: Check PATH. If the tool is missing, add it to the root archive.");
     }
   };
   const project = access === "copy" ? `${options.project} copied to /workspace on the guest's disk; writes stay in the guest`

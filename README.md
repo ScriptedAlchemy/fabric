@@ -136,7 +136,6 @@ Pick the row that matches the task. Each command runs from your project director
 | Use a Linux provider's GPU | `fabric on cuda --workspace train --image train:local -- python3 train.py` | The provider's approved worktree, mounted in its local Docker image |
 | Send GPU work from a `fabric dev` shell | `fabric dev --allow-dispatch --allow-cuda train --cuda-image sha256:DIGEST`, then `fabric on cuda -- python3 train.py` in the shell | The provider's approved worktree |
 | Spread one script's heavy jobs over machines | `fabric run --distributed sh check.sh` | Your checkout |
-| Run each build in its own copy | `fabric groups plan.json --image IMAGE --workspace . --out out` | `out`, only after every group succeeds |
 
 Keep repository settings and federated tasks in one `fabric.ts`. Fabric reads the optional `project` export without executing the module.
 
@@ -245,7 +244,6 @@ The guide has the image, the three shares, `check.sh` in full, the placement rec
 | --- | --- | --- | --- |
 | **Span**, `fabric span` | One command or script | One guest per machine. Each program the command starts runs in one of them, and all share your files. | A script that starts several heavy jobs |
 | **Batch**, `fabric batch` | A file with one command per line | One fresh guest per line, on a machine with room | Many small independent jobs |
-| **Groups**, `fabric groups` | A plan with one command per group | One guest per group, each with a private copy of your checkout | Builds that write the same paths |
 
 `fabric run --preset` chooses where a single guest runs. Use `--distributed` for a Span.
 
@@ -259,9 +257,7 @@ The guide has the image, the three shares, `check.sh` in full, the placement rec
 
 - **Build and test on two machines at once.** Run your pre-push script in a span. While its declared heavy jobs run at the same time, Span spreads them over the machines. [A day with Fabric](docs/day-to-day.md)
 - **Run one command in a clean Linux guest.** `fabric run --image IMAGE --mount .:/work --cwd /work -- COMMAND` boots a VM from your Docker image with your checkout live at `/work`. [Images and roots](docs/operators/images-and-roots.md)
-- **Build a reusable image from a script instead of a Dockerfile.** `fabric image build recipe.mjs --out tools.tar` then `fabric run --root tools.tar`. [Build a root image with a script](docs/image-build.md)
 - **Run independent jobs where there is room.** `fabric run --preset fleet` and `fabric batch jobs.txt` put each job in a fresh guest on a machine with room. [Fleet jobs](docs/operators/fleet-jobs.md)
-- **Build or test one checkout several ways without collisions.** `fabric groups plan.json --image IMAGE --workspace DIR --out NEW_DIR` gives each group a private copy and publishes the outputs only when all succeed. [Groups](docs/operators/groups.md)
 - **Drive worktrees on several machines from one shell.** `fabric shell` runs each line as a host process on the machine that owns the worktree, with that machine's user and network. [Workspace shell](docs/operators/workspace-shell.md)
 - **Give guests a directory, or a fixed snapshot of one.** `fabric share ~/src --as src`, or add `--snapshot`. [Shares and snapshots](docs/operators/share-and-snapshots.md)
 - **Call Linux from Node or a Module Federation host.** [Node and Module Federation](docs/operators/node-and-federation.md)
@@ -290,13 +286,10 @@ Each row compares the same work on one machine and on two. The machines are 20-c
 | [One shell starts 80 workers that each hash 1 GiB](demos/cluster/BENCHMARKS.md#automatic-span-placement-on-one-to-three-machines) | Span | 92.43 s | 46.71 s | 6 |
 | [An Rspack build beside 1,576 T3 Code tests](docs/day-to-day.md#the-numbers-first) | Span | 286 s and 298 s | 243 s and 279 s | 2 |
 | [24 hash jobs from one batch file](docs/reference.md#one-machine-versus-two) | Batch | 15.81 s | 8.61 s | 2 |
-| [Eight CI tasks with gzip and pigz each split in two](docs/reference.md#one-machine-versus-two) | Groups | 33.73 s | 22.80 s | 5 |
-| [Eight CI jobs with separate, unsplit gzip and pigz](demos/cluster/BENCHMARKS.md#paired-groups-workload-on-two-gb10-hosts) | Groups | 27.16 s | 27.34 s | 5 |
 
 - The 80-worker row put one guest with 5 vCPUs and 1 GiB on each compute host. One machine means 5 vCPUs on a GX10, and two machines means 10 vCPUs on a GX10 and a GN100. The same Mac Studio exported the workspace in both setups, and each worker carried `FABRIC_SPAN_COST=cpu:5s`. The time runs from guest readiness to the result. It was measured at `eeec94b5` under changing load.
 - The Rspack row uses the four runs on two GX10s, with 20 vCPUs in each guest. A fifth run used a loaded Acer GN100 as the second machine, took 344 s and is [listed on its own](docs/day-to-day.md#the-numbers-first). All five ran at `62d8fbe2`. That `check.sh` forced the build onto the second machine with `FABRIC_SPAN=remote` and kept cargo's output and the tests' temporary files in guest memory. The time covers the CLI process. Other tenants ran on both GX10s.
 - The Batch row ran at `95ec4e6`, when each provider ran one guest at a time. It compares one guest slot on a GX10 with one slot on each of two GX10s. The time covers the `fabric batch` process. The GX10s had one-minute loads between 0.9 and 1.89 when these runs started.
-- Both Groups rows ran on a GX10 and an Acer GN100, both shared with other work, and time CLI launch through output verification. The split row cuts gzip and pigz into two jobs each, which makes ten jobs from eight tasks. The unsplit row keeps each compressor in one job. Its longest job stayed on one machine, and its five pairs showed no consistent gain. The unsplit record keeps CPU time per job. It reports host assignments and output hashes for the experiment as a whole.
 
 Neither Span row has been repeated since Span began to read each guest's load. The `check.sh` in [A day with Fabric](docs/day-to-day.md#build-one-project-and-test-the-other-at-once) now declares its jobs and keeps its files on disk, and has not been timed as a one-machine and two-machine pair. The operator guides are functional checks and give no one-machine versus two-machine times.
 

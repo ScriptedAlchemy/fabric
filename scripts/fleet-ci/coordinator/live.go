@@ -164,6 +164,8 @@ type dispatcher struct {
 	upAt       atomic.Int64 // When jobs were last seen able to start, or zero while they are not.
 	opened     time.Time
 	openFailed int
+	// noRoom is since when no machine has had room for the Span that replaces one of another recipe.
+	noRoom     time.Time
 	kept       map[string]time.Time // When to ask again about ended runners that GitHub would not remove.
 	failing    map[string]failure
 	proven     map[string]bool // Runners that have started, so their end says nothing about the launcher.
@@ -391,10 +393,21 @@ func (d *dispatcher) current(held []heldSpan) *heldSpan {
 	if now.Before(d.opened.Add(min(10*time.Minute, reopenAfter<<min(d.openFailed, 6)))) {
 		return current
 	}
-	members := d.hosts().members(d.next.Config, now)
+	hosts := d.hosts()
+	members := hosts.members(d.next.Config, now)
 	if len(members) == 0 {
+		// The old Span may hold the very room that is missing. A failed reading of the machines says nothing about it.
+		if current == nil || current.Recipe == d.next.Recipe || now.Sub(hosts.at) >= hostMaxAge {
+			d.noRoom = time.Time{}
+		} else if d.noRoom.IsZero() {
+			d.noRoom = now
+		} else if now.Sub(d.noRoom) >= yieldAfter {
+			d.retire(*current)
+			return nil
+		}
 		return current
 	}
+	d.noRoom = time.Time{}
 	if !due && len(members) <= len(d.freshLoads(*current)) {
 		return current
 	}
