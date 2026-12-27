@@ -21,6 +21,9 @@ const { cachedRootSource, prepareRoot, prepareContainerArchive, removeCachedImag
 const { manageCache, storageOverview, storageCommand } = await import("../src/storage.ts");
 hooks.deregister();
 
+// Test files that run beside this one keep images in the shared machine directory, and its size counts here.
+process.env.FABRIC_MACHINE_DIR = join(process.env.FABRIC_HOME, "storage-test-machine");
+
 const all = { budgetMiB: 0, days: 7 };
 
 async function fixture(t) {

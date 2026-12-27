@@ -741,7 +741,8 @@ test("layers reserve their space together, and a declared size evicts nothing fo
   const huge = Buffer.from(JSON.stringify({ schemaVersion: 2, config: { digest: `sha256:${"a".repeat(64)}`, size: 10 }, layers: [
     { digest: `sha256:${"b".repeat(64)}`, size: 2 ** 30 + 4096 }, { digest: `sha256:${"c".repeat(64)}`, size: 17 * 2 ** 30 }] }));
   const image = { image: wide.image.image, sha256: sha256(huge) };
-  const serving = await openImageLayers(join(directory, "roomy"), { room: () => 2 ** 30, timing: quick, fetch: async () => new Response(huge) });
+  // It holds each request until the answer is final, however busy this host is.
+  const serving = await openImageLayers(join(directory, "roomy"), { room: () => 2 ** 30, timing: { ...quick, holdMs: 60_000 }, fetch: async () => new Response(huge) });
   const server = createHttpServer((request, response) => { void serving.serve(request, response, new URL(request.url, "http://x").pathname, member); }).listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());

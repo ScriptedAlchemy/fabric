@@ -16,6 +16,9 @@ import { stagingDirectory, stagingScratch } from "../src/staging.ts";
 import { stagingStore } from "../src/staging-store.ts";
 import { storageCommand, storageOverview } from "../src/storage.ts";
 
+// Test files that run beside this one keep images in the shared machine directory, and cleanup lists what they leave.
+process.env.FABRIC_MACHINE_DIR = join(process.env.FABRIC_HOME, "staging-store-test-machine");
+
 const day = 86_400_000;
 /** Above every process ID that Linux and macOS give out. */
 const deadPid = 2_147_483_647;

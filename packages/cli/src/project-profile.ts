@@ -98,6 +98,18 @@ export interface ProjectConfig extends GuestSize {
   prepare?: Command;
   placement?: ProjectPlacement;
   cache?: true;
+  /** Runs once for each root, script and set of file contents. Jobs start on what it changed. */
+  setup?: { script: string; files: string[] };
+}
+
+function projectSetup(value: unknown): NonNullable<ProjectConfig["setup"]> {
+  const inside = (path: unknown): path is string => typeof path === "string" && path !== "" && !path.includes("\0") &&
+    !path.startsWith("/") && !path.split("/").some(part => part === ".." || part === "." || part === "");
+  if (isRecord(value) && Object.keys(value).every(key => key === "script" || key === "files") && inside(value.script)) {
+    const files = value.files ?? [];
+    if (Array.isArray(files) && files.every(inside)) return { script: value.script, files };
+  }
+  throw new UsageError('fabric.ts setup must be { script: "ci/setup.sh", files: ["package-lock.json"] } with paths inside the project.');
 }
 
 export async function projectConfig(directory: string): Promise<ProjectConfig> {
@@ -126,6 +138,8 @@ export async function projectConfig(directory: string): Promise<ProjectConfig> {
         throw new UsageError("fabric.ts prepare must be an array with a program and its arguments.");
       }
       config.prepare = [value[0], ...value.slice(1)];
+    } else if (key === "setup") {
+      config.setup = projectSetup(value);
     } else if (key === "cache") {
       if (value !== true) throw new UsageError("fabric.ts cache must be true. Omit it to keep the default caches.");
       config.cache = true;

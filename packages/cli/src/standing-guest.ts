@@ -129,7 +129,7 @@ export async function openStandingGuest(options: StandingGuestOptions) {
     while (!beating.signal.aborted) {
       // Nothing is ever written to it, so each read waits out its time.
       await runOnSpan(hub, "/bin/sh", ["-c", `while echo; do read -t ${beatSeconds} _; done`],
-        { stdin: new ReadableStream(), onStdout: listen, signal: beating.signal }, true).catch(() => {});
+        { stdin: new ReadableStream(), onStdout: listen, signal: beating.signal, background: true }).catch(() => {});
       if (!beating.signal.aborted) await sleep(beatSeconds * 1000, undefined, { signal: beating.signal }).catch(() => {});
     }
   })().finally(() => clearTimeout(silence));
@@ -149,7 +149,7 @@ export async function openStandingGuest(options: StandingGuestOptions) {
         ...(jobDiskMiB === undefined ? [] : ["--disk-mib", String(jobDiskMiB)]),
         ...(startedMark === undefined ? [] : ["--started-mark", startedMark]),
         ...folders.flatMap(({ at, readOnly }, folder) => ["--bind", `${mountAt(index)}/${id}/${folder}:${at}${readOnly ? ":ro" : ""}`]),
-        "--", ...command], io, true);
+        "--", ...command], { ...io, background: true });
       running.add(done);
       try { return await done; }
       finally {

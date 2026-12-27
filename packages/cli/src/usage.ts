@@ -68,7 +68,7 @@ export function recordDescriptor(value: string | undefined, reportFd: number | u
   return fd;
 }
 
-export const environmentUsage = `  fabric env create NAME [--forward auto|[LOCAL:]PORT]... [--allow-dispatch [--allow-cuda WORKSPACE --cuda-image DIGEST]] [--from DIR | --live DIR | --git DIR ... [--base REF]] [--backend wasm|native-vm] [--image REF] [--on PROVIDER | --fleet | --span [--provider NAME]... | --placement project] [--requires LIST] [--cpus N] [--memory-mib N] [--idle-timeout DURATION] [--network isolated|direct]
+export const environmentUsage = `  fabric env create NAME [--forward auto|[LOCAL:]PORT]... [--allow-dispatch [--allow-cuda WORKSPACE --cuda-image DIGEST]] [--from DIR | --live DIR | --git DIR ... [--base REF]] [--backend wasm|native-vm] [--image REF | --root ARCHIVE [--jobs [--share DIR]...]] [--on PROVIDER | --fleet | --span [--provider NAME]... | --placement project] [--requires LIST] [--cpus N] [--memory-mib N] [--idle-timeout DURATION] [--network isolated|direct]
   fabric env create NAME --from-task TASK --pin PUBLISHER@DIGEST [--live DIR | --from DIR | --git DIR ...] [--forward auto|[LOCAL:]PORT]... [--idle-timeout DURATION]
   fabric env exec NAME [--stdin] [--report-fd FD] [--record-fd FD] -- COMMAND [ARG ...]
   fabric env check NAME [--record-fd FD] [--on PROVIDER | --requires LIST] [--base REF] [--expect PATH=SHA256]... [--frozen [--output PATH]...] [--deadline DURATION] -- COMMAND [ARG ...]

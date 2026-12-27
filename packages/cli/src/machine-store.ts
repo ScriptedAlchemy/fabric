@@ -5,7 +5,10 @@ import { alive } from "@fabric/guest/work-disk";
 import { removeTree } from "@fabric/provider/export-snapshot";
 import { lockCache } from "@fabric/provider/job-caches";
 import { unusedMs } from "@fabric/provider/git-sources";
-import { machineDirectory } from "@fabric/provider/provider-identity";
+import { idleLayers } from "@fabric/provider/image-layer-store";
+import { idleImages } from "@fabric/provider/machine-images";
+import type { IdleFile } from "@fabric/provider/machine-images";
+import { machineDirectory, machineImages } from "@fabric/provider/provider-identity";
 import { diskUsage, ifReadable } from "./disk-usage.ts";
 import type { HostStore } from "./host-store.ts";
 
@@ -80,3 +83,17 @@ export const checkoutStore: HostStore = async (_home, unreadable) => {
   }
   return items;
 };
+
+/** Files that no job uses: at once when an ended provider left them, and otherwise a week after their last use. */
+const idleFiles = (idle: (directory: string) => IdleFile[], directory: (home: string) => string): HostStore => async (home, unreadable) => {
+  const path = directory(home);
+  const files = await ifReadable(path, unreadable, (async () => idle(path))()) ?? [];
+  return files.filter(({ leftover, used }) => leftover || Date.now() - used >= unusedMs)
+    .map(({ leftover, ...file }) => ({ ...file, reason: leftover ? "owner exited" : `unused for ${days} days`, remove: async () => file.remove() }));
+};
+
+/** Images that providers fetched by digest, and their layers. A home on another filesystem has its own. */
+export const imageStore = idleFiles(idleImages, () => machineImages());
+export const layerStore = idleFiles(idleLayers, () => join(machineImages(), "layers"));
+export const homeImageStore = idleFiles(idleImages, home => join(home, "fleet-roots", "images"));
+export const homeLayerStore = idleFiles(idleLayers, home => join(home, "fleet-roots", "layers"));

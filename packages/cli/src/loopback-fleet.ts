@@ -72,6 +72,13 @@ export async function startLoopbackFleet(signal: AbortSignal, providerArgs: stri
         await launch(name, ["join", "--invite-file", path, ...options]);
       } finally { await rm(path, { force: true }); }
     },
+    /** Stop one provider and the guests it runs. */
+    async stop(name: string) {
+      const child = children.get(name);
+      if (!child || name === seed) throw new Error("Unknown loopback provider " + name);
+      children.delete(name);
+      await child.stop();
+    },
     [Symbol.asyncDispose]: close,
   };
 }

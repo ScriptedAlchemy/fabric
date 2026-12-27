@@ -11,7 +11,8 @@ import { tryRootBuildLock } from "@fabric/guest/root-build-lock";
 /** Keeps an image on disk until it is disposed, whoever removes the image's name meanwhile. */
 export interface ImagePin extends Disposable { readonly path: string }
 
-function unlink(path: string) {
+/** Remove a file that another process may have removed already. */
+export function unlink(path: string) {
   try { unlinkSync(path); }
   catch (error) { if (field(error, "code") !== "ENOENT") throw error; }
 }
@@ -31,6 +32,72 @@ export function processEnded(pid: number, started: string) {
 
 const pinName = /^[a-f0-9]{64}\.(\d+)\.([a-f0-9]{16}|unknown)\.[a-f0-9-]{36}\.pin$/;
 
+/** Says whether the process a name tells of has ended. It asks once for each, because that costs a command on a Mac. */
+function endedOwners() {
+  const ended = new Map<string, boolean>();
+  return (pid: string, started: string) => {
+    const owner = `${pid}.${started}`;
+    let answer = ended.get(owner);
+    if (answer === undefined) ended.set(owner, answer = processEnded(Number(pid), started));
+    return answer;
+  };
+}
+
+/** The names in a directory that exists only once something was stored. */
+export function readNames(directory: string) {
+  try { return readdirSync(directory); }
+  catch (error) {
+    if (field(error, "code") === "ENOENT") return [];
+    throw error;
+  }
+}
+
+/** A file that nothing uses now. `leftover` marks what an ended process left, which nobody will ever use. */
+export interface IdleFile {
+  readonly path: string;
+  readonly bytes: number;
+  readonly used: number;
+  readonly leftover: boolean;
+  /** Checks again, then removes it. False when it changed or is in use now. */
+  remove(): boolean;
+}
+
+/** The images in a directory that no job of any provider holds, without changing anything. */
+export function idleImages(directory: string): IdleFile[] {
+  const scan = () => {
+    const files = new Map<bigint, { name?: string; pins: string[]; links: bigint; bytes: number; used: number; held: boolean }>();
+    const ended = endedOwners();
+    for (const name of readNames(directory)) {
+      const [, pid, started] = pinName.exec(name) ?? [];
+      if (!pid && !parseSha256(name).ok) continue;
+      const info = lstatSync(join(directory, name), { bigint: true, throwIfNoEntry: false });
+      if (!info?.isFile() || process.getuid && info.uid !== BigInt(process.getuid())) continue;
+      const file = files.get(info.ino) ?? { pins: [], links: info.nlink, bytes: Number(info.blocks) * 512, used: Number(info.mtimeMs), held: false };
+      files.set(info.ino, file);
+      if (!pid) file.name = name;
+      else {
+        file.pins.push(name);
+        file.held ||= !ended(pid, started!);
+      }
+    }
+    // A link that is not named here belongs to someone who may still read the file.
+    for (const [inode, { name, pins, links, held }] of files) {
+      if (held || links !== BigInt(pins.length + Number(name !== undefined))) files.delete(inode);
+    }
+    return files;
+  };
+  return [...scan()].map(([inode, { name, pins, bytes, used }]) => ({
+    path: join(directory, name ?? pins[0]!), bytes, used, leftover: name === undefined,
+    remove() {
+      const now = scan().get(inode);
+      if (!now || now.used !== used) return false;
+      // The name goes last. A job that takes a pin meanwhile keeps the file, and only the name goes.
+      for (const link of [...now.pins, ...now.name === undefined ? [] : [now.name]]) unlink(join(directory, link));
+      return true;
+    },
+  }));
+}
+
 /**
  * The root images that providers fetched by digest, one file for each on a machine. A provider whose jobs use an image
  * holds one pin, one more hard link that names its process, so the link count says which images are idle to every
@@ -39,13 +106,7 @@ const pinName = /^[a-f0-9]{64}\.(\d+)\.([a-f0-9]{16}|unknown)\.[a-f0-9-]{36}\.pi
  */
 export function openMachineImages(directory: string) {
   const path = (digest: Sha256) => join(directory, digest);
-  function names() {
-    try { return readdirSync(directory); }
-    catch (error) {
-      if (field(error, "code") === "ENOENT") return [];
-      throw error;
-    }
-  }
+  const names = () => readNames(directory);
 
   function image(digest: Sha256) {
     const info = lstatSync(path(digest), { throwIfNoEntry: false });
@@ -53,14 +114,10 @@ export function openMachineImages(directory: string) {
   }
 
   function releaseDeadPins() {
-    const ended = new Map<string, boolean>();
+    const ended = endedOwners();
     for (const name of names()) {
       const [, pid, started] = pinName.exec(name) ?? [];
-      if (!pid || !started) continue;
-      // One provider can hold many images, and asking about a process costs a command on a Mac.
-      const owner = `${pid}.${started}`;
-      if (!ended.has(owner)) ended.set(owner, processEnded(Number(pid), started));
-      if (ended.get(owner)) unlink(join(directory, name));
+      if (pid && started && ended(pid, started)) unlink(join(directory, name));
     }
   }
   /** This provider's pins. All its jobs on an image share one, because a file can have only so many links. */
@@ -80,34 +137,43 @@ export function openMachineImages(directory: string) {
     });
   }
 
+  /** A hold on an image, or on `file`, which is about to become one. */
+  function pin(digest: Sha256, file?: string): ImagePin | undefined {
+    let held = holding(digest);
+    if (!held) {
+      if (file === undefined && !image(digest)) return;
+      held = { path: join(directory, `${digest}.${process.pid}.${startOf(process.pid)}.${randomUUID()}.pin`), users: 0 };
+      try { linkSync(file ?? path(digest), held.path); }
+      catch (error) {
+        if (file === undefined && field(error, "code") === "ENOENT") return;
+        throw error;
+      }
+      pins.set(digest, held);
+    }
+    const current = held;
+    const touch = () => {
+      const now = new Date();
+      utimesSync(current.path, now, now);
+    };
+    touch();
+    current.users++;
+    let released = false;
+    return { path: current.path, [Symbol.dispose]() {
+      if (released) return;
+      released = true;
+      if (--current.users) return;
+      if (pins.get(digest) === current) pins.delete(digest);
+      // A job can run for weeks. Its image was in use until now.
+      try { touch(); }
+      catch (error) { if (field(error, "code") !== "ENOENT") throw error; }
+      unlink(current.path);
+    } };
+  }
+
   return {
-    list,
+    list, pin: (digest: Sha256) => pin(digest),
     /** Whether a job can use an image. One that a job of this provider holds stays usable after its name went. */
     has: (digest: Sha256) => (holding(digest) ?? image(digest)) !== undefined,
-    pin(digest: Sha256): ImagePin | undefined {
-      let held = holding(digest);
-      if (!held) {
-        if (!image(digest)) return;
-        held = { path: join(directory, `${digest}.${process.pid}.${startOf(process.pid)}.${randomUUID()}.pin`), users: 0 };
-        try { linkSync(path(digest), held.path); }
-        catch (error) {
-          if (field(error, "code") === "ENOENT") return;
-          throw error;
-        }
-        pins.set(digest, held);
-      }
-      const pin = held, now = new Date();
-      utimesSync(pin.path, now, now);
-      pin.users++;
-      let released = false;
-      return { path: pin.path, [Symbol.dispose]() {
-        if (released) return;
-        released = true;
-        if (--pin.users) return;
-        if (pins.get(digest) === pin) pins.delete(digest);
-        unlink(pin.path);
-      } };
-    },
     /** The turn to prepare an image. Its file lock ends with the process that holds it. */
     async turn(digest: Sha256, signal: AbortSignal) {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -118,8 +184,15 @@ export function openMachineImages(directory: string) {
         await sleep(200, undefined, { signal });
       }
     },
-    /** Give a complete, synced file on this filesystem its name. The caller holds the image's turn. */
-    publish(digest: Sha256, file: string) { renameSync(file, path(digest)); },
+    /**
+     * Give a complete, synced file on this filesystem its name. The caller holds the image's turn. The hold comes first,
+     * so no other provider ever sees the image idle before its job has started.
+     */
+    publish(digest: Sha256, file: string): ImagePin {
+      const held = pin(digest, file)!;
+      renameSync(file, path(digest));
+      return held;
+    },
     /** Remove idle images, those unused for longest first, until `enough`. Returns the bytes they held. */
     reclaim(enough: () => boolean) {
       let reclaimed = 0;

@@ -20,6 +20,9 @@ export function machineDirectory() {
   return resolve(process.env.FABRIC_MACHINE_DIR || join(cacheDirectory(), "machine"));
 }
 
+/** Where all of this user's providers on this machine share the images they fetch by digest. */
+export const machineImages = () => join(machineDirectory(), "images");
+
 export async function privateDirectory(directory: string) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   if ((await stat(directory)).mode & 0o077) throw new Error(`Fabric state directory must be owner-only: ${directory}`);

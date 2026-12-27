@@ -1,4 +1,6 @@
 import "./private-home.mjs";
+import { createHash } from "node:crypto";
+import { tar } from "./root-tar.mjs";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -195,6 +197,20 @@ describe("the packed CLI ships JavaScript, and its bin runs from node_modules", 
     assert.equal(portable.status, 0, portable.stderr);
     assert.equal(portable.stdout, "Linux aarch64\n");
     assert.deepEqual(readdirSync(empty), []);
+  });
+
+  it("merges layers with the installed guest worker", async () => {
+    // The bundled CLI starts this thread from another package's file, so resolve it from beside the bundle.
+    const layer = join(directory, "layer.tar"), probe = join(dirname(main), "merge-probe.mjs");
+    writeFileSync(layer, tar([{ path: "file", data: "packed" }]));
+    writeFileSync(probe, `const { mergeLayers } = await import(import.meta.resolve("@fabric/guest/image-merge"));
+      await using merged = await mergeLayers({ layers: [{ path: process.argv[2], compression: "none", diffId: process.argv[3] }],
+        signal: AbortSignal.timeout(60_000), maxBytes: 2 ** 20 });
+      console.log(merged.archiveBytes);`);
+    const merged = await node([probe, layer, createHash("sha256").update(readFileSync(layer)).digest("hex")], { cwd: directory, home: join(directory, "merge-home") });
+    rmSync(probe);
+    assert.equal(merged.status, 0, merged.stderr);
+    assert.equal(merged.stdout, "2048\n");
   });
 
   it("runs the README's library example", { timeout: 180_000 }, async () => {

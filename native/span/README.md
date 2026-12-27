@@ -241,6 +241,7 @@ FABRIC_SPAN_COST=cpu:10m fabric-job --memory-mib 8192 --user runner --disk /home
 - Its root is a private writable copy of the guest's whole image, so it can change shared caches without affecting others. The guest's mounts, disks and scratch directories are not in it.
 - `--bind SRC:DST[:ro]` adds a file or directory of the guest, such as one job's folder on an export.
 - It has its own network namespace, so two jobs can listen on the same port. In a guest with direct networking it reaches the internet and the guest's DNS server over IPv4. Private networks, the host, the guest and the other jobs are closed to it.
+- `--isolated` leaves the job only its own loopback, also in a guest with direct networking.
 - `/tmp`, `/var/tmp` and each `--disk DIR` are directories directly on the work disk. The rest of the root is an overlay.
 - `--cpus N` runs the job on N of the guest's cores, those the fewest jobs use. Every tool then plans its work for N cores. Without it, several test suites side by side each start work for the whole guest.
 - Past the required `--memory-mib` the kernel ends this job only. `--pids` bounds its processes and threads.
@@ -267,7 +268,7 @@ fabric-job --memory-mib 8192 --layers /layers --base sha256:IMAGE --project /pat
 - Jobs cannot see the store. The launcher computes the key from the copies it hands to the setup, so a changed script or lockfile can only make a layer under its own key.
 - Files in `/tmp`, `/var/tmp`, `/run` and `/fabric` are not kept, nor are `/etc/hosts`, `/etc/resolv.conf` and `/etc/machine-id`. A setup leaves variables for later jobs in `/etc/environment`, one `NAME=value` per line. A variable that the caller sets stays, except `PATH`. `HOME` is always the user's.
 - Jobs that need the same missing layer wait for the one that makes it, on every guest that shares the store. If that setup fails, runs out of memory or finds the store full, they fail with it and show its log. On another guest a full store cannot pass that on, and the setup runs once more there. The next job tries again. A cancelled or killed setup keeps nothing, and a waiting job takes over.
-- `--layers` is a directory that outlives the guest, normally a Fabric export. `keys/KEY` leads to `blobs/DIGEST`, a tar with the image's owners, hard links, deleted files and replaced directories. `logs/KEY` is the output of the last setup. A guest checks the digest while it unpacks the tar on its work disk, once.
+- `--layers` is a directory that outlives the guest. In a live Span it is in the machine store, which the provider mounts at `/fabric/machine`. A Fabric export works too. `keys/KEY` leads to `blobs/DIGEST`, a tar with the image's owners, hard links, deleted files and replaced directories. `logs/KEY` is the output of the last setup. Two providers of one machine share the store but no locks. Then a setup can run twice, and both results are whole. A guest checks the digest while it unpacks the tar on its work disk, once.
 - A store keeps up to 64 GiB and drops the layers unused for longest. A guest drops its unused copies when less than a quarter of its work disk is free.
 
 A setup must not depend on anything it does not name. The network is the exception: a download without a fixed version is whatever it was when the layer was made.
