@@ -132,7 +132,9 @@ test("the guest prelude unpacks the copy, keeps the command's status and hands b
   };
   const failed = run("sh", "-c", "mkdir out; cat input > out/result.txt; exit 3");
   assert.equal(failed.status, 3, failed.stderr);
-  assert.deepEqual(await readdir(stage.outputsDirectory), []);
+  // The folders of declared outputs are there from the start. A failed command leaves no file in them.
+  const left = await readdir(stage.outputsDirectory, { recursive: true, withFileTypes: true });
+  assert.deepEqual(left.filter(entry => !entry.isDirectory()), []);
   await rm(workspace, { recursive: true });
   const passed = run("sh", "-c", "pwd; mkdir out; cat input > out/result.txt");
   assert.equal(passed.status, 0, passed.stderr);

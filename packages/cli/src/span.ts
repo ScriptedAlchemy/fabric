@@ -158,6 +158,7 @@ type FleetSpanOptions = {
   memberSizes?: MemberSizes;
   /** The origin's own size. The other members keep the request's. */
   originSize?: GuestSize;
+  machineStore?: true;
   workspace?: boolean;
 };
 /** A span's report, with why its scratch directory could not be removed when that failed. */
@@ -262,7 +263,7 @@ export async function openFleetSpan(fleet: Fleet, binaries: SpanMembers, provide
 }
 
 function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider[], origin: ProviderId,
-  request: Omit<GuestRequest, "command">, { mounts, deadlineAt, backend, memberSizes, originSize, localExports, privateDisk = false,
+  request: Omit<GuestRequest, "command">, { mounts, deadlineAt, backend, memberSizes, originSize, machineStore, localExports, privateDisk = false,
     deadlineHint = "Pass --deadline DURATION to allow longer, such as --deadline 5m." }:
     Omit<FleetSpanOptions, "home"> & { localExports: ReadonlySet<Mount["export"]>; privateDisk?: boolean },
   io: Pick<SpanOptions, "signal" | "diagnostic" | "processLabel">): Span {
@@ -277,7 +278,7 @@ function memberSpan(fleet: Fleet, binaries: SpanMembers, providers: SpanProvider
       if (!size) throw new Error(`Missing guest size for Span provider ${provider.name}.`);
       // The member seals its file tree as root and then runs the root command as the requested user.
       const { user, cwd, ...asRoot } = request;
-      const job = await fleet.schedule({ ...asRoot, size,
+      const job = await fleet.schedule({ ...asRoot, size, ...(machineStore && { machineStore }),
         command: ["/bin/sh", "-ec", memberBootstrap(privateDisk), "fabric-span-bootstrap", String(member.agent.byteLength), provider.name, user ?? ""] }, {
         signal: member.signal, provider: provider.id, ...(memberBackend && { backend: memberBackend }), deadlineAt,
         mounts: memberMounts, localExports,

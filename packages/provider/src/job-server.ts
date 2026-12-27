@@ -47,6 +47,7 @@ export interface GuestExecutionJob {
   workspaceEdits?: GuestJob["workspaceEdits"];
   workspaceChanges?: GuestJob["workspaceChanges"];
   workspaceOverlay?: GuestJob["workspaceOverlay"];
+  machineStore?: GuestJob["machineStore"];
   root?: { image: string; sha256: Sha256 };
   /** The project of a standing job, and the enrolled member that sent it. Their jobs share a guest with no others. */
   standing?: { project: string; submitter: ProviderId };
@@ -762,7 +763,7 @@ export function createJobServer({ membership, providerId, startGuest, limits, tl
         span?.admitted();
         let launchFailed = false;
         const result = await executeGuest({ ...requestJob, cpus, ...(job.workspaceEdits && { workspaceEdits: job.workspaceEdits }), ...(job.workspaceChanges && { workspaceChanges: job.workspaceChanges }),
-          ...(job.workspaceOverlay && { workspaceOverlay: job.workspaceOverlay }), ...(backend && { backend }), ...(mounts && { mounts }),
+          ...(job.workspaceOverlay && { workspaceOverlay: job.workspaceOverlay }), ...(job.machineStore && { machineStore: job.machineStore }), ...(backend && { backend }), ...(mounts && { mounts }),
           ...(root && { root: { image: root.image, sha256: root.receipt.sha256 } }), ...(job.standing && { standing: { project: job.standing, submitter } }), ...(workDisk && { workDisk }) },
           { ...context, ...(span && { span: true as const }),
             onResidentMemory: read => {

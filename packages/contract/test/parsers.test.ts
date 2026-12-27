@@ -462,6 +462,7 @@ test("a workspace overlay is true on a native job over one live read-only /works
 test("a guest job keeps every field it was first sent with, and an unknown field is refused", () => {
   const root = { sha256: "a".repeat(64), archiveBytes: 512, imageBytes: 4096 };
   const mount = { export: "checkout", at: "/workspace", mode: "ro" };
+  const native = { backend: "native-vm" };
   const jobs = [
     { isolation: "guest", where: { kind: "any" }, command: "npm", args: ["test"], env: { CI: "yes" }, input: "text", cpus: 2, timeoutMs: 1000,
       backend: "native-vm", network: "direct", memoryMiB: 512, cwd: "/workspace", user: "dev", mounts: [mount], root, architecture: "arm64" },
@@ -469,6 +470,7 @@ test("a guest job keeps every field it was first sent with, and an unknown field
       workspaceChanges: ["src"], workspaceEdits: [{ path: "src/a", base64: "YQ==" }] },
     { isolation: "guest", where: { kind: "any" }, command: "npm", root, mounts: [mount], workspaceOverlay: true },
     { isolation: "guest", where: { kind: "any" }, command: "npm", root, mounts: [mount], standing: "example/project" },
+    { isolation: "guest", where: { kind: "any" }, command: "npm", ...native, machineStore: true },
   ];
   for (const job of jobs) {
     const parsed = parseJob(job);
@@ -490,6 +492,18 @@ test("a standing job is a rooted fleet job that only reads its mounts", () => {
     { ...job, mounts: [{ export: "checkout", at: "/workspace", mode: "ro" }], workspaceOverlay: true }]) {
     errorAt(parseJob(invalid), "$.standing");
   }
+  errorAt(parseJob({ ...job, machineStore: true }), "$.machineStore");
+});
+
+test("only a native guest can ask for its machine's store", () => {
+  const job = { isolation: "guest", where: { kind: "any" }, command: "true" } as const;
+  for (const native of [{ backend: "native-vm" }, { architecture: "amd64" }, { root: { sha256: "a".repeat(64), archiveBytes: 512, imageBytes: 4096 } }]) {
+    const parsed = parseJob({ ...job, ...native, machineStore: true });
+    assert.ok(parsed.ok && parsed.value.isolation === "guest" && parsed.value.machineStore === true);
+  }
+  errorAt(parseJob({ ...job, machineStore: true }), "$.machineStore");
+  errorAt(parseJob({ ...job, backend: "wasm", machineStore: true }), "$.machineStore");
+  errorAt(parseJob({ ...job, backend: "native-vm", machineStore: false }), "$.machineStore");
 });
 
 test("native network refusal and missing executable markers have distinct scopes", () => {

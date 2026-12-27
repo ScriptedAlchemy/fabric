@@ -75,6 +75,26 @@ export const project = {
 
 Fabric reads `export const project` without running the module or loading its imports. Write literal values directly in the object. Computed keys, variables, spreads, repeated keys and unknown settings are refused. You can use `as const` or `satisfies`. No build or package install is needed. To migrate an existing settings object, put `export const project =` before it in `fabric.ts` and remove the old settings file. Fabric reads only `fabric.ts` for these defaults.
 
+### Install tools with a setup script
+
+Name a script to install what the project needs on top of a plain root. It needs no Docker build.
+
+```ts
+export const project = {
+  setup: { script: "ci/setup.sh", files: ["package-lock.json", "packages/*/package.json"] },
+};
+```
+
+The script runs as root in a guest of its own the first time, with network access. Later commands start on what it changed. It runs again only when the root, the script or a file that `files` matches changes. Every other result stays as it was, so switching back costs nothing.
+
+- The script must be executable. It sees only itself and the files that `files` names, in `/fabric/setup`, not the rest of the project. A pattern that matches nothing is refused.
+- Install outside `/workspace`, `/tmp` and `/run`. For Node packages, for example, run `npm ci` and move `node_modules` to `/opt/project`.
+- Write variables for later commands, such as `NODE_PATH=/opt/project/node_modules`, to `/etc/environment`.
+- A failed script ends the run with exit 125 and shows its output. The next run tries again.
+- The command itself has no network unless you pass `--network direct`.
+
+A setup needs a [live Span](environments.md#run-many-jobs-in-standing-guests) created with `--network direct`. Without one the run is refused. `--no-profile` runs without the setup. Each machine makes its own result once and keeps it on its own disk, so later Spans, provider restarts and Fabric updates reuse it. It is stored under `unkernel-fabric/machine` in your cache directory, up to 64 GiB. The results that were unused for longest go first. Delete that directory while no live Span is open to start afresh.
+
 The image and size apply automatically. Explicit command flags win. Run the preparation command with `fabric prepare` or [`fabric dev --prepare`](environments.md#choose-a-development-image). The file cannot enable outbound networking. A [published task](remote-tasks.md) in the same file declares its own requirements.
 
 Pass `--placement project` to select providers from the file. Choose one of these values for `placement`.
@@ -177,13 +197,13 @@ Storage counts allocated blocks in this Fabric home once per inode. If Fabric ca
 
 Fabric records each home it uses in `~/.local/state/fabric/homes`, or under `XDG_STATE_HOME`. `fabric storage` lists the other homes on this machine with their size, last use and whether a provider answers there, so one that nothing uses any more can be found. `fabric clean` does not remove homes: one can hold environments and an enrollment. A home from an older build is recorded the next time Fabric uses it.
 
-Cleanup checks file identities, build locks and leases before removal. It can release verified leases left by dead processes. It first reclaims abandoned builds and quarantined files whose ownership it can still verify, then considers idle root images and image archives, oldest first. A zero budget selects all eligible images. The default budget is 16 GiB, with a seven-day lifetime from build time. Set `FABRIC_CACHE_MIB` and `FABRIC_CACHE_DAYS` to change these defaults. Tracked image and root runs apply this policy after completion, including on failure or cancellation. Active or shared files can keep usage above budget. Fabric preserves files with missing ownership records, changed identities or unrecognized hard links. Cleanup leaves provider storage, environments, snapshots, projects and Docker's own data alone. Remove stopped environments and snapshots explicitly.
+Cleanup checks file identities, build locks and leases before removal. It can release verified leases left by dead processes. It first reclaims abandoned builds and quarantined files whose ownership it can still verify, then considers idle root images and image archives, oldest first. A zero budget selects all eligible images. The default budget is 16 GiB, with a seven-day lifetime from build time. Set `FABRIC_CACHE_MIB` and `FABRIC_CACHE_DAYS` to change these defaults. Tracked image and root runs apply this policy after completion, including on failure or cancellation. Active or shared files can keep usage above budget. Fabric preserves files with missing ownership records, changed identities or unrecognized hard links. Cleanup leaves uploaded roots in provider storage, environments, snapshots, projects and Docker's own data alone. Remove stopped environments and snapshots explicitly.
 
 `fabric clean` also removes what killed commands left in `FABRIC_HOME/staging`, such as project copies and job inputs. Each directory there names the process that made it and goes once that process has ended. Builds from before December 2026 did not record a process, so their directories go after seven days without use. A directory stays while a provider still exports it, or while it holds the home of a provider that still answers. A running provider from before this check cannot say what it exports, so staging stays until that provider is updated. The preview lists each directory with its size, the reason it can go and when it was last used. `--budget-mib` and `--older-than-days` apply to cached images only.
 
 `fabric clean` also removes `FABRIC_HOME/builds`, the copies of Fabric that a service ran from, once no service runs or starts in that home and no replaced build is still ending there. The preview counts only the space that this frees, because the copies share files with the installation. Directories that an interrupted setup, enrollment or speed benchmark left at the top of the home go after seven days.
 
-Providers keep Git objects for jobs in `~/.cache/unkernel-fabric/machine`, or in `FABRIC_MACHINE_DIR`. All Fabric homes of one user share it. `fabric clean` removes a repository there after seven days without a checkout, and the checkouts of providers that have ended. It skips a repository that a provider is reading. The same directory holds named caches. `fabric clean` removes a cache that no job opened for seven days, unless a job is reading it. A cache that would grow past 16 GiB starts again from empty.
+Providers keep Git objects for jobs in `~/.cache/unkernel-fabric/machine`, or in `FABRIC_MACHINE_DIR`. All Fabric homes of one user share it. `fabric clean` removes a repository there after seven days without a checkout, and the checkouts of providers that have ended. It skips a repository that a provider is reading. The same directory holds named caches. `fabric clean` removes a cache that no job opened for seven days, unless a job is reading it. A cache that would grow past 16 GiB starts again from empty. The images that fleet jobs name by digest and their layers are in `images` there. They go after seven days without use, and what a provider left unfinished goes once it has ended. An image that a staged or running job holds stays, whichever provider runs the job.
 
 Small records that only save reading an archive or a registry again, in `root-digests` and `image-documents`, go seven days after they were written.
 
@@ -198,7 +218,7 @@ fabric uninstall --dry-run
 fabric uninstall
 ```
 
-`fabric uninstall` lists what Fabric has on this machine for your user and asks before it removes anything: the installed service, every [recorded home](#review-disk-use) with its enrollment, environments and caches, the caches that homes share, the service log and an installation made by `install.sh`. Without a terminal it needs `--yes`. A line that says `WORK IS LOST` names environments, snapshots or published outputs that go with a home.
+`fabric uninstall` lists what Fabric has on this machine for your user and asks before it removes anything: the installed service, every [recorded home](#review-disk-use) with its enrollment, environments and caches, the caches and images that homes share, those in the directory that earlier builds used for images included, the service log and an installation made by `install.sh`. Without a terminal it needs `--yes`. A line that says `WORK IS LOST` names environments, snapshots or published outputs that go with a home.
 
 - It refuses, and removes nothing, while any Fabric process runs outside the installed service. Stop those first. A provider in a systemd unit of your own has to be stopped and disabled there, and the unit file is yours to remove.
 - In a home it removes only the names that Fabric writes. Other files stay, and so does the directory that holds them. It does not follow a link such as `span-scratch` and prints where the link led.

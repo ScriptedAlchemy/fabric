@@ -22,6 +22,12 @@ type Source = { kind: "live"; directory: string; dev: string; ino: string } |
 
 export interface EnvironmentConfig {
   image?: string;
+  /** An uncompressed root filesystem tar to boot from, instead of an image. */
+  root?: string;
+  /** Takes `fabric run` jobs whose root is this one, side by side in the standing guests. */
+  jobs?: true;
+  /** Host directories its jobs can read, for the Git directories of linked worktrees. */
+  shares?: readonly string[];
   backend?: "wasm" | "native-vm";
   provider?: string;
   placement?: "fleet" | "span";
@@ -98,6 +104,23 @@ export function parseConfig(value: unknown): EnvironmentConfig {
     if (typeof v !== "string" || !v || /[\s\0]/.test(v)) throw new UsageError(`Invalid environment ${key}.`);
     config[key] = v;
   }
+  const root: unknown = Reflect.get(value, "root");
+  if (root !== undefined) {
+    if (typeof root !== "string" || !isAbsolute(root) || root.includes("\0") || config.image) throw new UsageError("Choose either --image or --root with an archive path.");
+    config.root = root;
+  }
+  const jobs: unknown = Reflect.get(value, "jobs");
+  const shares: unknown = Reflect.get(value, "shares");
+  if (jobs !== undefined) {
+    if (jobs !== true || !root || Reflect.get(value, "source") !== undefined) throw new UsageError("--jobs needs --root and no workspace source.");
+    config.jobs = true;
+  }
+  if (shares !== undefined) {
+    if (!config.jobs || !Array.isArray(shares) || !shares.length || shares.length > 8 || !shares.every(path => typeof path === "string" && isAbsolute(path))) {
+      throw new UsageError("--share needs --jobs and one to eight directories.");
+    }
+    config.shares = shares;
+  }
   if ("network" in value) config.network = parseNetworkOption(value.network);
   if ("placement" in value && value.placement !== undefined) {
     if (config.provider || (value.placement !== "fleet" && value.placement !== "span")) {
@@ -151,7 +174,7 @@ export function parseConfig(value: unknown): EnvironmentConfig {
   if (backend !== undefined) {
     if (backend !== "wasm" && backend !== "native-vm") throw new UsageError("Use --backend wasm or native-vm.");
     if (config.backend && config.backend !== backend) throw new UsageError("The selected backend conflicts with --requires.");
-    if (backend === "wasm" && config.image) throw new UsageError("An environment with an image needs the native-vm backend.");
+    if (backend === "wasm" && (config.image || config.root)) throw new UsageError("An environment with an image or a root needs the native-vm backend.");
     config.backend = backend;
   }
   for (const [key, minimum] of [["cpus", 1], ["memoryMiB", 64]] as const) {

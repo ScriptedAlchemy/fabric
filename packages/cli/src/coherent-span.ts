@@ -159,7 +159,7 @@ export async function openCoherentSpan(options: OpenSpanOptions, loadAgent: NonN
     archive.stderr.resume();
     const script = 'incoming=$1/.incoming-$2; b=/.fabric/busybox; $b mkdir -p "$incoming" && $b tar -xzf - -C "$incoming" && $b mv "$incoming"/* "$1"/';
     const unpacked = await runOnSpan(span, "/.fabric/busybox", ["sh", "-c", script, "receive", applicationPath, crypto.randomUUID()],
-      { stdin: archive.stdout, signal: fileSignal, cwd: "/" }, true);
+      { stdin: archive.stdout, signal: fileSignal, cwd: "/", background: true });
     const [code] = await packed;
     if (code !== 0) throw new Error(`Could not pack the application files: tar exited ${code}.`);
     if (unpacked.exitCode !== 0) throw new Error(`The coherent guest could not unpack the application files. ${unpacked.error ?? unpacked.stderr}`);
@@ -191,7 +191,7 @@ export async function openCoherentSpan(options: OpenSpanOptions, loadAgent: NonN
         writes.add(writing);
         try { return await writing; } finally { writes.delete(writing); }
       },
-      runHost: (command: string, args: readonly string[], run: SpanRunOptions) => runOnSpan(span, command, args, run, true),
+      runHost: (command: string, args: readonly string[], run: SpanRunOptions) => runOnSpan(span, command, args, { ...run, background: true }),
     },
     async [Symbol.asyncDispose]() { await close(); },
   };

@@ -32,6 +32,7 @@ export {
   guestJob,
   jobInputPath,
   jobInputsAt,
+  machineStoreAt,
   maxJobInputs,
   MAX_CAPTURED_OUTPUT_UNITS,
   parseJob,

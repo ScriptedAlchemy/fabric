@@ -5,6 +5,8 @@ build/
 /build
 
 native/span/shim/*.bin
+# `go build` leaves the program here.
+/scripts/fleet-ci/coordinator/fabric-ci-coordinator
 # The Node remote publishes these during a federation build; scripts/sync-remote-types.mjs puts them here.
 test/rstest/@mf-types/
 
