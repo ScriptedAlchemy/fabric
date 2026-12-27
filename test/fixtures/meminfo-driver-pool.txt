@@ -1,0 +1,16 @@
+MemTotal:       127533160 kB
+MemFree:        19864616 kB
+MemAvailable:   120431872 kB
+Buffers:          698808 kB
+Cached:          1363940 kB
+SwapCached:      1030080 kB
+Active:          1406324 kB
+Inactive:        1949568 kB
+Unevictable:       21312 kB
+Mlocked:           21312 kB
+SwapTotal:      16777212 kB
+SwapFree:       13293108 kB
+KReclaimable:   99691852 kB
+Slab:            2751056 kB
+SReclaimable:    1984248 kB
+SUnreclaim:       766808 kB
