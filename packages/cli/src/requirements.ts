@@ -8,6 +8,8 @@ export interface Requirements {
   platform?: "linux" | "darwin";
   backend?: "native-vm" | "wasm";
   cuda?: true;
+  /** Provider names or IDs that must not take the job. */
+  avoid?: string[];
 }
 
 const aliases = new Map([
@@ -21,7 +23,9 @@ export function requirements(tokens: readonly string[], host = false): Requireme
   const conflict = () => new UsageError(`Incompatible requirements: ${terms.join(", ")}.`);
   if (!terms.length || terms.some(term => !term)) throw new UsageError("Specify one or more requirements, such as arm,linux.");
   for (const term of terms) {
-    if (term === "arm64" || term === "amd64") {
+    if (/^not=./.test(term)) {
+      (result.avoid ??= []).push(term.slice(4));
+    } else if (term === "arm64" || term === "amd64") {
       if (result.architecture && result.architecture !== term) throw conflict();
       result.architecture = guestArchitecture(term);
     } else if (term === "native" || term === "wasm") {
@@ -38,7 +42,7 @@ export function requirements(tokens: readonly string[], host = false): Requireme
       if (result.platform && result.platform !== platform) throw conflict();
       result.platform = platform;
     } else {
-      throw new UsageError(`Unknown requirement "${term}". Use arm, x64, linux, native, wasm, host=linux, host=macos, macos or cuda.`);
+      throw new UsageError(`Unknown requirement "${term}". Use arm, x64, linux, native, wasm, host=linux, host=macos, macos, cuda or not=PROVIDER.`);
     }
   }
   if (result.architecture && !host) {
@@ -48,9 +52,13 @@ export function requirements(tokens: readonly string[], host = false): Requireme
   return result;
 }
 
+export const avoids = ({ avoid }: Requirements, { id, name }: Pick<ProviderCapabilities, "id" | "name">) =>
+  !!avoid?.some(provider => provider === id || provider === name);
+
 export function matchesRequirements(needs: Requirements,
-  provider: Pick<ProviderCapabilities, "platform" | "architecture" | "nativeAdmissionRefusal"> & { backends: readonly { kind: string }[] }) {
-  return (!needs.platform || provider.platform === needs.platform) &&
+  provider: Pick<ProviderCapabilities, "id" | "name" | "platform" | "architecture" | "nativeAdmissionRefusal"> & { backends: readonly { kind: string }[] }) {
+  return !avoids(needs, provider) &&
+    (!needs.platform || provider.platform === needs.platform) &&
     (!needs.architecture || provider.architecture === needs.architecture) &&
     (!needs.backend || provider.backends.some(backend => backend.kind === needs.backend)) &&
     !(needs.backend === "native-vm" && provider.nativeAdmissionRefusal);

@@ -182,8 +182,9 @@ type liveFixture struct {
 	clock   time.Time
 	offered int
 	members []string
-	host    hostLoad       // What every machine reports about itself.
-	free    map[string]int // Memory for another guest on the machines that report it.
+	host    hostLoad          // What every machine reports about itself.
+	free    map[string]int    // Memory for another guest on the machines that report it.
+	builds  map[string]string // The Fabric version each machine reports, if any.
 }
 
 func newLiveFixture(t *testing.T) *liveFixture {
@@ -210,6 +211,12 @@ func (f *liveFixture) restart(c spanConfig, dir string) {
 				host.FreeMemoryMiB = &free
 			}
 			machines[name] = host
+		}
+		for name, build := range f.builds {
+			if host, reachable := machines[name]; reachable {
+				host.Version = build
+				machines[name] = host
+			}
 		}
 		return hostSnapshot{f.clock, machines}
 	}
@@ -591,6 +598,70 @@ func TestAnOldSpanYieldsWhenItsReplacementCannotEvenOpen(t *testing.T) {
 	}
 }
 
+func TestAFabricUpdateOpensOneNewSpan(t *testing.T) {
+	origin := "" // The fixture's Span has an unnamed origin.
+	for _, updated := range [][]string{{"one"}, {origin}, {"one", "two", origin}} {
+		t.Run(strings.Join(updated, ","), func(t *testing.T) {
+			f := newLiveFixture(t)
+			f.builds = map[string]string{origin: "old", "one": "old", "two": "old"}
+			f.step(0, nil)
+			f.fake.measure("span-1", 20, 60000)
+			f.step(liveTick, jobAvailable(1))
+			f.step(2*updateSettles, nil)
+			f.step(liveTick, nil)
+			for _, name := range updated {
+				// The machine does not answer for a moment, which is no update.
+				delete(f.builds, name)
+				f.step(updateSettles/2, nil)
+				f.builds[name] = "new"
+				f.step(updateSettles/2, nil)
+				f.step(updateSettles/4, nil)
+				if len(f.fake.held) != 1 {
+					t.Fatalf("opened a Span while the machines were still updating, after %q", name)
+				}
+			}
+			// A restarted dispatcher still knows which builds the Span started on.
+			f.restart(f.next.Config, f.dir)
+			f.step(liveTick, nil)
+			f.step(updateSettles, nil)
+			if len(f.fake.held) != 2 || len(f.fake.drained) != 0 || !f.up() {
+				t.Fatalf("after the update: %d Spans, drained %v, up %t", len(f.fake.held), f.fake.drained, f.up())
+			}
+			f.fake.measure("span-2", 20, 60000)
+			f.step(liveTick, jobAvailable(2))
+			f.step(2*updateSettles, nil)
+			f.step(liveTick, nil)
+			if len(f.fake.held) != 2 || !slices.Equal(f.fake.drained, []string{"span-1"}) ||
+				len(f.fake.span("span-1").status.Jobs) != 1 || len(f.fake.span("span-2").status.Jobs) != 1 {
+				t.Fatalf("after the hand-over: drained %v, Spans %+v", f.fake.drained, f.fake.held)
+			}
+		})
+	}
+}
+
+func TestAnUpdatedSpanYieldsWhenItsReplacementCannotOpen(t *testing.T) {
+	f := newLiveFixture(t)
+	f.builds = map[string]string{"one": "old", "two": "old"}
+	c := f.next.Config
+	c.MemoryMiB = 32768
+	f.restart(c, f.dir)
+	f.step(0, nil)
+	f.fake.measure("span-1", 20, 60000)
+	f.step(liveTick, nil)
+	f.free = map[string]int{"one": 0, "two": 0}
+	f.builds["one"] = "new"
+	f.step(liveTick, nil)
+	f.step(updateSettles, nil)
+	f.step(yieldAfter-liveTick, nil)
+	if len(f.fake.held) != 1 || len(f.fake.drained) != 0 {
+		t.Fatalf("%d Spans, drained %v too early", len(f.fake.held), f.fake.drained)
+	}
+	f.step(liveTick, nil)
+	if !slices.Equal(f.fake.drained, []string{"span-1"}) {
+		t.Fatalf("drained %v", f.fake.drained)
+	}
+}
+
 func TestASpanTakesNoJobItsProvidersMightEnd(t *testing.T) {
 	f := opened(t, 20, 60000)
 	f.step(replaceAfter, nil)
@@ -768,7 +839,7 @@ func TestAnOfferOutlivesTheMessageThatBroughtIt(t *testing.T) {
 }
 
 func TestABadOfferHoldsUpNoOtherJob(t *testing.T) {
-	f := opened(t, 20, 60000)
+	f := opened(t, 40, 60000)
 	for _, bad := range []int64{1, 2, 3} {
 		f.github.refused[bad] = true
 	}
@@ -1016,7 +1087,7 @@ func TestTheSignalNeedsEverySpan(t *testing.T) {
 const fakeFabric = `#!/bin/sh
 if [ "$1" = status ]; then
   echo '{"machines":[{"name":"origin","state":"ready","backends":["wasm","native-vm"]},
-    {"name":"one","state":"ready","backends":["native-vm"],"cores":20,"hostCpuPercent":0,"hostAvailableMiB":5000},{"name":"two","state":"ready","backends":[]}]}'
+    {"name":"one","state":"ready","version":"1.2.3","backends":["native-vm"],"cores":20,"hostCpuPercent":0,"hostAvailableMiB":5000},{"name":"two","state":"ready","backends":[]}]}'
   exit
 fi
 printf '%s\n' "$@" > "$FABRIC_HOME/args"
@@ -1056,7 +1127,7 @@ func processSpan(t *testing.T, runner ...string) (spanDir, generation) {
 		Origin: "origin", Members: []string{"one", "two"}, CPUs: 4, MemoryMiB: 8192}
 	hosts, err := readHosts(t.Context(), c)
 	members := hosts.members(c, time.Now())
-	if one := hosts.machines["one"]; one.Cores != 20 || *one.HostCPUPercent != 0 || *one.HostAvailableMiB != 5000 {
+	if one := hosts.machines["one"]; one.Version != "1.2.3" || one.Cores != 20 || *one.HostCPUPercent != 0 || *one.HostAvailableMiB != 5000 {
 		t.Fatalf("read host load %+v", one)
 	}
 	if err != nil || !slices.Equal(members, []string{"one"}) {

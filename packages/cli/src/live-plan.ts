@@ -6,6 +6,7 @@ import type { FleetMember } from "./fleet-selection.ts";
 import type { FleetSource } from "./fleet-config.ts";
 import { spanMemberSize } from "./placement.ts";
 import { namedReadyProvider } from "./provider-names.ts";
+import { avoids } from "./requirements.ts";
 import type { Requirements } from "./requirements.ts";
 import type { RequestedGuest } from "./run.ts";
 import type { ProviderPlan } from "./sdk-task-plan.ts";
@@ -49,6 +50,9 @@ export function planProviders(providers: readonly FleetMember[], primary: string
     const { capabilities, offer } = view;
     if (primaryOnly && home !== primary) {
       return { ...source, verdict: "incompatible", why: "This request needs the primary enrollment for project files, mounts or direct networking." };
+    }
+    if (needs && avoids(needs, capabilities)) {
+      return { ...source, verdict: "incompatible", why: "The request leaves out this provider." };
     }
     if (needs?.platform && needs.platform !== capabilities.platform) {
       return { ...source, verdict: "incompatible", why: `Requires a ${needs.platform} host.` };

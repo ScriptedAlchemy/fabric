@@ -78,6 +78,7 @@ type generation struct {
 	Runner   []string
 	Members  []string
 	Opened   time.Time
+	Builds   map[string]string // The Fabric version of each machine's provider then.
 	// Recipe identifies everything about the Span but the members that were ready.
 	Recipe string
 }
@@ -433,6 +434,7 @@ func (d spanDir) drain(name string) error { return d.call(name, "Drain", struct{
 // hostLoad is what a provider reports about its whole machine, other guests included.
 type hostLoad struct {
 	Name, State      string
+	Version          string // Missing while the provider is unreachable.
 	Backends         []string
 	Cores            int
 	HostCPUPercent   *int
@@ -458,6 +460,17 @@ func (s hostSnapshot) members(c spanConfig, now time.Time) []string {
 		host := s.machines[name]
 		return !host.open() || host.FreeMemoryMiB != nil && *host.FreeMemoryMiB < c.MemoryMiB
 	})
+}
+
+// builds names the Fabric version of each provider under a Span that reports one.
+func (s hostSnapshot) builds(g generation) map[string]string {
+	builds := map[string]string{}
+	for _, name := range append([]string{g.Config.Origin}, g.Members...) {
+		if version := s.machines[name].Version; version != "" {
+			builds[name] = version
+		}
+	}
+	return builds
 }
 
 func readHosts(ctx context.Context, c spanConfig) (hostSnapshot, error) {

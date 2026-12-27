@@ -8,6 +8,7 @@ import { events, providerFixture } from "../../../test/provider-fixture.mjs";
 import { nativeBackend, offer, providerCapabilities, wasmBackend } from "../../contract/test/fixtures.ts";
 import { planProviders } from "../src/live-plan.ts";
 import { startLoopbackFleet } from "../src/loopback-fleet.ts";
+import { requirements } from "../src/requirements.ts";
 import { createFabric } from "../src/sdk.ts";
 import { parseRunPlan } from "../src/sdk-task-plan.ts";
 
@@ -39,6 +40,11 @@ test("observed provider fit distinguishes capacity, incompatibility and unknown 
   assert.match(only(member({}, { roots: undefined })).why, /No enrolled root storage/);
   assert.match(only(member({ architecture: "arm64" })).why, /linux\/arm64.*linux\/amd64/);
   assert.match(only(member(), { ...imagePlan, needs: { platform: "darwin" } }).why, /Requires a darwin host/);
+  for (const provider of [providerCapabilities.name, providerCapabilities.id]) {
+    const left = only(member(), { ...imagePlan, needs: requirements(["native", `not=${provider}`]) });
+    assert.deepEqual([left.verdict, left.why], ["incompatible", "The request leaves out this provider."]);
+  }
+  assert.equal(only(member(), { ...imagePlan, needs: requirements(["native,not=other"]) }).verdict, "available");
   assert.match(only({ ...member(), home: "/extra" }, { ...imagePlan, primaryOnly: true }).why, /primary enrollment/);
   const stale = only(member({}, { at: offer.at - 61_000 }));
   assert.equal(stale.verdict, "unknown");
