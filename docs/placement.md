@@ -39,6 +39,7 @@ A provider must match every term. Separate terms with spaces or commas, and put 
 | `wasm` | A provider that runs the Wasm guest. The job runs in Wasm. |
 | `host=linux` | A provider whose host runs Linux, with KVM for native guests |
 | `host=macos` | A provider whose host runs macOS. The Linux guest can run in Apple Virtualization or Wasm. |
+| `not=NAME` | Any provider but the one with this name or ID. Repeat it to leave out several. |
 | `linux` | Any Linux guest. With `--workspace`, a Linux host |
 | `macos` | The macOS host itself, through an [approved host workspace](#run-macos-tools-or-cuda-on-a-host) |
 | `cuda` | An NVIDIA GPU on a Linux host, through an [approved host workspace](#run-macos-tools-or-cuda-on-a-host) |
